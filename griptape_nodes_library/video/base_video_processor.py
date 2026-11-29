@@ -251,9 +251,12 @@ class BaseVideoProcessor(ImagePreviewMixin, SuccessFailureNode, ABC):
                 else:
                     frame_rate = float(fps_str)
 
-                # Get resolution
+                # Get resolution as displayed. ffmpeg auto-rotates on decode, so a clip stored
+                # landscape with a 90/270 degree rotation tag reaches filters as portrait.
                 width = int(video_stream.get("width", self.DEFAULT_WIDTH))
                 height = int(video_stream.get("height", self.DEFAULT_HEIGHT))
+                if self._stream_rotation(video_stream) % 180 == 90:  # noqa: PLR2004
+                    width, height = height, width
 
                 # Get duration
                 duration_str = video_stream.get("duration", "0")
@@ -268,6 +271,20 @@ class BaseVideoProcessor(ImagePreviewMixin, SuccessFailureNode, ABC):
                 f"Warning: Could not detect video properties for {input_url!r}, using defaults: {describe_ffmpeg_failure(e)}\n",
             )
             return self.DEFAULT_FRAME_RATE, (self.DEFAULT_WIDTH, self.DEFAULT_HEIGHT), self.DEFAULT_DURATION
+
+    @staticmethod
+    def _stream_rotation(video_stream: dict[str, Any]) -> int:
+        """Return the stream's display rotation in degrees, normalized to 0-359."""
+        for side_data in video_stream.get("side_data_list") or []:
+            if "rotation" in side_data:
+                try:
+                    return round(float(side_data["rotation"])) % 360
+                except (TypeError, ValueError):
+                    return 0
+        try:
+            return round(float((video_stream.get("tags") or {}).get("rotate", 0))) % 360
+        except (TypeError, ValueError):
+            return 0
 
     def _detect_audio_stream(self, input_url: str, ffprobe_path: str) -> bool:
         """Detect if the video has an audio stream."""
