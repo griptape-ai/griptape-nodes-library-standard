@@ -59,6 +59,20 @@ class TestMathExpressionEvaluation:
             ("pi", round(math.pi, 6)),
             ("2*pi", round(math.tau, 6)),
             ("sin(pi / 2) + log2(a)", 2.0),
+            ("2pi", round(math.tau, 6)),
+            ("2 pi", round(math.tau, 6)),
+            ("a pi", round(2 * math.pi, 6)),
+            ("pi a", round(2 * math.pi, 6)),
+            ("(a+b)pi", round(5 * math.pi, 6)),
+            ("pi(a+b)", round(5 * math.pi, 6)),
+            ("2pi**2", round(2 * math.pi**2, 6)),
+            ("3log(a)", round(3 * math.log(2), 6)),
+            ("a sin(pi / 2)", 2.0),
+            ("(a+b)log2(8)", 15.0),
+            ("2log10(100)", 4.0),
+            ("pi tau", round(math.pi * math.tau, 6)),
+            ("pi and a", 2.0),
+            ("a and pi", round(math.pi, 6)),
         ],
     )
     def test_math_expressions_evaluate(self, node: MathExpression, expression: str, expected: float) -> None:
@@ -69,6 +83,7 @@ class TestMathExpressionEvaluation:
         node.parameter_values["p"] = 5.0
         node.parameter_values["i"] = 7.0
         assert node._evaluate_expression("pi") == round(math.pi, 6)
+        assert node._evaluate_expression("a pi") == round(node.parameter_values["a"] * math.pi, 6)
 
     def test_variable_takes_precedence_over_constant(self, node: MathExpression) -> None:
         node.parameter_values["num_variables"] = 5
