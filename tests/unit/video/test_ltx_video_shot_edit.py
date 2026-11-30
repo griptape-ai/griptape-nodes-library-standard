@@ -13,9 +13,10 @@ from griptape.artifacts.video_url_artifact import VideoUrlArtifact
 from griptape_nodes.exe_types.core_types import NodeError, ParameterList
 from PIL import Image
 
+from griptape_nodes_library.utils import ffmpeg_utils
 from griptape_nodes_library.video import ltx_video_vfx_base
 from griptape_nodes_library.video.ltx_video_shot_edit import LTXVideoShotEdit, _nearest_frame, pair_keyframes
-from griptape_nodes_library.video.ltx_video_vfx_base import VideoProbe, parse_probe_output
+from griptape_nodes_library.video.ltx_video_vfx_base import VideoProbe, video_probe_from_metadata
 
 KEYFRAME_IMAGES = "keyframe_images"
 KEYFRAME_TIMES = "keyframe_times"
@@ -526,9 +527,19 @@ async def test_video_file_size_limit_is_200_mb(node: LTXVideoShotEdit, monkeypat
 
 
 def _parsed(stream: dict[str, Any]) -> VideoProbe:
-    probed = parse_probe_output(
-        {"streams": [{"width": 1920, "height": 1080, "codec_name": "h264", **stream}], "format": {"nb_streams": "1"}}
-    )
+    """A probe built from ffprobe stream JSON, through the library's metadata reader."""
+    full_stream = {
+        "codec_type": "video",
+        "codec_name": "h264",
+        "r_frame_rate": "0/0",
+        "avg_frame_rate": "0/0",
+        "time_base": "1/1000",
+        "width": 1920,
+        "height": 1080,
+        **stream,
+    }
+    metadata = ffmpeg_utils.parse_video_metadata({"streams": [full_stream], "format": {"nb_streams": "1"}})
+    probed = video_probe_from_metadata(metadata)
     assert probed is not None
     return probed
 

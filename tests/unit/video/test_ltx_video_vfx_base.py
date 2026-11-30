@@ -14,10 +14,11 @@ from griptape.artifacts import ImageUrlArtifact
 from griptape_nodes.exe_types.core_types import NodeError
 from PIL import Image
 
+from griptape_nodes_library.utils import ffmpeg_utils
 from griptape_nodes_library.video import ltx_video_vfx_base
 from griptape_nodes_library.video.ltx_video_compositing import LTXVideoCompositing
 from griptape_nodes_library.video.ltx_video_shot_edit import LTXVideoShotEdit
-from griptape_nodes_library.video.ltx_video_vfx_base import VideoProbe, parse_frame_rate, parse_probe_output
+from griptape_nodes_library.video.ltx_video_vfx_base import VideoProbe, video_probe_from_metadata
 
 VIDEO_URL = "https://example.com/in.mp4"
 PUBLIC_IMAGE = "https://cdn.example.com/still.png"
@@ -28,11 +29,49 @@ def _node() -> LTXVideoCompositing:
     return LTXVideoCompositing(name="Base")
 
 
+# Fields the library's metadata reader requires of every stream, which a real ffprobe always writes.
+STREAM_DEFAULTS: dict[str, Any] = {
+    "codec_type": "video",
+    "codec_name": "",
+    "r_frame_rate": "0/0",
+    "avg_frame_rate": "0/0",
+    "time_base": "1/1000",
+}
+
+
+def _with_defaults(data: dict[str, Any]) -> dict[str, Any]:
+    return {**data, "streams": [{**STREAM_DEFAULTS, **stream} for stream in data.get("streams", [])]}
+
+
+def parse_probe_output(data: dict[str, Any]) -> VideoProbe | None:
+    """Turn ffprobe JSON into a `VideoProbe` the way a real probe does: through the library's metadata reader."""
+    try:
+        metadata = ffmpeg_utils.parse_video_metadata(_with_defaults(data))
+    except (ValueError, ZeroDivisionError):
+        return None
+    return video_probe_from_metadata(metadata)
+
+
+def _rates(stream: dict[str, Any]) -> tuple[float, float]:
+    """The (average, real) frame rates of an ffprobe stream, 0.0 where absent."""
+    average = ffmpeg_utils.parse_fraction_string(stream.get("avg_frame_rate", ""))
+    real = ffmpeg_utils.parse_fraction_string(stream.get("r_frame_rate", ""))
+    return max(average, 0.0), max(real, 0.0)
+
+
+def parse_frame_rate(stream: dict[str, Any]) -> float:
+    return ltx_video_vfx_base.nominal_frame_rate(*_rates(stream))
+
+
+def is_variable_frame_rate(stream: dict[str, Any]) -> bool:
+    return ltx_video_vfx_base.is_variable_frame_rate(*_rates(stream))
+
+
 def _ffprobe_json(stream: dict[str, Any], *, duration: str | None = None) -> str:
     data: dict[str, Any] = {"streams": [stream]}
     if duration is not None:
         data["format"] = {"duration": duration}
-    return json.dumps(data)
+    return json.dumps(_with_defaults(data))
 
 
 # --- probe parsing ----------------------------------------------------------------------------
@@ -118,11 +157,9 @@ def test_parse_frame_rate(stream: dict[str, Any], expected: float) -> None:
 
 def _patch_ffprobe(monkeypatch: pytest.MonkeyPatch, stdout: str) -> MagicMock:
     run = MagicMock(return_value=MagicMock(stdout=stdout))
-    monkeypatch.setattr(
-        ltx_video_vfx_base.run, "get_or_fetch_platform_executables_else_raise", lambda: ("ffmpeg", "ffprobe")
-    )
+    monkeypatch.setattr(ffmpeg_utils, "get_ffprobe_path", lambda: "ffprobe")
     monkeypatch.setattr(ltx_video_vfx_base, "resolve_media_location", lambda url: url)
-    monkeypatch.setattr(ltx_video_vfx_base.subprocess, "run", run)
+    monkeypatch.setattr(ffmpeg_utils.subprocess, "run", run)
     return run
 
 
@@ -145,12 +182,50 @@ def test_probe_video_returns_none_when_ffprobe_fails(monkeypatch: pytest.MonkeyP
 
 def test_probe_video_returns_none_when_ffprobe_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     def _raise() -> None:
-        msg = "ffprobe missing"
-        raise ValueError(msg)
+        msg = "FFmpeg/FFprobe not found."
+        raise RuntimeError(msg)
 
-    monkeypatch.setattr(ltx_video_vfx_base.run, "get_or_fetch_platform_executables_else_raise", _raise)
+    monkeypatch.setattr(ffmpeg_utils, "get_ffprobe_path", _raise)
 
     assert _node()._probe_video(VIDEO_URL) is None
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    ["not json", "{}", json.dumps({"streams": [{"codec_type": "video"}]})],
+)
+def test_probe_video_returns_none_for_output_the_metadata_reader_rejects(
+    monkeypatch: pytest.MonkeyPatch, stdout: str
+) -> None:
+    _patch_ffprobe(monkeypatch, stdout)
+
+    assert _node()._probe_video(VIDEO_URL) is None
+
+
+def test_probe_video_returns_none_when_ffprobe_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _patch_ffprobe(monkeypatch, "")
+    run.side_effect = subprocess.TimeoutExpired("ffprobe", 30)
+
+    assert _node()._probe_video(VIDEO_URL) is None
+
+
+def test_probe_video_returns_none_when_the_stream_lacks_a_field_the_reader_needs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stream = {"codec_type": "video", "width": 1920, "height": 1080}
+    _patch_ffprobe(monkeypatch, json.dumps({"streams": [stream]}))
+
+    assert _node()._probe_video(VIDEO_URL) is None
+
+
+def test_probe_video_resolves_a_project_macro_path_before_probing(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = {"width": 1920, "height": 1080, "nb_frames": "48", "avg_frame_rate": "24/1"}
+    run = _patch_ffprobe(monkeypatch, _ffprobe_json(stream))
+    monkeypatch.setattr(ltx_video_vfx_base, "resolve_media_location", lambda url: f"/resolved{url}")
+
+    _node()._probe_video("{outputs}/clip.mp4")
+
+    assert run.call_args.args[0][-1] == "/resolved{outputs}/clip.mp4"
 
 
 # --- image URIs -------------------------------------------------------------------------------
@@ -502,7 +577,7 @@ def test_other_containers_are_rejected_with_a_conversion_hint(format_name: str) 
     ],
 )
 def test_variable_frame_rate_detection(stream: dict[str, Any], *, variable: bool) -> None:
-    assert ltx_video_vfx_base.is_variable_frame_rate(stream) is variable
+    assert is_variable_frame_rate(stream) is variable
 
 
 def test_parse_marks_a_variable_frame_rate_video() -> None:
@@ -792,7 +867,7 @@ SOFT_TELECINE_STREAM = {
 def test_interlaced_video_reports_its_frame_rate_not_its_field_rate() -> None:
     # r_frame_rate is the 59.94 field rate of 29.97i video.
     assert parse_frame_rate(PAFF_STREAM) == pytest.approx(30000 / 1001)
-    assert ltx_video_vfx_base.is_variable_frame_rate(PAFF_STREAM) is False
+    assert is_variable_frame_rate(PAFF_STREAM) is False
 
     probed = parse_probe_output({"streams": [PAFF_STREAM]})
 
@@ -805,7 +880,7 @@ def test_interlaced_video_reports_its_frame_rate_not_its_field_rate() -> None:
 def test_soft_telecined_video_reports_its_film_rate_not_its_pulldown_rate() -> None:
     # r_frame_rate is the 29.97 pulldown rate of 23.976 fps film.
     assert parse_frame_rate(SOFT_TELECINE_STREAM) == pytest.approx(24000 / 1001)
-    assert ltx_video_vfx_base.is_variable_frame_rate(SOFT_TELECINE_STREAM) is False
+    assert is_variable_frame_rate(SOFT_TELECINE_STREAM) is False
 
     probed = parse_probe_output({"streams": [SOFT_TELECINE_STREAM]})
 

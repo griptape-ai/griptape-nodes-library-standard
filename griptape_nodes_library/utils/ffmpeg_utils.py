@@ -45,6 +45,14 @@ class FileDetails:
     optional_pixel_format: str | None = None
     optional_file_size: int | None = None
     optional_format_name: str | None = None
+    # The video stream's own duration, and the container's, kept apart. `optional_duration` is the first of the
+    # two that is known, which for a file whose video stream has no duration (Matroska) is the container's: the
+    # longest stream's, often the audio.
+    # The stream value is its `duration`, else a `DURATION`-style tag, which is where Matroska keeps it.
+    optional_stream_duration: float | None = None
+    optional_format_duration: float | None = None
+    # How many streams the container holds, of every kind.
+    optional_stream_count: int | None = None
 
 
 @dataclass
@@ -60,6 +68,9 @@ class Dimensions:
     optional_coded_height: int | None = None
     optional_sample_aspect_ratio: str | None = None
     optional_display_aspect_ratio: str | None = None
+    # Whether a display matrix turns the stream a quarter turn, so `width` and `height` are the wrong way round
+    # for a player. See `is_quarter_turned`.
+    optional_quarter_turned: bool | None = None
 
 
 @dataclass
@@ -203,7 +214,7 @@ def detect_video_properties(
         raise ValueError(msg)
 
     stream = data["streams"][0]
-    frame_rate = _parse_fraction_string(stream.get("r_frame_rate", "24/1")) or DEFAULT_FRAME_RATE
+    frame_rate = parse_fraction_string(stream.get("r_frame_rate", "24/1")) or DEFAULT_FRAME_RATE
 
     drop_frame = any(
         abs(frame_rate - ntsc_rate) < NTSC_RATE_TOLERANCE for ntsc_rate in (NTSC_RATE_30FPS, NTSC_RATE_60FPS)
@@ -233,8 +244,8 @@ def seconds_to_ts(sec: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}.{us:06d}"
 
 
-def _parse_fraction_string(fraction_str: str) -> float:
-    """Parse ffprobe fraction string like '30/1' or '30000/1001' to float."""
+def parse_fraction_string(fraction_str: str) -> float:
+    """Parse ffprobe fraction string like '30/1' or '30000/1001' to float. Returns 0.0 when it is unusable."""
     if not fraction_str or fraction_str == "0/0":
         return 0.0
     try:
@@ -247,6 +258,51 @@ def _parse_fraction_string(fraction_str: str) -> float:
     except (ValueError, ZeroDivisionError):
         pass
     return 0.0
+
+
+def parse_sample_aspect_ratio(value: str | None) -> float:
+    """Parse ffprobe's pixel aspect ratio ("4:3", or "4/3") to a number.
+
+    Returns 1.0, a square pixel, when the stream doesn't say: ffprobe writes "0:1" or "N/A" then, and a
+    missing or malformed value reads the same way.
+    """
+    if not isinstance(value, str):
+        return 1.0
+    numerator, _, denominator = value.replace("/", ":").partition(":")
+    try:
+        ratio = float(numerator) / float(denominator)
+    except (ValueError, ZeroDivisionError):
+        return 1.0
+    return ratio if ratio > 0 else 1.0
+
+
+def _parse_clock_seconds(value: Any) -> float | None:
+    """Parse a "HH:MM:SS.nnnnnnnnn" clock string, as Matroska writes durations, to seconds."""
+    try:
+        hours, minutes, seconds = str(value).split(":")
+        return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    except ValueError:
+        return None
+
+
+def _parse_stream_duration(video_stream: dict) -> float | None:
+    """Return the video stream's own positive duration in seconds, or None.
+
+    Read from the stream's `duration`, else from any `duration*` tag. Matroska streams carry no `duration`
+    but write a `DURATION` tag (and `DURATION-eng` and the like).
+    """
+    duration = _safe_float(video_stream.get("duration"))
+    if duration is not None and duration > 0:
+        return duration
+    tags = video_stream.get("tags")
+    if not isinstance(tags, dict):
+        return None
+    for key, value in tags.items():
+        if str(key).lower().startswith("duration"):
+            seconds = _parse_clock_seconds(value)
+            if seconds is not None and seconds > 0:
+                return seconds
+    return None
 
 
 def _safe_float(value: str | None) -> float | None:
@@ -286,6 +342,9 @@ def _parse_file_details(video_stream: dict, fmt: dict) -> FileDetails:
         optional_pixel_format=video_stream.get("pix_fmt"),
         optional_file_size=_safe_int(fmt.get("size")),
         optional_format_name=fmt.get("format_name"),
+        optional_stream_duration=_parse_stream_duration(video_stream),
+        optional_format_duration=format_duration,
+        optional_stream_count=_safe_int(fmt.get("nb_streams")),
     )
 
 
@@ -301,6 +360,7 @@ def _parse_dimensions(
         optional_coded_height=_safe_int(video_stream.get("coded_height")),
         optional_sample_aspect_ratio=video_stream.get("sample_aspect_ratio"),
         optional_display_aspect_ratio=video_stream.get("display_aspect_ratio"),
+        optional_quarter_turned=is_quarter_turned(video_stream),
     )
 
 
@@ -322,11 +382,11 @@ def _select_frame_rate(video_stream: dict) -> float:
     avg_frame_rate is the actual average playback rate and is preferred. Falls back to
     r_frame_rate when avg is unset ("0/0"), then to nb_frames/duration as a last resort.
     """
-    avg_parsed = _parse_fraction_string(video_stream.get("avg_frame_rate", ""))
+    avg_parsed = parse_fraction_string(video_stream.get("avg_frame_rate", ""))
     if avg_parsed > 0.0:
         return avg_parsed
 
-    r_parsed = _parse_fraction_string(video_stream.get("r_frame_rate", ""))
+    r_parsed = parse_fraction_string(video_stream.get("r_frame_rate", ""))
     if r_parsed > 0.0:
         return r_parsed
 
@@ -387,6 +447,14 @@ def extract_video_metadata_structured(video_path: str) -> VideoMetadata:
         msg = f"When attempting to extract video metadata, ffprobe returned invalid JSON: {e}"
         raise ValueError(msg) from e
 
+    return parse_video_metadata(probe_data)
+
+
+def parse_video_metadata(probe_data: dict[str, Any]) -> VideoMetadata:
+    """Build structured video metadata from ffprobe's JSON (`-show_streams -show_format`, first video stream).
+
+    Raises ValueError when the output has no video stream or lacks a required field.
+    """
     streams = probe_data.get("streams", [])
     if not streams:
         msg = "When attempting to extract video metadata, no video streams found in file"

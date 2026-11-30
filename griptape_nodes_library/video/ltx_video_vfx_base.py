@@ -12,7 +12,6 @@ import base64
 import io
 import json
 import logging
-import subprocess
 from typing import Any, ClassVar, NamedTuple
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -28,10 +27,7 @@ from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
 from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
 from griptape_nodes.exe_types.param_types.parameter_video import ParameterVideo
 from griptape_nodes.files.file import FileLoadError
-
-# static_ffmpeg is dynamically installed by the library loader at runtime
 from PIL import Image
-from static_ffmpeg import run  # type: ignore[import-untyped]
 
 from griptape_nodes_library.media import (
     coerce_media_url_or_data_uri,
@@ -40,7 +36,7 @@ from griptape_nodes_library.media import (
     resolve_media_location,
 )
 from griptape_nodes_library.proxy import ArtifactKind, GriptapeProxyNode
-from griptape_nodes_library.utils.ffmpeg_utils import describe_ffmpeg_failure, is_quarter_turned
+from griptape_nodes_library.utils import ffmpeg_utils
 from griptape_nodes_library.video.public_video_url_mixin import (
     PublicVideoUrlMixin,
     decoded_data_uri_size,
@@ -55,7 +51,6 @@ __all__ = ["DEFAULT_MODEL", "INPUT_VIDEO_LABEL", "LTXVideoVfxBase", "VideoProbe"
 DEFAULT_MODEL = "ltx"
 INPUT_VIDEO_LABEL = "input video"
 
-PROBE_TIMEOUT_SECONDS = 60
 # Container durations carry rounding (20 s at 24 fps can read 20.02), so duration limits allow a margin.
 DURATION_TOLERANCE_SECONDS = 0.1
 # Frame rates are averaged by ffprobe (29.97 can read 29.970030), so rate limits allow a margin too.
@@ -138,24 +133,9 @@ def detect_image_mime_type(head: bytes) -> str | None:
     return None
 
 
-def _positive_float(value: Any) -> float:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return 0.0
-    return number if number > 0 else 0.0
-
-
-def _frame_rate_reading(stream: dict[str, Any], key: str) -> float:
-    """Return one ffprobe frame-rate rational (such as "30000/1001") as a number, or 0.0 when absent or unusable."""
-    raw = stream.get(key)
-    if not isinstance(raw, str) or "/" not in raw:
-        return 0.0
-    numerator, _, denominator = raw.partition("/")
-    try:
-        rate = float(numerator) / float(denominator)
-    except (ValueError, ZeroDivisionError):
-        return 0.0
+def _positive_rate(fraction: str) -> float:
+    """Return an ffprobe frame-rate fraction ("30000/1001") as a number, or 0.0 when it is absent or unusable."""
+    rate = ffmpeg_utils.parse_fraction_string(fraction or "")
     return rate if rate > 0 else 0.0
 
 
@@ -165,15 +145,13 @@ def _has_benign_rate_ratio(average: float, real: float) -> bool:
     return any(abs(ratio - benign) / benign <= BENIGN_RATIO_TOLERANCE for benign in BENIGN_FRAME_RATE_RATIOS)
 
 
-def is_variable_frame_rate(stream: dict[str, Any]) -> bool:
-    """Whether the stream's average and real frame rates are both known and clearly disagree.
+def is_variable_frame_rate(average: float, real: float) -> bool:
+    """Whether the average and real frame rates are both known and clearly disagree.
 
     They disagree when they differ by more than 5%, unless their ratio is within 1% of 2 or 1.25, which
-    interlaced and soft-telecined video produce. A missing or unusable reading never counts as variable,
-    so a video that can't be judged is let through.
+    interlaced and soft-telecined video produce. A missing (zero) rate never counts as variable, so a video
+    that can't be judged is let through.
     """
-    average = _frame_rate_reading(stream, "avg_frame_rate")
-    real = _frame_rate_reading(stream, "r_frame_rate")
     if average <= 0 or real <= 0:
         return False
     if abs(average - real) / max(average, real) <= VARIABLE_FRAME_RATE_TOLERANCE:
@@ -181,95 +159,55 @@ def is_variable_frame_rate(stream: dict[str, Any]) -> bool:
     return not _has_benign_rate_ratio(average, real)
 
 
-def parse_frame_rate(stream: dict[str, Any]) -> float:
-    """Return the stream's nominal frame rate, or 0.0.
+def nominal_frame_rate(average: float, real: float) -> float:
+    """Return the video's nominal frame rate from its average and real rates, or 0.0 when neither is known.
 
-    This is `r_frame_rate` when it is usable, else `avg_frame_rate`. The average moves with a single
-    timestamp hiccup (7200/239 for a 30 fps clip), so it would wrongly fail a frame-rate range check.
+    This is the real rate when it is known, else the average. The average moves with a single timestamp
+    hiccup (7200/239 for a 30 fps clip), so it would wrongly fail a frame-rate range check.
 
     The exception is a real rate that is 2 or 1.25 times the average. That is the field rate of interlaced
     video (59.94 for 29.97 fps) or the pulldown rate of soft-telecined film (29.97 for 23.976 fps), and the
     average is the rate the frames are shown at.
     """
-    average = _frame_rate_reading(stream, "avg_frame_rate")
-    real = _frame_rate_reading(stream, "r_frame_rate")
     if average > 0 and real > 0 and _has_benign_rate_ratio(average, real):
         return average
     return real or average
 
 
-def _sample_aspect_ratio(stream: dict[str, Any]) -> float:
-    """Return the stream's pixel aspect ratio (display width of a pixel over its height), 1.0 when square or unknown.
+def video_probe_from_metadata(metadata: ffmpeg_utils.VideoMetadata) -> VideoProbe | None:
+    """Turn the library's video metadata into a `VideoProbe`, or None when it has no usable frame size.
 
-    ffprobe writes it as "4:3", and as "0:1" or "N/A" when the stream doesn't say.
+    This is where ffprobe's numbers are corrected for the LTX limits: a stream-copy trim's frame count, the
+    duration of a file with several streams, the nominal frame rate, and the displayed size.
     """
-    raw = stream.get("sample_aspect_ratio")
-    if not isinstance(raw, str):
-        return 1.0
-    numerator, _, denominator = raw.replace("/", ":").partition(":")
-    try:
-        ratio = float(numerator) / float(denominator)
-    except (ValueError, ZeroDivisionError):
-        return 1.0
-    return ratio if ratio > 0 else 1.0
+    file_details = metadata.file_details
+    dimensions = metadata.dimensions
+    frame_details = metadata.frame_details
 
-
-def _stream_duration(stream: dict[str, Any]) -> float:
-    """Return the video stream's own duration in seconds, or 0.0.
-
-    MKV streams carry no `duration`, but write it as a `DURATION` tag ("HH:MM:SS.nnnnnnnnn").
-    """
-    duration = _positive_float(stream.get("duration"))
-    if duration > 0:
-        return duration
-    tags = stream.get("tags")
-    if not isinstance(tags, dict):
-        return 0.0
-    for key, value in tags.items():
-        if str(key).lower().startswith("duration"):
-            seconds = _clock_to_seconds(value)
-            if seconds > 0:
-                return seconds
-    return 0.0
-
-
-def _clock_to_seconds(value: Any) -> float:
-    try:
-        hours, minutes, seconds = str(value).split(":")
-        return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
-    except ValueError:
-        return 0.0
-
-
-def parse_probe_output(data: dict[str, Any]) -> VideoProbe | None:
-    """Turn ffprobe JSON into a `VideoProbe`, or None when it has no usable video stream."""
-    streams = data.get("streams", [])
-    if not streams:
-        return None
-
-    stream = streams[0]
-    width = int(stream.get("width") or 0)
-    height = int(stream.get("height") or 0)
+    width, height = dimensions.width, dimensions.height
     if width <= 0 or height <= 0:
         return None
     # A non-square pixel (an anamorphic 1440x1080 with a 4:3 pixel shows as 1920x1080) widens the shown picture.
-    display_width, display_height = round(width * _sample_aspect_ratio(stream)), height
-    if is_quarter_turned(stream):
+    sample_aspect_ratio = ffmpeg_utils.parse_sample_aspect_ratio(dimensions.optional_sample_aspect_ratio)
+    display_width, display_height = round(width * sample_aspect_ratio), height
+    if dimensions.optional_quarter_turned:
         width, height = height, width
         display_width, display_height = display_height, display_width
 
-    container = data.get("format") or {}
-    frame_rate = parse_frame_rate(stream)
+    average = _positive_rate(frame_details.avg_frame_rate)
+    real = _positive_rate(frame_details.r_frame_rate)
+    frame_rate = nominal_frame_rate(average, real)
     # The average rate is frames over duration, so it is the one to turn a duration into a frame count.
-    average_rate = _frame_rate_reading(stream, "avg_frame_rate") or frame_rate
+    average_rate = average or frame_rate
 
     # The container's duration is the longest stream's, so it is the video's only when the video is the only
     # stream. A file whose stream count isn't reported is taken as having one.
-    duration = _stream_duration(stream)
-    if duration <= 0 and _positive_int(container.get("nb_streams"), default=1) == 1:
-        duration = _positive_float(container.get("duration"))
+    duration = file_details.optional_stream_duration or 0.0
+    if duration <= 0 and (file_details.optional_stream_count or 1) == 1:
+        duration = file_details.optional_format_duration or 0.0
+        duration = max(duration, 0.0)
 
-    frames = _positive_int(stream.get("nb_frames"), default=0)
+    frames = max(frame_details.optional_nb_frames or 0, 0)
     if duration > 0 and average_rate > 0:
         # A stream-copy trim keeps the samples an edit list hides, which nb_frames still counts.
         from_duration = round(duration * average_rate)
@@ -277,27 +215,19 @@ def parse_probe_output(data: dict[str, Any]) -> VideoProbe | None:
     if duration <= 0 and frames > 0 and average_rate > 0:
         duration = frames / average_rate
 
-    size_bytes = _positive_int(container.get("size"), default=0)
     return VideoProbe(
         width,
         height,
         frames,
         duration,
         frame_rate,
-        codec_name=str(stream.get("codec_name") or "").lower(),
-        format_name=str(container.get("format_name") or "").lower(),
-        size_bytes=size_bytes,
-        variable_frame_rate=is_variable_frame_rate(stream),
+        codec_name=str(file_details.codec_name or "").lower(),
+        format_name=str(file_details.optional_format_name or "").lower(),
+        size_bytes=max(file_details.optional_file_size or 0, 0),
+        variable_frame_rate=is_variable_frame_rate(average, real),
         display_width=display_width,
         display_height=display_height,
     )
-
-
-def _positive_int(value: Any, *, default: int) -> int:
-    """Return `value` as a positive int, or `default` when it is absent or isn't a positive whole number."""
-    if value is None or not str(value).isdigit() or int(str(value)) <= 0:
-        return default
-    return int(str(value))
 
 
 class LTXVideoVfxBase(PublicVideoUrlMixin, GriptapeProxyNode):
@@ -403,45 +333,26 @@ class LTXVideoVfxBase(PublicVideoUrlMixin, GriptapeProxyNode):
         return coerce_media_url_or_data_uri(video_input, kind="video")
 
     def _probe_video(self, video_url: str) -> VideoProbe | None:
-        """Probe a video URL or data URI with one ffprobe. Returns None when it can't be probed."""
+        """Probe a video URL or data URI. Returns None when it can't be probed, which leaves it for the API to judge."""
         try:
-            _, ffprobe_path = run.get_or_fetch_platform_executables_else_raise()
-
             # Project-saved inputs carry macro paths like {outputs}/clip.mp4 that ffprobe can't open
             location = resolve_media_location(video_url)
-
-            cmd = [
-                ffprobe_path,
-                # "error" rather than "quiet" so the log below can report why the probe
-                # failed; the JSON stays on stdout, diagnostics go to stderr.
-                "-v",
-                "error",
-                "-print_format",
-                "json",
-                "-show_streams",
-                "-show_format",
-                "-select_streams",
-                "v:0",
-                location,
-            ]
-            result = subprocess.run(  # noqa: S603
-                cmd, capture_output=True, text=True, check=True, timeout=PROBE_TIMEOUT_SECONDS
-            )
-            return parse_probe_output(json.loads(result.stdout))
+            metadata = ffmpeg_utils.extract_video_metadata_structured(location)
         except (
-            subprocess.TimeoutExpired,
-            subprocess.CalledProcessError,
-            json.JSONDecodeError,
             FileLoadError,
-            # ffprobe missing, or an argument list too long for it (a big data URI is passed as an argument).
-            OSError,
+            # ffprobe failed, timed out or printed nothing usable.
             ValueError,
+            # The ffmpeg tools aren't installed.
+            RuntimeError,
+            # An argument list too long for ffprobe (a big data URI is passed as an argument), or the binary missing.
+            OSError,
+            # A stream the metadata reader can't make sense of (a required field missing, or a zero height).
             KeyError,
-            AttributeError,
-            TypeError,
+            ZeroDivisionError,
         ) as e:
-            logger.debug("%s ffprobe failed to probe video: %s", self.name, describe_ffmpeg_failure(e))
+            logger.debug("%s ffprobe failed to probe video: %s", self.name, ffmpeg_utils.describe_ffmpeg_failure(e))
             return None
+        return video_probe_from_metadata(metadata)
 
     async def _probe_and_check_video(self, video: Any) -> VideoProbe | None:
         """Check a video is connected and, when it can be probed, that it fits the limits. Returns the probe, if any.
