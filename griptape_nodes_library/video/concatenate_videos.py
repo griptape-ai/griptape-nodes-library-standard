@@ -16,6 +16,7 @@ from griptape_nodes.traits.file_format import FileFormat, FileFormatKind
 from griptape_nodes.traits.options import Options
 from griptape_nodes.utils.artifact_normalization import normalize_artifact_input, normalize_artifact_list
 
+from griptape_nodes_library.utils.ffmpeg_utils import is_quarter_turned
 from griptape_nodes_library.utils.video_utils import to_video_artifact
 from griptape_nodes_library.video.base_video_processor import BaseVideoProcessor
 
@@ -627,6 +628,8 @@ class ConcatenateVideos(BaseVideoProcessor):
             video_stream = probe_data["streams"][0]
             width = int(video_stream["width"])
             height = int(video_stream["height"])
+            if is_quarter_turned(video_stream):
+                width, height = height, width
 
             return (width, height)  # noqa: TRY300
 

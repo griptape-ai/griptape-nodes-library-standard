@@ -402,8 +402,12 @@ def extract_video_metadata_structured(video_path: str) -> VideoMetadata:
         msg = f"When attempting to extract video metadata, required field missing from ffprobe output: {e}"
         raise ValueError(msg) from e
 
-    aspect_ratio_decimal = width / height
     aspect_ratio_string = video_stream.get("display_aspect_ratio") or _calculate_aspect_ratio_string(width, height)
+    # ffprobe's display_aspect_ratio describes the stored frame, so it turns with the dimensions.
+    if is_quarter_turned(video_stream):
+        width, height = height, width
+        aspect_ratio_string = ":".join(reversed(aspect_ratio_string.split(":")))
+    aspect_ratio_decimal = width / height
 
     return VideoMetadata(
         file_details=_parse_file_details(video_stream, fmt),
@@ -514,10 +518,14 @@ def is_quarter_turned(video_stream: dict[str, Any]) -> bool:
     Phone footage is commonly stored landscape with a 90 or 270 degree rotation that
     players apply, so the stored `width`/`height` describe a portrait video the wrong
     way round. Only quarter turns swap the two; 180 leaves the orientation alone.
+    Older ffprobe builds report the rotation as a `rotate` tag instead of side data.
     """
-    for side_data in video_stream.get("side_data_list") or []:
-        rotation = side_data.get("rotation")
-        if not isinstance(rotation, (int, float)):
+    rotations = [side_data.get("rotation") for side_data in video_stream.get("side_data_list") or []]
+    rotations.append((video_stream.get("tags") or {}).get("rotate"))
+    for raw_rotation in rotations:
+        try:
+            rotation = float(raw_rotation)
+        except (TypeError, ValueError):
             continue
         offset_from_quarter_turn = abs(rotation) % 180
         if abs(offset_from_quarter_turn - 90) < _ROTATION_TOLERANCE_DEGREES:

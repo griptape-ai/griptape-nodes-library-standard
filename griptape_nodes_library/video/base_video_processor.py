@@ -22,7 +22,7 @@ from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 from griptape_nodes.traits.options import Options
 
 from griptape_nodes_library.image.image_preview import ImagePreviewMixin
-from griptape_nodes_library.utils.ffmpeg_utils import describe_ffmpeg_failure
+from griptape_nodes_library.utils.ffmpeg_utils import describe_ffmpeg_failure, is_quarter_turned
 from griptape_nodes_library.utils.file_utils import generate_filename
 from griptape_nodes_library.utils.video_utils import (
     detect_video_format,
@@ -255,7 +255,7 @@ class BaseVideoProcessor(ImagePreviewMixin, SuccessFailureNode, ABC):
                 # landscape with a 90/270 degree rotation tag reaches filters as portrait.
                 width = int(video_stream.get("width", self.DEFAULT_WIDTH))
                 height = int(video_stream.get("height", self.DEFAULT_HEIGHT))
-                if self._stream_rotation(video_stream) % 180 == 90:  # noqa: PLR2004
+                if is_quarter_turned(video_stream):
                     width, height = height, width
 
                 # Get duration
@@ -271,20 +271,6 @@ class BaseVideoProcessor(ImagePreviewMixin, SuccessFailureNode, ABC):
                 f"Warning: Could not detect video properties for {input_url!r}, using defaults: {describe_ffmpeg_failure(e)}\n",
             )
             return self.DEFAULT_FRAME_RATE, (self.DEFAULT_WIDTH, self.DEFAULT_HEIGHT), self.DEFAULT_DURATION
-
-    @staticmethod
-    def _stream_rotation(video_stream: dict[str, Any]) -> int:
-        """Return the stream's display rotation in degrees, normalized to 0-359."""
-        for side_data in video_stream.get("side_data_list") or []:
-            if "rotation" in side_data:
-                try:
-                    return round(float(side_data["rotation"])) % 360
-                except (TypeError, ValueError):
-                    return 0
-        try:
-            return round(float((video_stream.get("tags") or {}).get("rotate", 0))) % 360
-        except (TypeError, ValueError):
-            return 0
 
     def _detect_audio_stream(self, input_url: str, ffprobe_path: str) -> bool:
         """Detect if the video has an audio stream."""
