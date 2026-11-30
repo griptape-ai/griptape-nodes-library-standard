@@ -23,6 +23,7 @@ from griptape_nodes_library.classification.jev_common import (
     build_payload,
     build_state_and_assets,
 )
+from griptape_nodes_library.classification.jev_questions import read_yes_no, yes_no_question
 from griptape_nodes_library.proxy import GriptapeProxyNode
 from griptape_nodes_library.utils.node_error_utils import error_fields, error_response
 
@@ -83,7 +84,7 @@ class JevAskYesNo(GriptapeProxyNode):
                 name="question",
                 display_name="Question",
                 tooltip="A yes/no question about the context. "
-                "Ask one narrow thing, for example 'Does the customer ask for a refund?'",
+                "Ask one narrow thing, for example 'Does the customer ask for a refund?' JSON works too.",
                 default_value="",
                 multiline=True,
                 placeholder_text="Does the text ...?",
@@ -95,7 +96,7 @@ class JevAskYesNo(GriptapeProxyNode):
             ParameterString(
                 name="yes_means",
                 display_name="Yes means",
-                tooltip="Optional. Describe what should count as Yes.",
+                tooltip="Optional. Describe what should count as Yes. JSON works too.",
                 default_value="",
                 multiline=True,
                 placeholder_text="What should count as Yes?",
@@ -104,7 +105,7 @@ class JevAskYesNo(GriptapeProxyNode):
             ParameterString(
                 name="no_means",
                 display_name="No means",
-                tooltip="Optional. Describe what should count as No.",
+                tooltip="Optional. Describe what should count as No. JSON works too.",
                 default_value="",
                 multiline=True,
                 placeholder_text="What should count as No?",
@@ -154,25 +155,17 @@ class JevAskYesNo(GriptapeProxyNode):
     async def _build_payload(self) -> dict[str, Any]:
         state, assets = await build_state_and_assets(self)
 
-        question = (self.get_parameter_value("question") or "").strip()
-        if not question:
-            raise ValueError("'Question' is empty. Write a yes/no question about the context.")
-
-        noul: dict[str, Any] = {"type": "noul", "instructions": question}
-        criteria: dict[str, str] = {}
-        if yes_means := (self.get_parameter_value("yes_means") or "").strip():
-            criteria["true"] = yes_means
-        if no_means := (self.get_parameter_value("no_means") or "").strip():
-            criteria["false"] = no_means
-        if criteria:
-            noul["criteria"] = criteria
-
+        noul = yes_no_question(
+            self.get_parameter_value("question"),
+            self.get_parameter_value("yes_means"),
+            self.get_parameter_value("no_means"),
+        )
         return build_payload(state, noul, assets)
 
     async def _parse_result(self, result_json: dict[str, Any], generation_id: str) -> None:
         answer_data = (result_json.get("answers") or {}).get(QUESTION_KEY) or {}
-        noul_value = answer_data.get("noul")
-        if noul_value is None:
+        details = read_yes_no(answer_data, self.get_parameter_value("threshold"))
+        if details is None:
             self._set_safe_defaults()
             raise NodeError(
                 "JEV's response didn't include an answer. Run the node again.",
@@ -180,12 +173,8 @@ class JevAskYesNo(GriptapeProxyNode):
                 response=error_response(result_json),
             )
 
-        probability = float(noul_value)
-        threshold = self.get_parameter_value("threshold")
-        if threshold is None:
-            threshold = 0.5
-        self.parameter_output_values["probability"] = probability
-        self.parameter_output_values["answer"] = probability >= threshold
+        self.parameter_output_values["probability"] = details["probability"]
+        self.parameter_output_values["answer"] = details["answer"]
         self._set_status_results(was_successful=True, result_details="JEV answered.")
 
     def _set_safe_defaults(self) -> None:
