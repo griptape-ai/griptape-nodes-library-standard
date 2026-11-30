@@ -19,6 +19,10 @@ DEFAULT_NUM_VARIABLES = 2
 MIN_NUM_VARIABLES = 1
 MAX_NUM_VARIABLES = 26
 
+# Private Use Area code points stand in for function and constant names during preprocessing.
+# They are neither letters nor digits, so the implicit multiplication rules can't split them.
+PLACEHOLDER_BASE = 0xE000
+
 # Constants for precision limits
 DEFAULT_PRECISION = 6
 MIN_PRECISION = 0
@@ -231,14 +235,15 @@ class MathExpression(BaseNode):
         # expression cannot hang the engine.
         interpreter = Interpreter(symtable={}, minimal=True, use_numpy=False)
 
-        num_variables = self._get_num_variables()
-        self._add_variables_to_interpreter(interpreter, num_variables)
-
         helper_functions = self._create_helper_functions()
         math_functions = self._get_math_functions_and_constants()
 
         interpreter.symtable.update(helper_functions)
         interpreter.symtable.update(math_functions)
+
+        # Variables load last so a variable named like a constant (e) keeps the user's value.
+        num_variables = self._get_num_variables()
+        self._add_variables_to_interpreter(interpreter, num_variables)
 
         return interpreter
 
@@ -253,9 +258,27 @@ class MathExpression(BaseNode):
         - Number before variable: 2a -> 2*a
         - Variable before number: a2 -> a*2
         - Adjacent variables: ab -> a*b
+
+        Function and constant names longer than one letter (log2, atan2, pi) are left intact.
         """
         if not expression:
             return expression
+
+        # Swap known names for placeholders so the rules below can't split them, e.g. log2( -> log2*(
+        # or pi -> p*i. Longest first so log10 isn't matched as log.
+        known_names = sorted(
+            (
+                name
+                for name in (*self._create_helper_functions(), *self._get_math_functions_and_constants())
+                if len(name) > 1
+            ),
+            key=len,
+            reverse=True,
+        )
+        placeholders = {chr(PLACEHOLDER_BASE + i): name for i, name in enumerate(known_names)}
+        name_to_placeholder = {name: placeholder for placeholder, name in placeholders.items()}
+        names_pattern = rf"\b({'|'.join(map(re.escape, known_names))})\b"
+        expression = re.sub(names_pattern, lambda match: name_to_placeholder[match.group(1)], expression)
 
         # Regex patterns - defined once for clarity
         # Matches numbers: 2, 2.5, -2, -2.5, .5, -.5
@@ -297,7 +320,8 @@ class MathExpression(BaseNode):
         expression = re.sub(r"\*\*\*+", "*", expression)  # Multiple * -> single *
         expression = re.sub(r"\s*\*\s*", "*", expression)  # Normalize spaces around *
 
-        return expression
+        # 8. Restore the protected names
+        return expression.translate({ord(placeholder): name for placeholder, name in placeholders.items()})
 
     def _evaluate_expression(self, expression: str) -> float | int:  # noqa: PLR0911
         """Safely evaluate the mathematical expression using asteval.
