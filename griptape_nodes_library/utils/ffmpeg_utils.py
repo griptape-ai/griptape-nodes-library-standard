@@ -507,27 +507,30 @@ def build_video_segment_cmd(
     )
 
 
-# A rotation this far from a quarter turn counts as one, covering the float noise a
-# display matrix can carry.
-_ROTATION_TOLERANCE_DEGREES = 45
+_SIDEWAYS_ROTATIONS = (90, 270)
 
 
-def is_quarter_turned(video_stream: dict[str, Any]) -> bool:
-    """Whether a display matrix rotates the stream onto its side.
+def display_rotation(video_stream: dict[str, Any]) -> int:
+    """The rotation players apply to a stream, to the nearest quarter turn: 0, 90, 180, or 270.
 
-    Phone footage is commonly stored landscape with a 90 or 270 degree rotation that
-    players apply, so the stored `width`/`height` describe a portrait video the wrong
-    way round. Only quarter turns swap the two; 180 leaves the orientation alone.
-    Older ffprobe builds report the rotation as a `rotate` tag instead of side data.
+    Rounding absorbs the float noise a display matrix can carry. Older ffprobe builds report
+    the rotation as a `rotate` tag instead of side data.
     """
     rotations = [side_data.get("rotation") for side_data in video_stream.get("side_data_list") or []]
     rotations.append((video_stream.get("tags") or {}).get("rotate"))
     for raw_rotation in rotations:
         try:
-            rotation = float(raw_rotation)
-        except (TypeError, ValueError):
+            return round(float(raw_rotation) / 90) % 4 * 90
+        except (TypeError, ValueError, OverflowError):
             continue
-        offset_from_quarter_turn = abs(rotation) % 180
-        if abs(offset_from_quarter_turn - 90) < _ROTATION_TOLERANCE_DEGREES:
-            return True
-    return False
+    return 0
+
+
+def is_quarter_turned(video_stream: dict[str, Any]) -> bool:
+    """Whether a display rotation turns the stream onto its side.
+
+    Phone footage is commonly stored landscape with a 90 or 270 degree rotation that
+    players apply, so the stored `width`/`height` describe a portrait video the wrong
+    way round. Only quarter turns swap the two; 180 leaves the orientation alone.
+    """
+    return display_rotation(video_stream) in _SIDEWAYS_ROTATIONS

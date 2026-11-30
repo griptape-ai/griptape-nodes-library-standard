@@ -16,7 +16,7 @@ from griptape_nodes.traits.file_format import FileFormat, FileFormatKind
 from griptape_nodes.traits.options import Options
 from griptape_nodes.utils.artifact_normalization import normalize_artifact_input, normalize_artifact_list
 
-from griptape_nodes_library.utils.ffmpeg_utils import is_quarter_turned
+from griptape_nodes_library.utils.ffmpeg_utils import display_rotation, is_quarter_turned
 from griptape_nodes_library.utils.video_utils import to_video_artifact
 from griptape_nodes_library.video.base_video_processor import BaseVideoProcessor
 
@@ -392,34 +392,30 @@ class ConcatenateVideos(BaseVideoProcessor):
         """Check video dimensions and resize if needed."""
         self.append_value_to_parameter("logs", "Checking video dimensions...\n")
 
-        # Get dimensions of all videos
-        video_dimensions = []
-        for video_file in downloaded_videos:
-            dimensions = self._get_video_dimensions(str(video_file))
-            video_dimensions.append(dimensions)
+        # Get displayed dimensions and rotation of all videos
+        video_frames = [self._get_video_frame(str(video_file)) for video_file in downloaded_videos]
 
         # Use first video's dimensions as target
-        target_width, target_height = video_dimensions[0]
+        target_width, target_height, _ = video_frames[0]
         self.append_value_to_parameter(
             "logs", f"Target dimensions (from first video): {target_width}x{target_height}\n"
         )
 
-        # Check if all videos have the same dimensions
-        all_same_size = all(dims == (target_width, target_height) for dims in video_dimensions)
-
-        if all_same_size:
-            self.append_value_to_parameter("logs", "✅ All videos have matching dimensions - no resizing needed\n")
+        if all(frame == video_frames[0] for frame in video_frames):
+            self.append_value_to_parameter(
+                "logs", "✅ All videos have matching dimensions and rotation - no resizing needed\n"
+            )
             return downloaded_videos
 
         # Some videos need resizing
         self.append_value_to_parameter(
-            "logs", "🔄 Videos have different dimensions - resizing to match first video...\n"
+            "logs", "🔄 Videos have different dimensions or rotation - resizing to match first video...\n"
         )
 
         # Create resize context to reduce parameter count
         resize_context = {
             "downloaded_videos": downloaded_videos,
-            "video_dimensions": video_dimensions,
+            "video_frames": video_frames,
             "target_width": target_width,
             "target_height": target_height,
             "temp_dir": temp_dir,
@@ -431,7 +427,7 @@ class ConcatenateVideos(BaseVideoProcessor):
         """Resize videos that don't match the target dimensions."""
         # Extract context variables
         downloaded_videos = resize_context["downloaded_videos"]
-        video_dimensions = resize_context["video_dimensions"]
+        video_frames = resize_context["video_frames"]
         target_width = resize_context["target_width"]
         target_height = resize_context["target_height"]
         temp_dir = resize_context["temp_dir"]
@@ -439,19 +435,13 @@ class ConcatenateVideos(BaseVideoProcessor):
 
         processed_videos = []
 
-        for i, (video_file, dimensions) in enumerate(zip(downloaded_videos, video_dimensions, strict=True)):
-            if i == 0:
-                # First video is the target, use as-is
+        # The concat demuxer applies the first video's display rotation to every video, so a
+        # rotated video, the first included, is re-encoded upright, which bakes its rotation in.
+        for i, (video_file, (width, height, rotation)) in enumerate(zip(downloaded_videos, video_frames, strict=True)):
+            if rotation == 0 and (width, height) == (target_width, target_height):
                 processed_videos.append(video_file)
-                self.append_value_to_parameter(
-                    "logs", f"• Video {i + 1}: {dimensions[0]}x{dimensions[1]} (reference)\n"
-                )
-            elif dimensions == (target_width, target_height):
-                # Same size as target, use as-is
-                processed_videos.append(video_file)
-                self.append_value_to_parameter(
-                    "logs", f"• Video {i + 1}: {dimensions[0]}x{dimensions[1]} (no resize needed)\n"
-                )
+                note = "reference" if i == 0 else "no resize needed"
+                self.append_value_to_parameter("logs", f"• Video {i + 1}: {width}x{height} ({note})\n")
             else:
                 # Resize this video
                 resized_video_file = temp_dir / f"video_resized_{i}_{uuid.uuid4()}.mp4"
@@ -459,7 +449,7 @@ class ConcatenateVideos(BaseVideoProcessor):
 
                 self.append_value_to_parameter(
                     "logs",
-                    f"• Video {i + 1}: {dimensions[0]}x{dimensions[1]} → {target_width}x{target_height} (resizing...)\n",
+                    f"• Video {i + 1}: {width}x{height}, rotated {rotation}° → {target_width}x{target_height} (resizing...)\n",
                 )
                 self._resize_video(str(video_file), str(resized_video_file), target_width, target_height)
                 processed_videos.append(resized_video_file)
@@ -572,14 +562,14 @@ class ConcatenateVideos(BaseVideoProcessor):
         if not output_file.exists() or output_file.stat().st_size == 0:
             self._raise_download_error("Downloaded video file is empty or does not exist")
 
-    def _get_video_dimensions(self, video_path: str) -> tuple[int, int]:
-        """Get video dimensions using ffprobe.
+    def _get_video_frame(self, video_path: str) -> tuple[int, int, int]:
+        """Get the displayed video dimensions and display rotation using ffprobe.
 
         Args:
             video_path: Path to the video file
 
         Returns:
-            Tuple of (width, height)
+            Tuple of (width, height, rotation in degrees)
         """
 
         def _raise_ffprobe_error(stderr: str) -> None:
@@ -631,7 +621,7 @@ class ConcatenateVideos(BaseVideoProcessor):
             if is_quarter_turned(video_stream):
                 width, height = height, width
 
-            return (width, height)  # noqa: TRY300
+            return (width, height, display_rotation(video_stream))  # noqa: TRY300
 
         except json.JSONDecodeError as e:
             msg = f"Error parsing video information: {e!s}"
