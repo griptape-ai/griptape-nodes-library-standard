@@ -15,7 +15,7 @@ from PIL import Image
 
 from griptape_nodes_library.video import ltx_video_vfx_base
 from griptape_nodes_library.video.ltx_video_shot_edit import LTXVideoShotEdit, _nearest_frame, pair_keyframes
-from griptape_nodes_library.video.ltx_video_vfx_base import VideoProbe
+from griptape_nodes_library.video.ltx_video_vfx_base import VideoProbe, parse_probe_output
 
 KEYFRAME_IMAGES = "keyframe_images"
 KEYFRAME_TIMES = "keyframe_times"
@@ -520,6 +520,86 @@ async def test_video_file_size_limit_is_200_mb(node: LTXVideoShotEdit, monkeypat
     monkeypatch.setattr(node, "_probe_video", lambda _url: VideoProbe(1920, 1080, 120, 5.0, 24.0, size_bytes=limit + 1))
     with pytest.raises(NodeError, match="over the 200 MB limit"):
         await node._build_payload()
+
+
+# --- interlaced, soft-telecined and anamorphic sources -----------------------------------------
+
+
+def _parsed(stream: dict[str, Any]) -> VideoProbe:
+    probed = parse_probe_output(
+        {"streams": [{"width": 1920, "height": 1080, "codec_name": "h264", **stream}], "format": {"nb_streams": "1"}}
+    )
+    assert probed is not None
+    return probed
+
+
+@pytest.mark.asyncio
+async def test_interlaced_29_97_video_is_not_read_as_59_94_fps(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed = _parsed(
+        {"nb_frames": "150", "duration": "5.005", "avg_frame_rate": "30000/1001", "r_frame_rate": "60000/1001"}
+    )
+    monkeypatch.setattr(node, "_probe_video", lambda _url: probed)
+
+    assert (await node._build_payload())["video_uri"] == PUBLIC_VIDEO
+
+
+@pytest.mark.asyncio
+async def test_soft_telecined_keyframes_are_placed_on_the_film_frames(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed = _parsed(
+        {"nb_frames": "120", "duration": "5.005", "avg_frame_rate": "24000/1001", "r_frame_rate": "30000/1001"}
+    )
+    monkeypatch.setattr(node, "_probe_video", lambda _url: probed)
+    node.set_parameter_value("keyframe_images", [ImageUrlArtifact(IMAGE_0), ImageUrlArtifact(IMAGE_1)])
+    # At 23.976 fps, 0.50 s and 0.52 s are both frame 12. At the 29.97 pulldown rate they would be 15 and 16.
+    node.set_parameter_value("keyframe_times", [0.5, 0.52])
+
+    with pytest.raises(NodeError, match="same frame.*23.98 fps"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_anamorphic_source_accepts_a_still_with_its_displayed_aspect_ratio(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Coded 1440x1080 with a 4:3 pixel is shown 1920x1080, so a 1920x1080 still is the right shape.
+    probed = _parsed({"width": 1440, "sample_aspect_ratio": "4:3", "nb_frames": "48", "avg_frame_rate": "24/1"})
+    monkeypatch.setattr(node, "_probe_video", lambda _url: probed)
+    node.set_parameter_value("keyframe_images", ["{outputs}/edit.png"])
+    uri = _real_png_uri(1920, 1080)
+    monkeypatch.setattr(node, "_upload_image_to_public_url", AsyncMock(return_value=None))
+    monkeypatch.setattr(ltx_video_vfx_base, "prepare_media_data_uri", AsyncMock(return_value=uri))
+
+    assert (await node._build_payload())["keyframes"][0]["image_uri"] == uri
+
+
+@pytest.mark.asyncio
+async def test_anamorphic_source_rejects_a_still_with_its_coded_aspect_ratio(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed = _parsed({"width": 1440, "sample_aspect_ratio": "4:3", "nb_frames": "48", "avg_frame_rate": "24/1"})
+    monkeypatch.setattr(node, "_probe_video", lambda _url: probed)
+    node.set_parameter_value("keyframe_images", ["{outputs}/edit.png"])
+    monkeypatch.setattr(node, "_upload_image_to_public_url", AsyncMock(return_value=None))
+    monkeypatch.setattr(ltx_video_vfx_base, "prepare_media_data_uri", AsyncMock(return_value=_real_png_uri(1440, 1080)))
+
+    with pytest.raises(NodeError, match="source video is 1920x1080"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_the_size_limit_stays_on_the_coded_size_of_an_anamorphic_source(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Coded 1920x1080 with a 4:3 pixel shows as 2560x1080, but the limit is judged on the coded frame.
+    probed = _parsed({"sample_aspect_ratio": "4:3", "nb_frames": "48", "avg_frame_rate": "24/1"})
+    assert probed.displayed_size == (2560, 1080)
+    monkeypatch.setattr(node, "_probe_video", lambda _url: probed)
+
+    assert (await node._build_payload())["video_uri"] == PUBLIC_VIDEO
 
 
 # --- parameters -------------------------------------------------------------------------------

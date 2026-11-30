@@ -7,6 +7,7 @@ Each node adds its own inputs, limits and payload.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -108,6 +109,14 @@ class VideoProbe(NamedTuple):
     format_name: str = ""
     size_bytes: int = 0
     variable_frame_rate: bool = False
+    # The frame size as a player shows it: the coded size scaled by a non-square pixel aspect ratio, then
+    # turned upright. 0 means unknown, which reads as the coded size. Only the aspect check uses it.
+    display_width: int = 0
+    display_height: int = 0
+
+    @property
+    def displayed_size(self) -> tuple[int, int]:
+        return (self.display_width or self.width, self.display_height or self.height)
 
     @property
     def long_side(self) -> int:
@@ -150,6 +159,12 @@ def _frame_rate_reading(stream: dict[str, Any], key: str) -> float:
     return rate if rate > 0 else 0.0
 
 
+def _has_benign_rate_ratio(average: float, real: float) -> bool:
+    """Whether the real rate is the average times 2 or 1.25 (within 1%), as field-coded interlaced and soft-telecined video are."""
+    ratio = max(average, real) / min(average, real)
+    return any(abs(ratio - benign) / benign <= BENIGN_RATIO_TOLERANCE for benign in BENIGN_FRAME_RATE_RATIOS)
+
+
 def is_variable_frame_rate(stream: dict[str, Any]) -> bool:
     """Whether the stream's average and real frame rates are both known and clearly disagree.
 
@@ -163,8 +178,7 @@ def is_variable_frame_rate(stream: dict[str, Any]) -> bool:
         return False
     if abs(average - real) / max(average, real) <= VARIABLE_FRAME_RATE_TOLERANCE:
         return False
-    ratio = max(average, real) / min(average, real)
-    return not any(abs(ratio - benign) / benign <= BENIGN_RATIO_TOLERANCE for benign in BENIGN_FRAME_RATE_RATIOS)
+    return not _has_benign_rate_ratio(average, real)
 
 
 def parse_frame_rate(stream: dict[str, Any]) -> float:
@@ -172,8 +186,32 @@ def parse_frame_rate(stream: dict[str, Any]) -> float:
 
     This is `r_frame_rate` when it is usable, else `avg_frame_rate`. The average moves with a single
     timestamp hiccup (7200/239 for a 30 fps clip), so it would wrongly fail a frame-rate range check.
+
+    The exception is a real rate that is 2 or 1.25 times the average. That is the field rate of interlaced
+    video (59.94 for 29.97 fps) or the pulldown rate of soft-telecined film (29.97 for 23.976 fps), and the
+    average is the rate the frames are shown at.
     """
-    return _frame_rate_reading(stream, "r_frame_rate") or _frame_rate_reading(stream, "avg_frame_rate")
+    average = _frame_rate_reading(stream, "avg_frame_rate")
+    real = _frame_rate_reading(stream, "r_frame_rate")
+    if average > 0 and real > 0 and _has_benign_rate_ratio(average, real):
+        return average
+    return real or average
+
+
+def _sample_aspect_ratio(stream: dict[str, Any]) -> float:
+    """Return the stream's pixel aspect ratio (display width of a pixel over its height), 1.0 when square or unknown.
+
+    ffprobe writes it as "4:3", and as "0:1" or "N/A" when the stream doesn't say.
+    """
+    raw = stream.get("sample_aspect_ratio")
+    if not isinstance(raw, str):
+        return 1.0
+    numerator, _, denominator = raw.replace("/", ":").partition(":")
+    try:
+        ratio = float(numerator) / float(denominator)
+    except (ValueError, ZeroDivisionError):
+        return 1.0
+    return ratio if ratio > 0 else 1.0
 
 
 def _stream_duration(stream: dict[str, Any]) -> float:
@@ -214,8 +252,11 @@ def parse_probe_output(data: dict[str, Any]) -> VideoProbe | None:
     height = int(stream.get("height") or 0)
     if width <= 0 or height <= 0:
         return None
+    # A non-square pixel (an anamorphic 1440x1080 with a 4:3 pixel shows as 1920x1080) widens the shown picture.
+    display_width, display_height = round(width * _sample_aspect_ratio(stream)), height
     if is_quarter_turned(stream):
         width, height = height, width
+        display_width, display_height = display_height, display_width
 
     container = data.get("format") or {}
     frame_rate = parse_frame_rate(stream)
@@ -247,6 +288,8 @@ def parse_probe_output(data: dict[str, Any]) -> VideoProbe | None:
         format_name=str(container.get("format_name") or "").lower(),
         size_bytes=size_bytes,
         variable_frame_rate=is_variable_frame_rate(stream),
+        display_width=display_width,
+        display_height=display_height,
     )
 
 
@@ -274,6 +317,8 @@ class LTXVideoVfxBase(PublicVideoUrlMixin, GriptapeProxyNode):
 
     # The most a video may weigh when sent by URL or upload. A data URI is held to its own 15 MB limit.
     MAX_VIDEO_BYTES: ClassVar[int]
+    # The verb in the "Connect a video to 'input video' to ..." message, such as "composite".
+    ACTION_VERB: ClassVar[str]
     # The operation half of the proxy model id, such as "video-compositing".
     API_OPERATION: ClassVar[str]
     # What the model dropdown and the video input say they are for.
@@ -397,6 +442,25 @@ class LTXVideoVfxBase(PublicVideoUrlMixin, GriptapeProxyNode):
         ) as e:
             logger.debug("%s ffprobe failed to probe video: %s", self.name, describe_ffmpeg_failure(e))
             return None
+
+    async def _probe_and_check_video(self, video: Any) -> VideoProbe | None:
+        """Check a video is connected and, when it can be probed, that it fits the limits. Returns the probe, if any.
+
+        A video that cannot be probed is left for the proxy to judge.
+        """
+        if not video:
+            msg = f"Connect a video to '{INPUT_VIDEO_LABEL}' to {self.ACTION_VERB}."
+            raise NodeError(msg)
+
+        video_url = self._extract_input_video_url(video)
+        if not video_url:
+            return None
+
+        # ffprobe is a blocking subprocess, so keep it off the event loop.
+        probed = await asyncio.to_thread(self._probe_video, video_url)
+        if probed is not None:
+            self._check_video_input(probed)
+        return probed
 
     def _check_video_input(self, probed: VideoProbe) -> None:
         """Raise a NodeError when the probed video breaks a limit shared by the LTX VFX endpoints, or the node's own.

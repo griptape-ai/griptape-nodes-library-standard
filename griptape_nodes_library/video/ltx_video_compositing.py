@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from griptape_nodes.exe_types.core_types import NodeError, ParameterMode
@@ -71,6 +70,7 @@ class LTXVideoCompositing(LTXVideoVfxBase):
     """
 
     MAX_VIDEO_BYTES = MAX_VIDEO_MEGABYTES * 1024 * 1024
+    ACTION_VERB = "composite"
     API_OPERATION = "video-compositing"
     MODEL_TOOLTIP = "Model to use for video compositing"
     VIDEO_TOOLTIP = (
@@ -149,27 +149,9 @@ class LTXVideoCompositing(LTXVideoVfxBase):
             )
             raise NodeError(msg)
 
-    async def _validate_video_input(self, video: Any) -> None:
-        """Raise a NodeError when the video is missing or outside the limits.
-
-        A video that cannot be probed is left for the proxy to judge.
-        """
-        if not video:
-            msg = f"Connect a video to '{INPUT_VIDEO_LABEL}' to composite."
-            raise NodeError(msg)
-
-        video_url = self._extract_input_video_url(video)
-        if not video_url:
-            return
-
-        # ffprobe is a blocking subprocess, so keep it off the event loop.
-        probed = await asyncio.to_thread(self._probe_video, video_url)
-        if probed is not None:
-            self._check_video_input(probed)
-
     async def _build_payload(self) -> dict[str, Any]:
         video = self.get_parameter_value("video")
-        await self._validate_video_input(video)
+        await self._probe_and_check_video(video)
 
         # Tier 1: upload to Griptape Cloud and send LTX a public URL it fetches server-side.
         # Tier 2: base64 data URI with a pre-flight size guard.

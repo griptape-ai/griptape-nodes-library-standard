@@ -45,7 +45,7 @@ def test_parse_uses_nb_frames_and_reports_frame_rate() -> None:
         ]
     }
 
-    assert parse_probe_output(data) == VideoProbe(1920, 1080, 96, 4.0, 24.0)
+    assert parse_probe_output(data) == VideoProbe(1920, 1080, 96, 4.0, 24.0, display_width=1920, display_height=1080)
 
 
 def test_parse_falls_back_to_duration_times_frame_rate_for_frames() -> None:
@@ -132,7 +132,7 @@ def test_probe_video_runs_ffprobe_and_parses_the_output(monkeypatch: pytest.Monk
 
     probed = _node()._probe_video(VIDEO_URL)
 
-    assert probed == VideoProbe(1920, 1080, 48, 2.0, 24.0)
+    assert probed == VideoProbe(1920, 1080, 48, 2.0, 24.0, display_width=1920, display_height=1080)
     assert VIDEO_URL in run.call_args.args[0]
 
 
@@ -767,6 +767,155 @@ async def test_a_public_url_image_is_not_aspect_checked() -> None:
     uri = await _node()._resolve_image_uri(PUBLIC_IMAGE, label="image", reference_size=(1920, 1080))
 
     assert uri == PUBLIC_IMAGE
+
+
+# --- interlaced and soft-telecined frame rates ------------------------------------------------
+
+PAFF_STREAM = {
+    "width": 1920,
+    "height": 1080,
+    "nb_frames": "150",
+    "duration": "5.005",
+    "avg_frame_rate": "30000/1001",
+    "r_frame_rate": "60000/1001",
+}
+SOFT_TELECINE_STREAM = {
+    "width": 1920,
+    "height": 1080,
+    "nb_frames": "120",
+    "duration": "5.005",
+    "avg_frame_rate": "24000/1001",
+    "r_frame_rate": "30000/1001",
+}
+
+
+def test_interlaced_video_reports_its_frame_rate_not_its_field_rate() -> None:
+    # r_frame_rate is the 59.94 field rate of 29.97i video.
+    assert parse_frame_rate(PAFF_STREAM) == pytest.approx(30000 / 1001)
+    assert ltx_video_vfx_base.is_variable_frame_rate(PAFF_STREAM) is False
+
+    probed = parse_probe_output({"streams": [PAFF_STREAM]})
+
+    assert probed is not None
+    assert probed.frame_rate == pytest.approx(30000 / 1001)
+    assert probed.variable_frame_rate is False
+    assert probed.frames == 150
+
+
+def test_soft_telecined_video_reports_its_film_rate_not_its_pulldown_rate() -> None:
+    # r_frame_rate is the 29.97 pulldown rate of 23.976 fps film.
+    assert parse_frame_rate(SOFT_TELECINE_STREAM) == pytest.approx(24000 / 1001)
+    assert ltx_video_vfx_base.is_variable_frame_rate(SOFT_TELECINE_STREAM) is False
+
+    probed = parse_probe_output({"streams": [SOFT_TELECINE_STREAM]})
+
+    assert probed is not None
+    assert probed.frame_rate == pytest.approx(24000 / 1001)
+    assert probed.frames == 120
+
+
+@pytest.mark.parametrize(
+    ("average", "real", "expected"),
+    [
+        # Just inside and just outside 1% of the 2.0 and 1.25 ratios keep the real rate first only outside.
+        ("25/1", "50/1", 25.0),
+        ("25/1", "50.4/1", 25.0),
+        ("25/1", "51/1", 51.0),
+        ("24/1", "30/1", 24.0),
+        ("24/1", "30.2/1", 24.0),
+        ("24/1", "30.5/1", 30.5),
+        # Equal or near-equal rates are not benign ratios: the real rate wins.
+        ("7200/239", "30/1", 30.0),
+        ("30/1", "30/1", 30.0),
+    ],
+)
+def test_the_average_rate_is_used_only_for_the_two_benign_ratios(average: str, real: str, expected: float) -> None:
+    stream = {"avg_frame_rate": average, "r_frame_rate": real}
+
+    assert parse_frame_rate(stream) == pytest.approx(expected)
+
+
+# --- displayed size (pixel aspect ratio) ------------------------------------------------------
+
+
+def _sar_probe(stream_extra: dict[str, Any]) -> VideoProbe:
+    stream = {"width": 1440, "height": 1080, "nb_frames": "48", "avg_frame_rate": "24/1", **stream_extra}
+    probed = parse_probe_output({"streams": [stream]})
+    assert probed is not None
+    return probed
+
+
+def test_an_anamorphic_video_is_shown_wider_than_it_is_coded() -> None:
+    probed = _sar_probe({"sample_aspect_ratio": "4:3"})
+
+    assert (probed.width, probed.height) == (1440, 1080)
+    assert probed.displayed_size == (1920, 1080)
+
+
+@pytest.mark.parametrize("sar", ["1:1", "0:1", "N/A", "0:0", "abc", "4:0", "-1:1", "", None])
+def test_a_square_missing_or_unusable_pixel_aspect_ratio_leaves_the_size_alone(sar: str | None) -> None:
+    extra = {} if sar is None else {"sample_aspect_ratio": sar}
+
+    assert _sar_probe(extra).displayed_size == (1440, 1080)
+
+
+def test_a_slash_separated_pixel_aspect_ratio_is_read_too() -> None:
+    assert _sar_probe({"sample_aspect_ratio": "4/3"}).displayed_size == (1920, 1080)
+
+
+def test_a_narrow_pixel_makes_the_picture_narrower() -> None:
+    probed = _sar_probe({"width": 1920, "sample_aspect_ratio": "3:4"})
+
+    assert probed.displayed_size == (1440, 1080)
+
+
+def test_the_displayed_size_of_a_rotated_anamorphic_video_is_turned_upright() -> None:
+    # Stored 1440x1080 with a 4:3 pixel and a quarter turn: shown 1080x1920, coded 1080x1440 upright.
+    probed = _sar_probe({"sample_aspect_ratio": "4:3", "side_data_list": [{"rotation": -90}]})
+
+    assert (probed.width, probed.height) == (1080, 1440)
+    assert probed.displayed_size == (1080, 1920)
+
+
+def test_the_displayed_size_defaults_to_the_coded_size_when_unknown() -> None:
+    assert VideoProbe(1920, 1080, 10, 1.0, 24.0).displayed_size == (1920, 1080)
+
+
+# --- probing and checking a video -------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_probing_a_video_returns_the_probe_after_checking_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node()
+    probed = VideoProbe(1920, 1080, 100, 4.0, 25.0, codec_name="h264", format_name="mov,mp4")
+    monkeypatch.setattr(node, "_probe_video", lambda _url: probed)
+
+    assert await node._probe_and_check_video("https://example.com/in.mp4") is probed
+
+
+@pytest.mark.asyncio
+async def test_probing_a_video_names_the_nodes_action_when_none_is_connected() -> None:
+    with pytest.raises(NodeError, match="Connect a video to 'input video' to composite"):
+        await _node()._probe_and_check_video(None)
+    with pytest.raises(NodeError, match="Connect a video to 'input video' to edit"):
+        await LTXVideoShotEdit(name="Edit")._probe_and_check_video(None)
+
+
+@pytest.mark.asyncio
+async def test_probing_a_video_returns_none_when_it_cannot_be_probed(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node()
+    monkeypatch.setattr(node, "_probe_video", lambda _url: None)
+
+    assert await node._probe_and_check_video("https://example.com/in.mp4") is None
+
+
+@pytest.mark.asyncio
+async def test_probing_a_video_rejects_one_over_the_nodes_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node()
+    monkeypatch.setattr(node, "_probe_video", lambda _url: VideoProbe(1920, 1080, 100, 30.0, 25.0))
+
+    with pytest.raises(NodeError, match="up to 20s"):
+        await node._probe_and_check_video("https://example.com/in.mp4")
 
 
 # --- request size -----------------------------------------------------------------------------

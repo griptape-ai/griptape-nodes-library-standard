@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import math
 from typing import Any
 
@@ -126,6 +125,7 @@ class LTXVideoShotEdit(LTXVideoVfxBase):
     """
 
     MAX_VIDEO_BYTES = MAX_VIDEO_MEGABYTES * 1024 * 1024
+    ACTION_VERB = "edit"
     API_OPERATION = "video-shot-edit"
     MODEL_TOOLTIP = "Model to use for shot editing"
     VIDEO_TOOLTIP = (
@@ -291,25 +291,9 @@ class LTXVideoShotEdit(LTXVideoVfxBase):
             raise NodeError(msg)
         return strength
 
-    async def _probe_and_check(self, video: Any) -> VideoProbe | None:
-        """Check a video is connected and, when it can be probed, that it fits the limits."""
-        if not video:
-            msg = f"Connect a video to '{INPUT_VIDEO_LABEL}' to edit."
-            raise NodeError(msg)
-
-        video_url = self._extract_input_video_url(video)
-        if not video_url:
-            return None
-
-        # ffprobe is a blocking subprocess, so keep it off the event loop.
-        probed = await asyncio.to_thread(self._probe_video, video_url)
-        if probed is not None:
-            self._check_video_input(probed)
-        return probed
-
     async def _build_payload(self) -> dict[str, Any]:
         video = self.get_parameter_value("video")
-        probed = await self._probe_and_check(video)
+        probed = await self._probe_and_check_video(video)
 
         keyframes = pair_keyframes(
             self._keyframe_rows(KEYFRAME_IMAGES_PARAMETER),
@@ -320,7 +304,7 @@ class LTXVideoShotEdit(LTXVideoVfxBase):
         effect_strength = self._effect_strength()
 
         # Inputs are checked first, because resolving them can upload files.
-        reference_size = (probed.width, probed.height) if probed is not None else None
+        reference_size = probed.displayed_size if probed is not None else None
         image_uris = await gather_limited(
             self._resolve_image_uri(image, label=f"keyframe image {index}", reference_size=reference_size)
             for index, (image, _) in enumerate(keyframes, start=1)
