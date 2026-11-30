@@ -1,0 +1,535 @@
+"""LTX Shot Edit: model id, payload, keyframe pairing and validation, and input limits."""
+
+from __future__ import annotations
+
+import base64
+import io
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from griptape.artifacts import ImageUrlArtifact
+from griptape.artifacts.video_url_artifact import VideoUrlArtifact
+from griptape_nodes.exe_types.core_types import NodeError, ParameterList
+from PIL import Image
+
+from griptape_nodes_library.video import ltx_video_vfx_base
+from griptape_nodes_library.video.ltx_video_shot_edit import LTXVideoShotEdit, _nearest_frame, pair_keyframes
+from griptape_nodes_library.video.ltx_video_vfx_base import VideoProbe
+
+KEYFRAME_IMAGES = "keyframe_images"
+KEYFRAME_TIMES = "keyframe_times"
+PNG_DATA_URI = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 48).decode()
+PUBLIC_VIDEO = "https://storage.example.com/bucket/shot.mp4?sig=abc"
+IMAGE_0 = "https://cdn.example.com/edit-0.png"
+IMAGE_1 = "https://cdn.example.com/edit-1.png"
+
+
+def _probe(
+    width: int = 1920, height: int = 1080, frames: int = 120, duration: float = 5.0, fps: float = 24.0
+) -> VideoProbe:
+    return VideoProbe(width, height, frames, duration, fps)
+
+
+@pytest.fixture
+def node(monkeypatch: pytest.MonkeyPatch) -> LTXVideoShotEdit:
+    shot_edit = LTXVideoShotEdit(name="ShotEdit")
+    shot_edit.set_parameter_value("video", VideoUrlArtifact("https://example.com/shot.mp4"))
+    shot_edit.set_parameter_value("keyframe_images", [ImageUrlArtifact(IMAGE_0)])
+    shot_edit.set_parameter_value("prompt", "Change the jacket from blue to red.")
+    monkeypatch.setattr(shot_edit, "_probe_video", lambda _url: _probe())
+    monkeypatch.setattr(shot_edit, "_upload_video_to_public_url", AsyncMock(return_value=PUBLIC_VIDEO))
+    return shot_edit
+
+
+# --- model and payload ------------------------------------------------------------------------
+
+
+def test_api_model_id_is_the_shot_edit_endpoint(node: LTXVideoShotEdit) -> None:
+    assert node._get_api_model_id() == "ltx:video-shot-edit"
+
+
+def test_effect_strength_defaults_to_one(node: LTXVideoShotEdit) -> None:
+    assert node.get_parameter_value("effect_strength") == 1.0
+
+
+@pytest.mark.asyncio
+async def test_single_image_without_a_time_is_a_keyframe_at_zero(node: LTXVideoShotEdit) -> None:
+    assert await node._build_payload() == {
+        "video_uri": PUBLIC_VIDEO,
+        "keyframes": [{"image_uri": IMAGE_0, "time": 0.0}],
+        "prompt": "Change the jacket from blue to red.",
+        "effect_strength": 1.0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_multiple_keyframes_keep_their_pairing_and_order(node: LTXVideoShotEdit) -> None:
+    node.set_parameter_value("keyframe_images", [ImageUrlArtifact(IMAGE_0), ImageUrlArtifact(IMAGE_1)])
+    node.set_parameter_value("keyframe_times", [0.0, 2.5])
+    node.set_parameter_value("effect_strength", 0.6)
+
+    payload = await node._build_payload()
+
+    assert payload["keyframes"] == [{"image_uri": IMAGE_0, "time": 0.0}, {"image_uri": IMAGE_1, "time": 2.5}]
+    assert payload["effect_strength"] == 0.6
+
+
+@pytest.mark.asyncio
+async def test_keyframes_need_not_be_in_time_order(node: LTXVideoShotEdit) -> None:
+    node.set_parameter_value("keyframe_images", [ImageUrlArtifact(IMAGE_0), ImageUrlArtifact(IMAGE_1)])
+    node.set_parameter_value("keyframe_times", [3.0, 1.0])
+
+    payload = await node._build_payload()
+
+    assert [frame["time"] for frame in payload["keyframes"]] == [3.0, 1.0]
+
+
+@pytest.mark.asyncio
+async def test_local_keyframe_image_is_sent_as_a_data_uri(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    node.set_parameter_value("keyframe_images", ["{outputs}/edit.png"])
+    monkeypatch.setattr(node, "_upload_image_to_public_url", AsyncMock(return_value=None))
+    monkeypatch.setattr(ltx_video_vfx_base, "prepare_media_data_uri", AsyncMock(return_value=PNG_DATA_URI))
+
+    payload = await node._build_payload()
+
+    assert payload["keyframes"] == [{"image_uri": PNG_DATA_URI, "time": 0.0}]
+
+
+@pytest.mark.asyncio
+async def test_a_keyframe_image_in_another_format_is_rejected(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    node.set_parameter_value("keyframe_images", ["{outputs}/edit.gif"])
+    gif = "data:image/gif;base64," + base64.b64encode(b"GIF89a" + b"\x00" * 48).decode()
+    monkeypatch.setattr(ltx_video_vfx_base, "prepare_media_data_uri", AsyncMock(return_value=gif))
+
+    with pytest.raises(NodeError, match="isn't a PNG, JPEG or WEBP file"):
+        await node._build_payload()
+
+
+def _real_png_uri(width: int, height: int) -> str:
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), "red").save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+@pytest.mark.asyncio
+async def test_a_keyframe_image_must_match_the_videos_aspect_ratio(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The fixture's probe is 1920x1080.
+    node.set_parameter_value("keyframe_images", ["{outputs}/edit.png"])
+    monkeypatch.setattr(node, "_upload_image_to_public_url", AsyncMock(return_value=None))
+    monkeypatch.setattr(ltx_video_vfx_base, "prepare_media_data_uri", AsyncMock(return_value=_real_png_uri(1080, 1080)))
+
+    with pytest.raises(NodeError, match="keyframe image 1' is 1080x1080.*source video is 1920x1080"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_a_keyframe_image_with_the_videos_aspect_ratio_is_sent(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    node.set_parameter_value("keyframe_images", ["{outputs}/edit.png"])
+    uri = _real_png_uri(960, 540)
+    monkeypatch.setattr(node, "_upload_image_to_public_url", AsyncMock(return_value=None))
+    monkeypatch.setattr(ltx_video_vfx_base, "prepare_media_data_uri", AsyncMock(return_value=uri))
+
+    assert (await node._build_payload())["keyframes"][0]["image_uri"] == uri
+
+
+@pytest.mark.asyncio
+async def test_the_aspect_check_uses_the_displayed_orientation_of_a_rotated_video(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The probe reports sizes already turned upright, so a portrait video is 1080x1920.
+    monkeypatch.setattr(node, "_probe_video", lambda _url: _probe(width=1080, height=1920))
+    node.set_parameter_value("keyframe_images", ["{outputs}/edit.png"])
+    uri = _real_png_uri(540, 960)
+    monkeypatch.setattr(node, "_upload_image_to_public_url", AsyncMock(return_value=None))
+    monkeypatch.setattr(ltx_video_vfx_base, "prepare_media_data_uri", AsyncMock(return_value=uri))
+
+    assert (await node._build_payload())["keyframes"][0]["image_uri"] == uri
+
+
+@pytest.mark.asyncio
+async def test_the_aspect_check_is_skipped_when_the_video_could_not_be_probed(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(node, "_probe_video", lambda _url: None)
+    node.set_parameter_value("keyframe_images", ["{outputs}/edit.png"])
+    uri = _real_png_uri(1080, 1080)
+    monkeypatch.setattr(node, "_upload_image_to_public_url", AsyncMock(return_value=None))
+    monkeypatch.setattr(ltx_video_vfx_base, "prepare_media_data_uri", AsyncMock(return_value=uri))
+
+    assert (await node._build_payload())["keyframes"][0]["image_uri"] == uri
+
+
+@pytest.mark.asyncio
+async def test_a_keyframe_url_with_another_image_extension_is_rejected(node: LTXVideoShotEdit) -> None:
+    node.set_parameter_value("keyframe_images", [ImageUrlArtifact("https://cdn.example.com/edit.bmp")])
+
+    with pytest.raises(NodeError, match="'.bmp' file"):
+        await node._build_payload()
+
+
+# --- required inputs --------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_requires_a_video(node: LTXVideoShotEdit) -> None:
+    node.set_parameter_value("video", None)
+
+    with pytest.raises(NodeError, match="Connect a video to 'input video'"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prompt", [None, "", "   "])
+async def test_requires_a_prompt(node: LTXVideoShotEdit, prompt: str | None) -> None:
+    node.set_parameter_value("prompt", prompt)
+
+    with pytest.raises(NodeError, match="Enter a 'prompt'"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_requires_at_least_one_keyframe_image(node: LTXVideoShotEdit) -> None:
+    node.set_parameter_value("keyframe_images", [])
+
+    with pytest.raises(NodeError, match="at least one edited image"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strength", [-0.5, float("inf"), float("nan")])
+async def test_rejects_an_invalid_effect_strength(node: LTXVideoShotEdit, strength: float) -> None:
+    node.parameter_values["effect_strength"] = strength
+
+    with pytest.raises(NodeError, match="'Effect Strength' must be 0 or more"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_effect_strength_of_zero_is_sent(node: LTXVideoShotEdit) -> None:
+    node.set_parameter_value("effect_strength", 0.0)
+
+    assert (await node._build_payload())["effect_strength"] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_uploaded_when_an_input_is_invalid(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upload = AsyncMock(return_value=PUBLIC_VIDEO)
+    monkeypatch.setattr(node, "_upload_video_to_public_url", upload)
+    node.set_parameter_value("keyframe_images", [ImageUrlArtifact(IMAGE_0), ImageUrlArtifact(IMAGE_1)])
+    node.set_parameter_value("keyframe_times", [0.0])
+
+    with pytest.raises(NodeError):
+        await node._build_payload()
+
+    upload.assert_not_called()
+
+
+# --- keyframe pairing -------------------------------------------------------------------------
+
+
+def test_pairing_defaults_a_lone_image_to_time_zero() -> None:
+    assert pair_keyframes([IMAGE_0], []) == [(IMAGE_0, 0.0)]
+    assert pair_keyframes([IMAGE_0], None) == [(IMAGE_0, 0.0)]
+
+
+def test_pairing_does_not_default_the_times_of_several_images() -> None:
+    with pytest.raises(NodeError, match="has 2 image\\(s\\) but 'keyframe times' has 0 time\\(s\\)"):
+        pair_keyframes([IMAGE_0, IMAGE_1], [])
+
+
+@pytest.mark.parametrize(
+    ("images", "times"),
+    [
+        ([IMAGE_0, IMAGE_1], [0.0]),
+        ([IMAGE_0], [0.0, 1.0]),
+    ],
+)
+def test_pairing_rejects_lists_of_different_lengths(images: list[str], times: list[float]) -> None:
+    with pytest.raises(NodeError, match="Give each edited image its own time"):
+        pair_keyframes(images, times)
+
+
+def test_pairing_rejects_an_empty_image_row() -> None:
+    with pytest.raises(NodeError, match="Keyframe 2 has no image"):
+        pair_keyframes([IMAGE_0, None], [0.0, 1.0])
+
+
+def test_pairing_rejects_an_empty_time_row() -> None:
+    with pytest.raises(NodeError, match="Keyframe 2 has no time"):
+        pair_keyframes([IMAGE_0, IMAGE_1], [0.0, None])
+
+
+@pytest.mark.parametrize("bad", [-1.0, float("inf"), float("nan")])
+def test_pairing_rejects_times_that_are_not_finite_and_non_negative(bad: float) -> None:
+    with pytest.raises(NodeError, match="keyframe 1 must be 0 or more seconds"):
+        pair_keyframes([IMAGE_0], [bad])
+
+
+def test_pairing_rejects_a_non_numeric_time() -> None:
+    with pytest.raises(NodeError, match="keyframe 1 must be a number of seconds"):
+        pair_keyframes([IMAGE_0], ["soon"])
+
+
+def test_pairing_accepts_numeric_strings_and_ints() -> None:
+    assert pair_keyframes([IMAGE_0, IMAGE_1], ["1.5", 2]) == [(IMAGE_0, 1.5), (IMAGE_1, 2.0)]
+
+
+# --- keyframe rows ---------------------------------------------------------------------------
+
+
+def _add_rows(node: LTXVideoShotEdit, images: list[Any], times: list[Any]) -> None:
+    """Build the keyframe lists row by row, as the editor does, leaving `None` rows unset."""
+    for list_name, values in ((KEYFRAME_IMAGES, images), (KEYFRAME_TIMES, times)):
+        container = node.get_parameter_by_name(list_name)
+        assert isinstance(container, ParameterList)
+        container.clear_list()
+        for value in values:
+            row = container.add_child_parameter()
+            if value is not None:
+                node.set_parameter_value(row.name, value)
+
+
+@pytest.mark.asyncio
+async def test_rows_built_one_by_one_are_paired(node: LTXVideoShotEdit) -> None:
+    _add_rows(node, [IMAGE_0, IMAGE_1], [0.0, 2.0])
+
+    payload = await node._build_payload()
+
+    assert payload["keyframes"] == [{"image_uri": IMAGE_0, "time": 0.0}, {"image_uri": IMAGE_1, "time": 2.0}]
+
+
+@pytest.mark.asyncio
+async def test_an_empty_image_row_is_reported_instead_of_shifting_the_pairing(node: LTXVideoShotEdit) -> None:
+    # Reading the whole list would drop the empty first row and pair IMAGE_1 with time 0.0.
+    _add_rows(node, [None, IMAGE_1], [0.0, 2.0])
+
+    with pytest.raises(NodeError, match="Keyframe 1 has no image"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_an_empty_time_row_is_reported_instead_of_shifting_the_pairing(node: LTXVideoShotEdit) -> None:
+    _add_rows(node, [IMAGE_0, IMAGE_1], [None, 2.0])
+
+    with pytest.raises(NodeError, match="Keyframe 1 has no time"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_a_single_empty_time_row_is_reported_not_defaulted(node: LTXVideoShotEdit) -> None:
+    _add_rows(node, [IMAGE_0], [None])
+
+    with pytest.raises(NodeError, match="Keyframe 1 has no time"):
+        await node._build_payload()
+
+
+# --- keyframe times against the clip ----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_rejects_two_keyframes_at_the_same_time(node: LTXVideoShotEdit) -> None:
+    node.set_parameter_value("keyframe_images", [ImageUrlArtifact(IMAGE_0), ImageUrlArtifact(IMAGE_1)])
+    node.set_parameter_value("keyframe_times", [1.0, 1.0])
+
+    with pytest.raises(NodeError, match="same time"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_rejects_two_keyframes_that_round_to_the_same_frame(node: LTXVideoShotEdit) -> None:
+    node.set_parameter_value("keyframe_images", [ImageUrlArtifact(IMAGE_0), ImageUrlArtifact(IMAGE_1)])
+    # At 24 fps these are frames 24 and 24 (1.00 and 1.01 s).
+    node.set_parameter_value("keyframe_times", [1.0, 1.01])
+
+    with pytest.raises(NodeError, match="same frame"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_keyframes_either_side_of_a_half_frame_do_not_collide(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # At 30 fps, 0.15 s is frame 4.5 and rounds up to 5; 0.133 s is frame 3.99 and maps to 4. Python's
+    # round() would send 4.5 to 4 as well and wrongly report a collision.
+    monkeypatch.setattr(node, "_probe_video", lambda _url: _probe(frames=90, duration=3.0, fps=30.0))
+    node.set_parameter_value("keyframe_images", [ImageUrlArtifact(IMAGE_0), ImageUrlArtifact(IMAGE_1)])
+    node.set_parameter_value("keyframe_times", [0.15, 0.133])
+
+    payload = await node._build_payload()
+
+    assert [frame["time"] for frame in payload["keyframes"]] == [0.15, 0.133]
+
+
+@pytest.mark.asyncio
+async def test_keyframes_past_the_last_frame_collide_on_the_last_frame(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 241 frames at 24 fps run to 10.04 s. Both times map to the last frame (index 240).
+    monkeypatch.setattr(node, "_probe_video", lambda _url: _probe(frames=241, duration=241 / 24, fps=24.0))
+    node.set_parameter_value("keyframe_images", [ImageUrlArtifact(IMAGE_0), ImageUrlArtifact(IMAGE_1)])
+    node.set_parameter_value("keyframe_times", [10.0, 10.04])
+
+    with pytest.raises(NodeError, match="same frame"):
+        await node._build_payload()
+
+
+@pytest.mark.parametrize(
+    ("seconds", "frame_rate", "frames", "expected"),
+    [
+        (0.0, 24.0, 100, 0),
+        (0.15, 30.0, 90, 5),
+        (0.133, 30.0, 90, 4),
+        (10.04, 24.0, 241, 240),
+        (3.0, 24.0, 0, 72),
+    ],
+)
+def test_nearest_frame(seconds: float, frame_rate: float, frames: int, expected: int) -> None:
+    assert _nearest_frame(seconds, frame_rate, frames) == expected
+
+
+@pytest.mark.asyncio
+async def test_rejects_a_keyframe_past_the_end_of_the_clip(node: LTXVideoShotEdit) -> None:
+    node.set_parameter_value("keyframe_times", [6.0])
+
+    with pytest.raises(NodeError, match="Keyframe 1 is at 6s"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_accepts_a_keyframe_at_the_end_of_the_clip(node: LTXVideoShotEdit) -> None:
+    node.set_parameter_value("keyframe_times", [5.0])
+
+    assert (await node._build_payload())["keyframes"][0]["time"] == 5.0
+
+
+@pytest.mark.asyncio
+async def test_time_checks_against_the_clip_are_skipped_when_the_probe_fails(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(node, "_probe_video", lambda _url: None)
+    node.set_parameter_value("keyframe_times", [600.0])
+
+    assert (await node._build_payload())["keyframes"][0]["time"] == 600.0
+
+
+# --- input limits -----------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fps", [19.0, 31.0])
+async def test_rejects_frame_rate_outside_20_to_30(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch, fps: float
+) -> None:
+    monkeypatch.setattr(node, "_probe_video", lambda _url: _probe(fps=fps))
+
+    with pytest.raises(NodeError, match="20-30 fps"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_accepts_ntsc_frame_rates(node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(node, "_probe_video", lambda _url: _probe(fps=30000 / 1001))
+
+    assert (await node._build_payload())["video_uri"] == PUBLIC_VIDEO
+
+
+@pytest.mark.asyncio
+async def test_rejects_more_than_241_frames(node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(node, "_probe_video", lambda _url: _probe(frames=242, duration=10.0))
+
+    with pytest.raises(NodeError, match="up to 241"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_accepts_241_frames(node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(node, "_probe_video", lambda _url: _probe(frames=241, duration=10.0))
+
+    assert (await node._build_payload())["video_uri"] == PUBLIC_VIDEO
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(1921, 1080), (1920, 1081), (1081, 1920 + 1), (2560, 1440)])
+async def test_rejects_frames_over_1920_by_1080(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int]
+) -> None:
+    monkeypatch.setattr(node, "_probe_video", lambda _url: _probe(*size))
+
+    with pytest.raises(NodeError, match="up to 1920x1080"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(1920, 1080), (1080, 1920), (1280, 720)])
+async def test_accepts_frames_up_to_1920_by_1080_in_either_orientation(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int]
+) -> None:
+    monkeypatch.setattr(node, "_probe_video", lambda _url: _probe(*size))
+
+    assert (await node._build_payload())["video_uri"] == PUBLIC_VIDEO
+
+
+@pytest.mark.asyncio
+async def test_skips_video_validation_when_probe_fails(node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(node, "_probe_video", lambda _url: None)
+
+    assert (await node._build_payload())["video_uri"] == PUBLIC_VIDEO
+
+
+# --- video format, frame rate and size --------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("codec", ["prores", "vp9", "av1"])
+async def test_rejects_codecs_other_than_h264_and_h265(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch, codec: str
+) -> None:
+    monkeypatch.setattr(node, "_probe_video", lambda _url: VideoProbe(1920, 1080, 120, 5.0, 24.0, codec_name=codec))
+
+    with pytest.raises(NodeError, match="Convert it to H.264 MP4"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_rejects_a_variable_frame_rate_video(node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        node, "_probe_video", lambda _url: VideoProbe(1920, 1080, 120, 5.0, 24.0, variable_frame_rate=True)
+    )
+
+    with pytest.raises(NodeError, match="constant frame rate"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_video_file_size_limit_is_200_mb(node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch) -> None:
+    limit = 200 * 1024 * 1024
+    monkeypatch.setattr(node, "_probe_video", lambda _url: VideoProbe(1920, 1080, 120, 5.0, 24.0, size_bytes=limit))
+    assert (await node._build_payload())["video_uri"] == PUBLIC_VIDEO
+
+    monkeypatch.setattr(node, "_probe_video", lambda _url: VideoProbe(1920, 1080, 120, 5.0, 24.0, size_bytes=limit + 1))
+    with pytest.raises(NodeError, match="over the 200 MB limit"):
+        await node._build_payload()
+
+
+# --- parameters -------------------------------------------------------------------------------
+
+
+def test_keyframe_lists_are_lists_of_images_and_floats(node: LTXVideoShotEdit) -> None:
+    images = node.get_parameter_by_name("keyframe_images")
+    times = node.get_parameter_by_name("keyframe_times")
+
+    assert images is not None
+    assert times is not None
+    assert "list[ImageUrlArtifact]" in images.input_types
+    assert times.type == "list[float]"
