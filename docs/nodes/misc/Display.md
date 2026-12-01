@@ -23,6 +23,16 @@ The viewer follows the type of what is connected. When the source only says it c
 
 An empty value shows the placeholder text "The content to display".
 
+## Node size
+
+When a new value arrives, the node resizes to fit it.
+
+- **Image and video.** It reads the file's size and uses the same rule as the editor for a file you drop onto the canvas, with a little less height because this node has no file path field. If the size can't be read, such as an SVG, the node keeps its current size.
+- **3D model.** It gets an 800 by 600 viewer, since a model has no pixel size to read.
+- **Text and dictionaries.** The height follows the number of lines, wrapped to the node's width, up to a limit. The width stays as it is. This is an estimate, so a very long line or an unusual font can still scroll.
+
+The node resizes only when the fit changes, so a size you set by hand stays put when you rerun with the same value. For text, that means the same number of lines. Opening a saved workflow doesn't resize it, and lists, numbers and empty values leave the size alone.
+
 ## Lists
 
 A list shows in the same grid widget as [Select From Grid](../lists/SelectFromGrid.md), with a toolbar:

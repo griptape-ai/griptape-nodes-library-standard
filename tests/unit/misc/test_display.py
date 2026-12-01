@@ -3,13 +3,40 @@
 import asyncio
 from unittest.mock import patch
 
+import pytest
 from griptape.artifacts import ImageUrlArtifact
+from PIL import Image
 
-from griptape_nodes_library.misc.display import Display
+from griptape_nodes_library.misc.display import (
+    _CODE_METRICS,
+    _TEXT_METRICS,
+    Display,
+    compute_media_node_size,
+    compute_text_node_height,
+)
+from griptape_nodes_library.three_d.three_d_artifact import ThreeDUrlArtifact
 
 
 def _resolve_to_localhost(self: object, path: str) -> str:  # noqa: ARG001
     return f"http://localhost/{path}"
+
+
+# Kept before the autouse fixture below replaces it on the class.
+_REAL_MEDIA_SIZE = Display._media_size
+
+
+@pytest.fixture(autouse=True)
+def _no_media_probe():
+    """The tests use fake URLs, so don't try to read or probe them."""
+    with patch.object(Display, "_media_size", return_value=None):
+        yield
+
+
+@pytest.fixture
+def requests():
+    """Capture the metadata requests a node sends instead of reaching for an engine."""
+    with patch("griptape_nodes_library.misc.display.GriptapeNodes.handle_request") as handle:
+        yield handle
 
 
 class TestDisplay:
@@ -201,3 +228,134 @@ class TestDisplay:
         node = Display(name="d")
         node.set_parameter_value("value", ["a", "b"])
         assert node.get_parameter_value("grid")["settings"]["can_flatten"] is False
+
+    def test_node_size_matches_the_editors_drop_formula(self) -> None:
+        # Values worked out from computeMediaNodeSize in the editor.
+        assert compute_media_node_size(800, 600) == {"width": 800, "height": 600 + 280}
+        assert compute_media_node_size(4000, 2000) == {"width": 1024, "height": 512 + 280}
+        assert compute_media_node_size(100, 100) == {"width": 600, "height": 520 + 280}
+        assert compute_media_node_size(2000, 100) == {"width": 1024, "height": 51 + 280}
+
+    def test_a_new_image_sizes_the_node_once_with_display_chrome(self, requests) -> None:
+        node = Display(name="d")
+        with patch.object(Display, "_media_size", return_value=(800, 600)):
+            node.set_parameter_value("value", ImageUrlArtifact("http://x/a.png"))
+        request = requests.call_args.args[0]
+        # 600 of picture and the 232 Display needs around it, not the 280 a Load node needs.
+        assert request.metadata["size"] == {"width": 800, "height": 832}
+        node.metadata["display_fit"] = request.metadata["display_fit"]
+        requests.reset_mock()
+        with patch.object(Display, "_media_size", return_value=(800, 600)):
+            node.set_parameter_value("value", ImageUrlArtifact("http://x/b.png"))
+        requests.assert_not_called()
+
+    def test_loading_a_workflow_does_not_resize_the_node(self, requests) -> None:
+        node = Display(name="d")
+        with patch.object(Display, "_media_size", return_value=(800, 600)):
+            node.set_parameter_value("value", ImageUrlArtifact("http://x/a.png"), initial_setup=True)
+        node.set_parameter_value("value", "some text", initial_setup=True)
+        requests.assert_not_called()
+
+    def test_a_3d_model_gets_an_800_by_600_viewer(self, requests) -> None:
+        node = Display(name="d")
+        node.set_parameter_value("value", ThreeDUrlArtifact("http://x/model.glb"))
+        assert requests.call_args.args[0].metadata["size"] == compute_media_node_size(800, 600, 232)
+
+    def test_text_height_follows_the_wrapped_line_count(self) -> None:
+        assert compute_text_node_height("short", 600) == 240
+        one_line_chars = (600 - 96) // 8
+        two_lines = "x" * (one_line_chars + 1)
+        assert compute_text_node_height(two_lines, 600) == 240
+        assert compute_text_node_height("\n".join(["line"] * 15), 600) == 15 * _TEXT_METRICS[0] + _TEXT_METRICS[3]
+        assert compute_text_node_height("\n".join(["line"] * 500), 600) == 900
+
+    def test_new_text_resizes_the_node_but_the_same_height_does_not(self, requests) -> None:
+        node = Display(name="d")
+        node.set_parameter_value("value", "\n".join(["line"] * 15))
+        request = requests.call_args.args[0]
+        assert request.metadata["size"] == {"width": 600, "height": 15 * _TEXT_METRICS[0] + _TEXT_METRICS[3]}
+        node.metadata["display_fit"] = request.metadata["display_fit"]
+        requests.reset_mock()
+        node.set_parameter_value("value", "\n".join(["other"] * 15))
+        requests.assert_not_called()
+        node.set_parameter_value("value", "one line")
+        assert requests.call_args.args[0].metadata["size"]["height"] == 240
+
+    def test_text_keeps_a_width_the_node_already_has(self, requests) -> None:
+        node = Display(name="d", metadata={"size": {"width": 900, "height": 400}})
+        node.set_parameter_value("value", "\n".join(["line"] * 20))
+        assert requests.call_args.args[0].metadata["size"]["width"] == 900
+
+    def test_values_with_no_size_to_fit_leave_the_node_alone(self, requests) -> None:
+        node = Display(name="d")
+        for value in (3, True, None, "   ", ["a", "b"]):
+            node.set_parameter_value("value", value)
+        requests.assert_not_called()
+
+    def test_a_3d_model_that_arrives_as_a_dict_still_gets_the_viewer_size(self, requests) -> None:
+        # Load 3D's output reaches the node as the dict an artifact travels as, which once sized as JSON text.
+        node = Display(name="d")
+        node.pass_thru_parameter.type = "ThreeDUrlArtifact"
+        node.set_parameter_value("value", {"type": "ThreeDUrlArtifact", "value": "http://x/model.glb"})
+        assert requests.call_args.args[0].metadata["size"] == compute_media_node_size(800, 600, 232)
+
+    def test_an_image_that_arrives_as_a_dict_is_measured_from_its_url(self, tmp_path) -> None:
+        Image.new("RGB", (800, 600)).save(tmp_path / "a.png")
+        node = Display(name="d")
+        value = {"type": "ImageUrlArtifact", "value": str(tmp_path / "a.png")}
+        assert _REAL_MEDIA_SIZE(node, value, "image") == (800, 600)
+
+    def test_yaml_xml_html_and_python_keep_the_editors_own_widget(self) -> None:
+        for type_name in ("yaml", "xml", "html", "python", "json"):
+            node = Display(name="d")
+            node.pass_thru_parameter.type = type_name
+            node.set_parameter_value("value", "a: 1")
+            assert node.json_param.hide is True, type_name
+            assert node.pass_thru_parameter.hide_property is False, type_name
+
+    def test_yaml_text_sizes_the_node_by_its_lines(self, requests) -> None:
+        node = Display(name="d")
+        node.pass_thru_parameter.type = "yaml"
+        node.set_parameter_value("value", "\n".join(f"key{i}: {i}" for i in range(15)))
+        assert requests.call_args.args[0].metadata["size"] == {
+            "width": 600,
+            "height": 15 * _CODE_METRICS[0] + _CODE_METRICS[3],
+        }
+
+    def test_json_dict_sizes_the_node_by_its_formatted_lines(self, requests) -> None:
+        node = Display(name="d")
+        node.pass_thru_parameter.type = "json"
+        node.set_parameter_value("value", {f"k{i}": i for i in range(12)})
+        # indent=2 puts each key on its own line, plus the braces.
+        assert requests.call_args.args[0].metadata["size"]["height"] == 14 * _CODE_METRICS[0] + _CODE_METRICS[3]
+
+    def test_a_viewer_that_is_not_text_is_never_sized_as_text(self, requests) -> None:
+        node = Display(name="d")
+        node.pass_thru_parameter.type = "AudioUrlArtifact"
+        node.set_parameter_value("value", {"type": "AudioUrlArtifact", "value": "http://x/a.mp3"})
+        requests.assert_not_called()
+
+    def test_a_long_yaml_document_stops_growing_at_the_cap(self, requests) -> None:
+        node = Display(name="d")
+        node.pass_thru_parameter.type = "yaml"
+        node.set_parameter_value("value", "\n".join(f"key{i}: {i}" for i in range(500)))
+        assert requests.call_args.args[0].metadata["size"]["height"] == 900
+
+    def test_a_type_we_do_not_know_leaves_the_node_size_alone(self, requests) -> None:
+        node = Display(name="d")
+        node.pass_thru_parameter.type = "Agent"
+        node.set_parameter_value("value", {"model": "x"})
+        node.set_parameter_value("value", "some text on an unknown type")
+        requests.assert_not_called()
+
+    def test_yaml_height_matches_a_measured_node(self) -> None:
+        # Measured on a rendered Display: 5 lines of yaml showed 94px of editor in a 300px node, so about 206px of
+        # chrome around the editor. 5 lines at 20px plus the 220px we allow leaves a line's worth of slack.
+        assert compute_text_node_height("one: two\nthree: |\n  - foo\n  - bar\n  - humbug", 600, code=True) == 320
+
+    def test_a_yaml_document_never_ends_up_shorter_than_its_lines(self) -> None:
+        for count in (1, 5, 12, 25, 40):
+            text = "\n".join(f"key{i}: value" for i in range(count))
+            height = compute_text_node_height(text, 600, code=True)
+            visible_lines = (height - 206) // 20
+            assert visible_lines >= min(count, (900 - 206) // 20), count

@@ -5,6 +5,9 @@ from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode, ParameterTypeBuiltin
 from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
 from griptape_nodes.exe_types.param_types.parameter_json import ParameterJson
+from griptape_nodes.files.file import File
+from griptape_nodes.retained_mode.events.node_events import SetNodeMetadataRequest
+from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 from griptape_nodes.traits.widget import Widget
 
 from griptape_nodes_library.execution.base_pass_through import BasePassThroughNode
@@ -12,9 +15,35 @@ from griptape_nodes_library.lists.flatten_list import flatten as flatten_list
 from griptape_nodes_library.lists.grid_items import GridItemSerializer
 from griptape_nodes_library.three_d.three_d_artifact import ThreeDArtifact, ThreeDUrlArtifact
 from griptape_nodes_library.utils.audio_utils import is_audio_url_artifact
+from griptape_nodes_library.utils.ffmpeg_utils import extract_video_metadata_structured
+from griptape_nodes_library.utils.image_utils import get_image_dimensions_from_artifact
 from griptape_nodes_library.utils.video_utils import is_video_url_artifact
 
 # Widget for each declared type, so the display is right as soon as a wire connects, before any value flows.
+# Mirrors the editor's computeMediaNodeSize (src/utils/dropHelpers.ts), which sizes a node for a dropped image
+# or video. The numbers are the editor's constants in src/constants/nodeLayout.ts.
+_NODE_MIN_WIDTH = 600
+_MEDIA_MAX_CANVAS_SIZE = 1024
+_MEDIA_NODE_CHROME_HEIGHT = 280
+_MEDIA_NODE_HORIZONTAL_PADDING = 80
+_MEDIA_NODE_MIN_HEIGHT = 200
+
+# Display has one parameter row where Load Image and Load Video have two (the file path field), so the editor's chrome
+# height leaves letterbox bars here. These are estimates, tune them against the rendered node.
+_DISPLAY_CHROME_HEIGHT = 232
+_THREE_D_VIEWER_SIZE = (800, 600)
+
+# Text and code: the editor's text box fills the node and scrolls, so the height is the wrapped line count times the
+# line height, plus the chrome around the box. Code types (yaml, json, xml, html, python) use CodeMirror at 14px,
+# which is 20px a line, with a line-number gutter that makes lines wrap sooner, and a label and an Edit button.
+# The code chrome was measured from a rendered node: 5 lines of yaml showed 94px of editor in a 300px node, so
+# about 206px of chrome, plus a little slack. The plain text numbers are estimates, tune them against the node.
+_CODE_TYPES = frozenset({"yaml", "json", "xml", "html", "python", "jsonartifact"})
+_CODE_METRICS = (20, 9, 150, 220)  # line height, character width, horizontal padding, chrome height
+_TEXT_METRICS = (22, 8, 96, 190)
+_TEXT_MIN_HEIGHT = 240
+_TEXT_MAX_HEIGHT = 900
+
 _PLACEHOLDER = "The content to display"
 
 _TYPE_UI: dict[str, dict[str, Any]] = {
@@ -31,6 +60,18 @@ _TYPE_UI: dict[str, dict[str, Any]] = {
     "dict": {"multiline": True, "placeholder_text": _PLACEHOLDER},
     "str": {"multiline": True, "placeholder_text": _PLACEHOLDER},
     "json": {},
+    # The editor has its own widget for each of these (getParameterComponent), so the value widget stays.
+    "jsonartifact": {},
+    "yaml": {},
+    "xml": {},
+    "html": {},
+    "python": {},
+    "urlartifact": {},
+    "sequence": {},
+    "status": {},
+    "button": {},
+    "splaturlartifact": {},
+    "splatartifact": {},
 }
 
 # Types that say nothing about the value, so the value decides. Sources like Get From List declare "all".
@@ -65,6 +106,35 @@ def _display_for(value: Any) -> tuple[str, dict[str, Any]]:
         return ParameterTypeBuiltin.ANY.value, {"multiline": True, "placeholder_text": _PLACEHOLDER}
     # shortcut: GLTF and other unrecognized artifacts show as text, add a branch when one needs a viewer.
     return ParameterTypeBuiltin.STR.value, {"multiline": True, "placeholder_text": _PLACEHOLDER}
+
+
+def compute_media_node_size(
+    natural_width: int, natural_height: int, chrome_height: int = _MEDIA_NODE_CHROME_HEIGHT
+) -> dict[str, int]:
+    """Return the node size the editor gives a dropped image or video of this size.
+
+    `chrome_height` is the space above and below the media for the header, parameter rows and handle.
+    """
+    scale = min(1.0, _MEDIA_MAX_CANVAS_SIZE / max(natural_width, natural_height))
+    scaled_width = natural_width * scale
+    if scaled_width < _NODE_MIN_WIDTH:
+        node_width = _NODE_MIN_WIDTH
+        display_height = natural_height * ((_NODE_MIN_WIDTH - _MEDIA_NODE_HORIZONTAL_PADDING) / natural_width)
+    else:
+        node_width = round(scaled_width)
+        display_height = natural_height * scale
+    return {
+        "width": node_width,
+        "height": max(_MEDIA_NODE_MIN_HEIGHT, round(display_height) + chrome_height),
+    }
+
+
+def compute_text_node_height(text: str, node_width: int, *, code: bool = False) -> int:
+    """Estimate the node height that shows `text` without a scroll bar, from its wrapped line count."""
+    line_height, char_width, padding, chrome = _CODE_METRICS if code else _TEXT_METRICS
+    chars_per_line = max(20, (node_width - padding) // char_width)
+    lines = sum(max(1, -(-len(line) // chars_per_line)) for line in text.split("\n"))
+    return min(_TEXT_MAX_HEIGHT, max(_TEXT_MIN_HEIGHT, lines * line_height + chrome))
 
 
 def _json_view(value: Any) -> Any:
@@ -121,6 +191,72 @@ class Display(GridItemSerializer, BasePassThroughNode):
             hide=True,
         )
         self.add_parameter(self.json_param)
+
+    def _media_size(self, value: Any, kind: str) -> tuple[int, int] | None:
+        """The pixel size of an image or video value, or None when it can't be measured.
+
+        `kind` is the viewer chosen for the value. The value may be an artifact or the dict an artifact
+        travels as, so the size comes from its url either way.
+        """
+        if isinstance(value, ImageArtifact):
+            width, height = value.width, value.height
+        else:
+            url = value.get("value") if isinstance(value, dict) else getattr(value, "value", None)
+            if not isinstance(url, str) or not url:
+                return None
+            if kind == "image":
+                width, height = get_image_dimensions_from_artifact(ImageUrlArtifact(url))
+            else:
+                try:
+                    dimensions = extract_video_metadata_structured(File(url).resolve()).dimensions
+                except (ValueError, OSError):
+                    return None
+                width, height = dimensions.width, dimensions.height
+        return (width, height) if width > 0 and height > 0 else None
+
+    def _fit_target(self, value: Any) -> tuple[dict[str, int], dict[str, Any]] | None:
+        """The node size that suits `value` and the key that says what it was computed from, or None.
+
+        The viewer picked for the value decides, not the value's class, because a dict can be a 3D model,
+        an image, or JSON. A list shows in the grid and has no size to fit.
+        """
+        # A type with no viewer of its own shows in the JSON view, and its size is not ours to guess.
+        if self._showing_custom_type():
+            return None
+        display = (self.pass_thru_parameter.ui_options or {}).get("display")
+        if display == "3d":
+            return compute_media_node_size(*_THREE_D_VIEWER_SIZE, _DISPLAY_CHROME_HEIGHT), {"kind": "3d"}
+        if display in ("image", "video"):
+            media = self._media_size(value, display)
+            if media is None:
+                return None
+            return compute_media_node_size(*media, _DISPLAY_CHROME_HEIGHT), {"width": media[0], "height": media[1]}
+        if display is not None or isinstance(value, list):
+            return None
+        text = json.dumps(value, indent=2, default=str) if isinstance(value, dict) else value
+        if isinstance(text, str) and text.strip():
+            width = max(_NODE_MIN_WIDTH, (self.metadata.get("size") or {}).get("width", 0))
+            code = (self.pass_thru_parameter.type or "").lower() in _CODE_TYPES
+            size = {"width": width, "height": compute_text_node_height(text, width, code=code)}
+            # Keyed by the resulting height, so only a change in the wrapped line count resizes the node.
+            return size, {"text_height": size["height"], "width": width}
+        return None
+
+    def _fit_to_value(self, value: Any) -> None:
+        """Size the node to a newly set image, video, 3D model or text, as the editor does for a dropped file.
+
+        Skipped when the value gives the same fit as last time, so a size you set by hand survives a rerun.
+        Not called on a workflow load, which doesn't run after_value_set.
+        """
+        target = self._fit_target(value)
+        if target is None:
+            return
+        size, key = target
+        if self.metadata.get("display_fit") == key:
+            return
+        GriptapeNodes.handle_request(
+            SetNodeMetadataRequest(node_name=self.name, metadata={"size": size, "display_fit": key})
+        )
 
     def _showing_list(self, value: Any) -> bool:
         param = self.pass_thru_parameter
@@ -181,6 +317,8 @@ class Display(GridItemSerializer, BasePassThroughNode):
         return flatten_list(list_values, 0) if flatten else list_values
 
     def after_value_set(self, parameter: Parameter, value: Any) -> None:
+        if parameter is self.pass_thru_parameter:
+            self._fit_to_value(value)
         if parameter is self.grid_param and isinstance(value, dict):
             list_values = self.get_parameter_value(self.pass_thru_parameter.name)
             if isinstance(list_values, list) and value.get("flatten", True) != self._synced_flatten:
