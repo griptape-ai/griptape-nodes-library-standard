@@ -1208,6 +1208,7 @@ class _UploadRun:
                 self._submitted_draft_generation_id = "generation-id"
             self.parameter_output_values["generation_status"] = outcome.get("status", "")
             self.parameter_output_values["draft_task_id_output"] = outcome.get("draft_task_id", "")
+            self._draft_result_lacked_task_id = bool(outcome.get("result_lacked_task_id"))
 
         async def adelete_uploaded_artifact(helper: PublicArtifactUrlParameter) -> None:
             run.deleted.append(helper)
@@ -1248,12 +1249,55 @@ async def test_timed_out_draft_keeps_its_reference_uploads(
     assert run.deleted == []
 
 
+@pytest.mark.asyncio
+async def test_completed_draft_whose_video_was_not_saved_keeps_its_reference_uploads(
+    upload_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    # Saving the video failed, so the run ends COMPLETED with no task ID shown. Refresh can still
+    # retrieve the result and fill the task ID in, so its Final needs the references.
+    run = _UploadRun(monkeypatch, tmp_path, submitted_draft=True, status="COMPLETED")
+
+    await run.node._process_generation()
+
+    assert len(upload_env.uploaded_keys) == 1
+    assert run.deleted == []
+
+
+@pytest.mark.parametrize(
+    ("result_json", "saved", "lacked_task_id"),
+    [
+        pytest.param({"draft": True}, True, True, id="saved-without-task-id"),
+        pytest.param({"draft": True, "id": "cgt-draft"}, True, False, id="saved-with-task-id"),
+        pytest.param({"draft": True}, False, False, id="not-saved"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_parse_result_records_a_draft_result_without_a_task_id(
+    monkeypatch: pytest.MonkeyPatch, result_json: dict[str, object], *, saved: bool, lacked_task_id: bool
+) -> None:
+    # Only a saved result that names no provider task ID marks the Draft unusable; a result that
+    # was never saved says nothing about its task ID.
+    node = Seedance25VideoGeneration(name="Seedance25")
+
+    async def save_generated_media(self, *_args: object, **_kwargs: object) -> bool:
+        return saved
+
+    monkeypatch.setattr(Seedance25VideoGeneration, "_save_generated_media", save_generated_media)
+
+    await node._parse_result(result_json, "generation-id")
+
+    assert node._draft_result_lacked_task_id is lacked_task_id
+
+
 @pytest.mark.parametrize(
     "outcome",
     [
         pytest.param({"submitted_draft": True, "status": "FAILED"}, id="failed-draft"),
         pytest.param({"submitted_draft": True, "status": "CANCELLED"}, id="cancelled-draft"),
-        pytest.param({"submitted_draft": True, "status": "COMPLETED"}, id="draft-without-task-id"),
+        pytest.param(
+            {"submitted_draft": True, "status": "COMPLETED", "result_lacked_task_id": True},
+            id="draft-result-without-task-id",
+        ),
         pytest.param({"status": "COMPLETED"}, id="normal-run"),
     ],
 )

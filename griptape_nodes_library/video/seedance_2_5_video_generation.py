@@ -280,6 +280,9 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._submitted_draft_generation_id: str | None = None
+        # Set when a completed Draft's result carried no provider task ID, the one completed
+        # outcome no Final can use. A result that merely failed to save can still be refreshed.
+        self._draft_result_lacked_task_id = False
         self.category = "API Nodes"
         self.description = "Generate video via Seedance 2.5 through Griptape Cloud model proxy"
 
@@ -696,6 +699,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
 
     async def _process_generation(self) -> None:
         self._submitted_draft_generation_id = None
+        self._draft_result_lacked_task_id = False
         self._pending_asset_uploads = []
         self._registration_only_uploads = []
         self.parameter_output_values["draft_task_id_output"] = ""
@@ -713,15 +717,15 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         A Final carries only the Draft's task ID, and the provider can fetch the Draft's reference
         URLs again when it renders it, so deleting them made those Finals fail with
         InvalidParameter (#1148). Decided from what was submitted, not what came back: a Draft
-        whose polling timed out or was cancelled after it started can still complete, and Refresh
-        then fills in its task ID. Only a Draft known to be unusable gives its uploads up.
+        whose polling timed out or was cancelled after it started can still complete, and a
+        completed Draft whose video could not be saved can still be retrieved; in both cases
+        Refresh then fills in the task ID. Only a Draft known to be unusable gives its uploads up.
         """
         if self._submitted_draft_generation_id is None:
             return False
         match self.parameter_output_values.get("generation_status"):
             case griptape_proxy_node.STATUS_COMPLETED:
-                # A completed Draft with no provider task ID cannot be used in Final mode.
-                return bool(self.parameter_output_values.get("draft_task_id_output"))
+                return not self._draft_result_lacked_task_id
             case (
                 griptape_proxy_node.STATUS_FAILED
                 | griptape_proxy_node.STATUS_ERRORED
@@ -1185,6 +1189,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         if draft_marker is True or ("draft" not in result_json and is_submitted_draft):
             provider_id = result_json.get("id")
             if not isinstance(provider_id, str) or not provider_id.strip():
+                self._draft_result_lacked_task_id = True
                 self._set_status_results(
                     was_successful=False,
                     result_details="The completed Draft did not include a provider task ID; it cannot be used in Final mode.",
