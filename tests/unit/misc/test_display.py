@@ -150,3 +150,24 @@ class TestDisplay:
         node = Display(name="d")
         node.set_parameter_value("value", ImageUrlArtifact("http://x/a.png"), initial_setup=True)
         assert node.pass_thru_parameter.ui_options["display"] == "image"
+
+    def test_all_typed_source_is_judged_by_its_value(self) -> None:
+        # Get From List, Get Dict Value, Select From Grid and others declare "all".
+        image = Display(name="d")
+        image.pass_thru_parameter.type = "all"
+        image.set_parameter_value("value", ImageUrlArtifact("http://x/a.png"))
+        assert image.pass_thru_parameter.ui_options["display"] == "image"
+        assert image.pass_thru_parameter.hide_property is False
+        assert image.json_param.hide is True
+
+        text = Display(name="d")
+        text.pass_thru_parameter.type = "all"
+        text.set_parameter_value("value", "hello")
+        assert text.pass_thru_parameter.ui_options["multiline"] is True
+        assert text.json_param.hide is True
+
+        items = Display(name="d")
+        items.pass_thru_parameter.type = "all"
+        items.set_parameter_value("value", ["a", "b"])
+        assert items.grid_param.hide is False
+        assert len(items.get_parameter_value("grid")["items"]) == 2

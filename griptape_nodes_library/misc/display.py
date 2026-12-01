@@ -32,10 +32,13 @@ _TYPE_UI: dict[str, dict[str, Any]] = {
     "json": {},
 }
 
+# Types that say nothing about the value, so the value decides. Sources like Get From List declare "all".
+_UNDECLARED_TYPES = frozenset({ParameterTypeBuiltin.ANY.value, ParameterTypeBuiltin.ALL.value})
+
 # Types the editor already draws, or that are not a value to draw.
 _NATIVE_WIDGET_TYPES = frozenset(
     {
-        ParameterTypeBuiltin.ANY.value,
+        *_UNDECLARED_TYPES,
         ParameterTypeBuiltin.CONTROL_TYPE.value,
         ParameterTypeBuiltin.INT.value,
         ParameterTypeBuiltin.FLOAT.value,
@@ -117,7 +120,7 @@ class Display(GridItemSerializer, BasePassThroughNode):
 
     def _showing_list(self, value: Any) -> bool:
         param = self.pass_thru_parameter
-        if param.type and param.type.lower() != ParameterTypeBuiltin.ANY.value:
+        if param.type and param.type.lower() not in _UNDECLARED_TYPES:
             return _is_list_type(param.type)
         return isinstance(value, list)
 
