@@ -34,18 +34,13 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Install dependencies
+      - name: Install dependencies, run checks, and run unit tests
         if: steps.changes.outputs.code == 'true'
-        run: make install/dev
-
-      - name: Run checks
-        if: steps.changes.outputs.code == 'true'
-        run: make check
+        run: |
+          make install/dev
+          make check
+          make test/unit
 
       - name: Check changelog
         if: steps.changes.outputs.code != 'true'
         run: make check/changelog
-
-      - name: Run unit tests
-        if: steps.changes.outputs.code == 'true'
-        run: make test/unit
