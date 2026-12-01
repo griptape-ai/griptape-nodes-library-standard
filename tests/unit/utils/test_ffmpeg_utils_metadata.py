@@ -65,8 +65,12 @@ def test_an_unreadable_or_zero_duration_tag_is_no_duration(value: Any) -> None:
 
 def test_a_stream_without_a_duration_or_tags_has_no_stream_duration() -> None:
     assert _metadata({"duration": "N/A"}).file_details.optional_stream_duration is None
-    assert _metadata({"tags": "not a dict"}).file_details.optional_stream_duration is None
+    assert _metadata({"tags": {"title": "clip"}}).file_details.optional_stream_duration is None
     assert _metadata().file_details.optional_stream_duration is None
+
+
+def test_the_stream_duration_reader_ignores_tags_that_are_not_a_dict() -> None:
+    assert ffmpeg_utils._parse_stream_duration({"tags": "not a dict"}) is None
 
 
 def test_the_merged_duration_keeps_its_meaning() -> None:
@@ -107,10 +111,19 @@ def test_no_rotation_or_a_half_turn_is_not_a_quarter_turn() -> None:
     assert _metadata({"side_data_list": [{"rotation": 180}]}).dimensions.optional_quarter_turned is False
 
 
-def test_width_and_height_stay_as_stored() -> None:
+def test_a_quarter_turn_is_reported_with_the_sides_already_swapped() -> None:
+    # The metadata reader reports the size a player shows, so the flag only says that the swap happened.
     dimensions = _metadata({"side_data_list": [{"rotation": -90}]}).dimensions
 
-    assert (dimensions.width, dimensions.height) == (1920, 1080)
+    assert (dimensions.width, dimensions.height) == (1080, 1920)
+    assert dimensions.optional_quarter_turned is True
+
+
+def test_a_rotate_tag_is_a_quarter_turn_too() -> None:
+    dimensions = _metadata({"tags": {"rotate": "90"}}).dimensions
+
+    assert (dimensions.width, dimensions.height) == (1080, 1920)
+    assert dimensions.optional_quarter_turned is True
 
 
 # --- public parsers ---------------------------------------------------------------------------

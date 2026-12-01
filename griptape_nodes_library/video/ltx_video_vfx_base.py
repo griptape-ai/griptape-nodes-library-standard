@@ -184,14 +184,17 @@ def video_probe_from_metadata(metadata: ffmpeg_utils.VideoMetadata) -> VideoProb
     dimensions = metadata.dimensions
     frame_details = metadata.frame_details
 
+    # The metadata reader reports the size a player shows, with a quarter-turned video's sides already swapped.
     width, height = dimensions.width, dimensions.height
     if width <= 0 or height <= 0:
         return None
     # A non-square pixel (an anamorphic 1440x1080 with a 4:3 pixel shows as 1920x1080) widens the shown picture.
+    # It applies to the stored frame, so undo the turn, scale the stored width, then turn the result upright.
+    quarter_turned = bool(dimensions.optional_quarter_turned)
+    stored_width, stored_height = (height, width) if quarter_turned else (width, height)
     sample_aspect_ratio = ffmpeg_utils.parse_sample_aspect_ratio(dimensions.optional_sample_aspect_ratio)
-    display_width, display_height = round(width * sample_aspect_ratio), height
-    if dimensions.optional_quarter_turned:
-        width, height = height, width
+    display_width, display_height = round(stored_width * sample_aspect_ratio), stored_height
+    if quarter_turned:
         display_width, display_height = display_height, display_width
 
     average = _positive_rate(frame_details.avg_frame_rate)

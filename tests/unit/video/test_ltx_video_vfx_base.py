@@ -952,6 +952,13 @@ def test_the_displayed_size_of_a_rotated_anamorphic_video_is_turned_upright() ->
     assert probed.displayed_size == (1080, 1920)
 
 
+def test_a_rotate_tag_turns_an_anamorphic_video_the_same_way() -> None:
+    probed = _sar_probe({"sample_aspect_ratio": "4:3", "tags": {"rotate": "90"}})
+
+    assert (probed.width, probed.height) == (1080, 1440)
+    assert probed.displayed_size == (1080, 1920)
+
+
 def test_the_displayed_size_defaults_to_the_coded_size_when_unknown() -> None:
     assert VideoProbe(1920, 1080, 10, 1.0, 24.0).displayed_size == (1920, 1080)
 
