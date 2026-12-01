@@ -39,9 +39,7 @@ class TestSavedGridState:
         mapped = MacroPathResult(resolved_path="{outputs}/images/a.png", is_external=False)
         with (
             patch.object(SelectFromGrid, "_resolve_url_string", side_effect=_resolve_to_localhost),
-            patch(
-                "griptape_nodes_library.lists.select_from_grid.resolve_to_macro_path", return_value=mapped
-            ) as to_macro,
+            patch("griptape_nodes_library.lists.grid_items.resolve_to_macro_path", return_value=mapped) as to_macro,
         ):
             node.set_parameter_value("list", ["/home/user/project/outputs/images/a.png"])
 
@@ -93,7 +91,7 @@ class TestSavedGridState:
         mapped = MacroPathResult(resolved_path="{outputs}/images/a.png", is_external=False)
         with (
             patch.object(SelectFromGrid, "_resolve_url_string", side_effect=_resolve_to_localhost),
-            patch("griptape_nodes_library.lists.select_from_grid.resolve_to_macro_path", return_value=mapped),
+            patch("griptape_nodes_library.lists.grid_items.resolve_to_macro_path", return_value=mapped),
         ):
             node.set_parameter_value("grid_state", saved, initial_setup=True)
 
