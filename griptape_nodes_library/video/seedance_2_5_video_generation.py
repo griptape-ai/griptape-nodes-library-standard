@@ -29,7 +29,7 @@ from griptape_nodes_library.assets import (
     get_provider_asset_kind,
     is_provider_asset_reference,
 )
-from griptape_nodes_library.proxy import ArtifactKind
+from griptape_nodes_library.proxy import ArtifactKind, griptape_proxy_node
 from griptape_nodes_library.video.seedance_common import (
     SeedanceProxyNode,
     coerce_video_url,
@@ -210,8 +210,8 @@ REFERENCE_VIDEO_UPLOAD_MESSAGE = (
     "This node requires a public URL for each reference video.\n\n"
     "Seedance does not accept video base64, so each reference video is uploaded to Griptape Cloud "
     "static storage to obtain a temporary public URL, which the Seedance service then fetches. "
-    "The upload is deleted when the run finishes, except after a completed Draft: its Final can "
-    "fetch the Draft's references again, so they stay in your Griptape Cloud bucket."
+    "The upload is deleted when the run finishes, unless the run is a Draft that did not fail: "
+    "its Final can fetch the Draft's references again, so they stay in your Griptape Cloud bucket."
 )
 
 
@@ -697,21 +697,39 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
     async def _process_generation(self) -> None:
         self._submitted_draft_generation_id = None
         self._pending_asset_uploads = []
+        self._registration_only_uploads = []
         self.parameter_output_values["draft_task_id_output"] = ""
         try:
             await super()._process_generation()
         finally:
-            # A Final carries only the Draft's task ID, and the provider can fetch the Draft's
-            # reference URLs again when it renders it. Deleting them here made every Final from
-            # such a Draft fail with InvalidParameter (#1148), so a Draft that produced a usable
-            # task ID keeps its uploads. A Draft that failed has nothing to render a Final from.
-            keep_uploads = bool(self.parameter_output_values.get("draft_task_id_output"))
+            keep_uploads = self._draft_may_render_a_final()
             if keep_uploads and self._pending_asset_uploads:
-                self._log(
-                    f"{self.name} keeping {len(self._pending_asset_uploads)} reference upload(s) "
-                    "so a Final can render from this Draft"
-                )
+                self._log(f"{self.name} keeping this Draft's reference uploads so a Final can render from it")
             await self._cleanup_pending_asset_uploads(keep_uploads=keep_uploads)
+
+    def _draft_may_render_a_final(self) -> bool:
+        """Whether this run submitted a Draft that a Final might still render from.
+
+        A Final carries only the Draft's task ID, and the provider can fetch the Draft's reference
+        URLs again when it renders it, so deleting them made those Finals fail with
+        InvalidParameter (#1148). Decided from what was submitted, not what came back: a Draft
+        whose polling timed out or was cancelled after it started can still complete, and Refresh
+        then fills in its task ID. Only a Draft known to be unusable gives its uploads up.
+        """
+        if self._submitted_draft_generation_id is None:
+            return False
+        match self.parameter_output_values.get("generation_status"):
+            case griptape_proxy_node.STATUS_COMPLETED:
+                # A completed Draft with no provider task ID cannot be used in Final mode.
+                return bool(self.parameter_output_values.get("draft_task_id_output"))
+            case (
+                griptape_proxy_node.STATUS_FAILED
+                | griptape_proxy_node.STATUS_ERRORED
+                | griptape_proxy_node.STATUS_CANCELLED
+            ):
+                return False
+            case _:
+                return True
 
     def validate_before_node_run(self) -> list[Exception] | None:
         """Validate parameters before execution."""

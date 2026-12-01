@@ -296,6 +296,9 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
         # the scratch parameter are both cleaned up in the subclasses' _process_generation
         # finally blocks so they don't accumulate on the node across runs.
         self._pending_asset_uploads: list[tuple[PublicArtifactUrlParameter, str]] = []
+        # The subset of those uploads made only to feed CreateProviderAsset. The payload carries
+        # the asset:// ID instead of their URL, so nothing reads them once registration is done.
+        self._registration_only_uploads: list[PublicArtifactUrlParameter] = []
 
     # --- Media preparation ------------------------------------------------------------------
 
@@ -471,7 +474,7 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
             raise ValueError(msg)
 
         public_url = await self._resolve_public_url_for_media(
-            media_value, artifact_type=_ASSET_KIND_ARTIFACT_TYPES[asset_kind]
+            media_value, artifact_type=_ASSET_KIND_ARTIFACT_TYPES[asset_kind], registration_only=True
         )
         if not is_publicly_reachable_url(public_url):
             msg = (
@@ -504,7 +507,9 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
         candidate = Path(workspace_result.workspace_path) / workspace_relative
         return str(candidate) if candidate.is_file() else None
 
-    async def _resolve_public_url_for_media(self, media_value: Any, *, artifact_type: str) -> str:
+    async def _resolve_public_url_for_media(
+        self, media_value: Any, *, artifact_type: str, registration_only: bool = False
+    ) -> str:
         """Upload media to GTC static storage through a transient parameter and return its URL.
 
         A URL the provider can already fetch passes through untouched, per
@@ -512,6 +517,9 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
         spelled localhost, a loopback or LAN IP, or a container name, so it uploads like any local
         path. PublicArtifactUrlParameter binds to a named parameter, so a hidden scratch parameter
         is created per call and torn down together with the upload by _cleanup_pending_asset_uploads.
+
+        `registration_only` marks an upload whose URL only feeds CreateProviderAsset and never
+        reaches the generation payload, so cleanup deletes it even when it keeps the others.
 
         Raises if the upload did not happen, rather than returning a URL the provider cannot fetch.
         Callers that can inline instead catch this and fall back to base64; the private-asset path,
@@ -559,6 +567,8 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
         )
         helper.add_input_parameters()
         self._pending_asset_uploads.append((helper, scratch_name))
+        if registration_only:
+            self._registration_only_uploads.append(helper)
         self.set_parameter_value(scratch_name, upload_value)
 
         public_url = await helper.aget_public_url_for_parameter()
@@ -685,10 +695,11 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
     ) -> None:
         """Delete the transient uploads and scratch parameters minted during a run.
 
-        With `keep_uploads`, only the scratch parameters are removed and every upload, including
-        those of `extra_helpers`, stays in the bucket. Seedance 2.5 needs this after a completed
-        Draft: its Final carries only the Draft's task ID, and the provider can fetch the Draft's
-        reference URLs again when it renders the Final.
+        With `keep_uploads`, the uploads whose URLs went into the generation payload stay in the
+        bucket. Registration-only uploads and `extra_helpers` are still deleted, and the scratch
+        parameters are still removed. Seedance 2.5 needs this after a Draft: its Final carries only
+        the Draft's task ID, and the provider can fetch the Draft's reference URLs again when it
+        renders the Final.
 
         Provider assets are reclaimed by the backend: a submitted generation deletes its linked
         assets on terminal state, and assets we register but never submit (e.g. a build failure
@@ -699,16 +710,19 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
         pass, after the scratch parameters are gone.
         """
         pending = self._pending_asset_uploads
+        registration_only = self._registration_only_uploads
         self._pending_asset_uploads = []
+        self._registration_only_uploads = []
         # Scratch parameters go first, because a second cancel can cut the awaited deletes short.
         for _, scratch_name in pending:
             with suppress(Exception):
                 self.remove_parameter_element_by_name(scratch_name)
             # Removing the parameter leaves its value behind, which the next run would replay.
             self.parameter_values.pop(scratch_name, None)
+        helpers = [helper for helper, _ in pending]
         if keep_uploads:
-            return
-        await adelete_uploaded_artifacts([*(helper for helper, _ in pending), *extra_helpers], node_name=self.name)
+            helpers = [helper for helper in helpers if any(helper is kept for kept in registration_only)]
+        await adelete_uploaded_artifacts([*helpers, *extra_helpers], node_name=self.name)
 
     # --- Provider error reporting ------------------------------------------------------------
 
