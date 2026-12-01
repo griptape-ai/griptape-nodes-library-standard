@@ -22,7 +22,7 @@ class TestDisplay:
     def test_declared_video_type_shows_video_before_value(self) -> None:
         node = Display(name="d")
         node.pass_thru_parameter.type = "VideoUrlArtifact"
-        node._apply_display()
+        node._apply_display(node.get_parameter_value("value"))
         assert node.pass_thru_parameter.ui_options["display"] == "video"
 
     def test_list_shows_grid_and_keeps_ports(self) -> None:
@@ -62,7 +62,7 @@ class TestDisplay:
 
     def test_empty_and_unconnected_show_placeholder(self) -> None:
         node = Display(name="d")
-        node._apply_display()
+        node._apply_display(node.get_parameter_value("value"))
         assert node.pass_thru_parameter.ui_options["placeholder_text"]
         node.set_parameter_value("value", "")
         assert node.pass_thru_parameter.ui_options["placeholder_text"]
@@ -98,7 +98,7 @@ class TestDisplay:
     def test_custom_type_without_value_shows_json_view(self) -> None:
         node = Display(name="d")
         node.pass_thru_parameter.type = "Agent"
-        node._apply_display()
+        node._apply_display(node.get_parameter_value("value"))
         assert node.pass_thru_parameter.type == "Agent"
         assert node.json_param.hide is False
 
@@ -119,7 +119,7 @@ class TestDisplay:
         for type_name, display in expected.items():
             node = Display(name="d")
             node.pass_thru_parameter.type = type_name
-            node._apply_display()
+            node._apply_display(node.get_parameter_value("value"))
             assert node.pass_thru_parameter.type == type_name
             assert node.pass_thru_parameter.ui_options["display"] == display
 
@@ -130,3 +130,23 @@ class TestDisplay:
         node.set_parameter_value("grid", {**node.get_parameter_value("grid"), "layout": "list"})
         node.set_parameter_value("value", ["a", "b"])
         assert node.get_parameter_value("grid")["layout"] == "list"
+
+    def test_a_list_restored_on_workflow_load_fills_the_grid(self) -> None:
+        node = Display(name="d")
+        # A workflow load sets values with initial_setup, which skips after_value_set.
+        node.set_parameter_value("value", ["a", "b"], initial_setup=True)
+        assert len(node.get_parameter_value("grid")["items"]) == 2
+        assert node.grid_param.hide is False
+        assert node.pass_thru_parameter.hide_property is True
+
+    def test_a_custom_type_restored_on_workflow_load_fills_the_json_view(self) -> None:
+        node = Display(name="d")
+        node.pass_thru_parameter.type = "Agent"
+        node.set_parameter_value("value", {"model": "x"}, initial_setup=True)
+        assert node.get_parameter_value("json_view") == {"model": "x"}
+        assert node.json_param.hide is False
+
+    def test_media_restored_on_workflow_load_gets_its_viewer(self) -> None:
+        node = Display(name="d")
+        node.set_parameter_value("value", ImageUrlArtifact("http://x/a.png"), initial_setup=True)
+        assert node.pass_thru_parameter.ui_options["display"] == "image"

@@ -2,7 +2,7 @@ import json
 from typing import Any
 
 from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
-from griptape_nodes.exe_types.core_types import Parameter, ParameterMode, ParameterTypeBuiltin
+from griptape_nodes.exe_types.core_types import ParameterMode, ParameterTypeBuiltin
 from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
 from griptape_nodes.exe_types.param_types.parameter_json import ParameterJson
 from griptape_nodes.traits.widget import Widget
@@ -85,6 +85,8 @@ class Display(GridItemSerializer, BasePassThroughNode):
         super().__init__(name, metadata)
         self.pass_thru_parameter.allowed_modes = {ParameterMode.INPUT, ParameterMode.PROPERTY, ParameterMode.OUTPUT}
         self.pass_thru_parameter.hide_property = False
+        # A workflow load sets values without calling after_value_set, so the display is driven from a converter.
+        self.pass_thru_parameter.add_converter(self._show_on_set)
         # The grid widget reads a dict of thumbnail entries, not the wire's list, so lists get their own parameter.
         self.grid_param = ParameterDict(
             name="grid",
@@ -113,20 +115,24 @@ class Display(GridItemSerializer, BasePassThroughNode):
         )
         self.add_parameter(self.json_param)
 
-    def _showing_list(self) -> bool:
+    def _showing_list(self, value: Any) -> bool:
         param = self.pass_thru_parameter
         if param.type and param.type.lower() != ParameterTypeBuiltin.ANY.value:
             return _is_list_type(param.type)
-        return isinstance(self.get_parameter_value(param.name), list)
+        return isinstance(value, list)
 
     def _showing_custom_type(self) -> bool:
         type_name = (self.pass_thru_parameter.type or "").lower()
         return not (_is_list_type(type_name) or type_name in _TYPE_UI or type_name in _NATIVE_WIDGET_TYPES)
 
-    def _apply_display(self) -> None:
+    def _show_on_set(self, value: Any) -> Any:
+        """Converter on `value`: show what is being set. Converters run on a workflow load, hooks do not."""
+        self._apply_display(value)
+        return value
+
+    def _apply_display(self, value: Any) -> None:
         param = self.pass_thru_parameter
-        value = self.get_parameter_value(param.name)
-        is_list = self._showing_list()
+        is_list = self._showing_list(value)
         is_custom = not is_list and self._showing_custom_type()
         self.grid_param.hide = not is_list
         self.json_param.hide = not is_custom
@@ -154,15 +160,10 @@ class Display(GridItemSerializer, BasePassThroughNode):
 
     def _resolve_types(self) -> None:
         super()._resolve_types()
-        self._apply_display()
-
-    def after_value_set(self, parameter: Parameter, value: Any) -> None:
-        if parameter is self.pass_thru_parameter:
-            self._apply_display()
-        return super().after_value_set(parameter, value)
+        self._apply_display(self.get_parameter_value(self.pass_thru_parameter.name))
 
     async def aprocess(self) -> None:
-        self._apply_display()
+        self._apply_display(self.get_parameter_value(self.pass_thru_parameter.name))
         super().process()
         list_values = self.get_parameter_value(self.pass_thru_parameter.name)
         if not isinstance(list_values, list):
