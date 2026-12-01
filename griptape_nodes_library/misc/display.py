@@ -5,7 +5,8 @@ from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode, ParameterTypeBuiltin
 from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
 from griptape_nodes.exe_types.param_types.parameter_json import ParameterJson
-from griptape_nodes.files.file import File
+from griptape_nodes.files.file import File, FileLoadError
+from griptape_nodes.files.path_utils import is_url
 from griptape_nodes.retained_mode.events.node_events import SetNodeMetadataRequest
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 from griptape_nodes.traits.widget import Widget
@@ -214,14 +215,19 @@ class Display(GridItemSerializer, BasePassThroughNode):
             url = self._media_url(value)
             if url is None:
                 return None
-            if kind == "image":
-                width, height = get_image_dimensions_from_artifact(ImageUrlArtifact(url))
-            else:
-                try:
-                    dimensions = extract_video_metadata_structured(File(url).resolve()).dimensions
-                except (ValueError, OSError):
+            try:
+                path = File(url).resolve()
+                # Media on another host would be downloaded while the engine waits on this value set.
+                if is_url(path):
                     return None
-                width, height = dimensions.width, dimensions.height
+                if kind == "image":
+                    width, height = get_image_dimensions_from_artifact(ImageUrlArtifact(url))
+                else:
+                    dimensions = extract_video_metadata_structured(path).dimensions
+                    width, height = dimensions.width, dimensions.height
+            except (FileLoadError, ValueError, OSError, RuntimeError):
+                # RuntimeError is a missing ffprobe. The node keeps its size.
+                return None
         return (width, height) if width > 0 and height > 0 else None
 
     def _fit_target(self, value: Any) -> tuple[dict[str, int], dict[str, Any]] | None:
@@ -353,7 +359,8 @@ class Display(GridItemSerializer, BasePassThroughNode):
         self._apply_display(self.get_parameter_value(self.pass_thru_parameter.name))
         super().process()
         list_values = self.get_parameter_value(self.pass_thru_parameter.name)
-        if not isinstance(list_values, list):
+        # A list on a json or Sequence wire shows in that type's widget, so the grid has nothing to preview.
+        if not isinstance(list_values, list) or not self._showing_list(list_values):
             return
         current = self.get_parameter_value(self.grid_param.name) or {}
         widget_items = list(current.get("items", []))

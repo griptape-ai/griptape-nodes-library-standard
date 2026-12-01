@@ -5,6 +5,8 @@ from unittest.mock import patch
 
 import pytest
 from griptape.artifacts import ImageUrlArtifact
+from griptape_nodes.files.file import FileLoadError
+from griptape_nodes.retained_mode.events.os_events import FileIOFailureReason
 from PIL import Image
 
 from griptape_nodes_library.misc.display import (
@@ -75,6 +77,16 @@ class TestDisplay:
         node.set_parameter_value("value", items)
         asyncio.run(node.aprocess())
         assert node.parameter_output_values["value"] == items
+
+    @pytest.mark.parametrize(("type_name", "paths"), [("json", ["a.png", "b.png"]), ("Sequence", ["a.mp4", "b.mp4"])])
+    def test_a_list_of_media_paths_shown_outside_the_grid_runs(self, type_name, paths) -> None:
+        node = Display(name="d")
+        node.pass_thru_parameter.type = type_name
+        node.set_parameter_value("value", paths)
+        with patch.object(Display, "_resolve_url_string", _resolve_to_localhost):
+            asyncio.run(node.aprocess())
+        assert node.grid_param.hide is True
+        assert node.parameter_output_values["value"] == paths
 
     def test_grid_is_display_only_and_stays_so_after_a_list_update(self) -> None:
         node = Display(name="d")
@@ -321,6 +333,31 @@ class TestDisplay:
         node = Display(name="d")
         value = {"type": "ImageUrlArtifact", "value": str(tmp_path / "a.png")}
         assert _REAL_MEDIA_SIZE(node, value, "image") == (800, 600)
+
+    @pytest.mark.parametrize("kind", ["image", "video"])
+    def test_media_on_another_host_is_not_downloaded_to_be_measured(self, kind) -> None:
+        node = Display(name="d")
+        with (
+            patch("griptape_nodes_library.misc.display.get_image_dimensions_from_artifact") as image,
+            patch("griptape_nodes_library.misc.display.extract_video_metadata_structured") as video,
+        ):
+            assert _REAL_MEDIA_SIZE(node, ImageUrlArtifact("https://example.com/a"), kind) is None
+        image.assert_not_called()
+        video.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            FileLoadError(FileIOFailureReason.INVALID_PATH, "no project"),
+            RuntimeError("FFmpeg/FFprobe not found"),
+        ],
+    )
+    def test_a_video_that_cannot_be_measured_leaves_the_size_alone(self, tmp_path, error) -> None:
+        node = Display(name="d")
+        with patch("griptape_nodes_library.misc.display.extract_video_metadata_structured", side_effect=error):
+            assert (
+                _REAL_MEDIA_SIZE(node, {"type": "VideoUrlArtifact", "value": str(tmp_path / "a.mp4")}, "video") is None
+            )
 
     def test_yaml_xml_html_and_python_keep_the_editors_own_widget(self) -> None:
         for type_name in ("yaml", "xml", "html", "python", "json"):
