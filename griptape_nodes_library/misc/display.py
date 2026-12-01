@@ -1,8 +1,10 @@
+import json
 from typing import Any
 
 from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode, ParameterTypeBuiltin
 from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
+from griptape_nodes.exe_types.param_types.parameter_json import ParameterJson
 from griptape_nodes.traits.widget import Widget
 
 from griptape_nodes_library.execution.base_pass_through import BasePassThroughNode
@@ -61,6 +63,14 @@ def _display_for(value: Any) -> tuple[str, dict[str, Any]]:
     return ParameterTypeBuiltin.STR.value, {"multiline": True, "placeholder_text": _PLACEHOLDER}
 
 
+def _json_view(value: Any) -> Any:
+    """Return `value` as plain JSON data for the JSON widget, using str() for anything JSON can't hold."""
+    try:
+        return json.loads(json.dumps(value, default=str))
+    except ValueError:
+        return str(value)
+
+
 def _is_list_type(type_name: str | None) -> bool:
     return (type_name or "").lower().split("[")[0] == "list"
 
@@ -92,6 +102,16 @@ class Display(GridItemSerializer, BasePassThroughNode):
             hide=True,
         )
         self.add_parameter(self.grid_param)
+        # Custom types (Agent, Ruleset, ...) have no editor widget, and the engine reads `type` as the value's type,
+        # so `value` keeps its type and the data is shown in a JSON parameter of its own.
+        self.json_param = ParameterJson(
+            name="json_view",
+            tooltip="The connected value as JSON.",
+            allowed_modes={ParameterMode.PROPERTY},
+            serializable=False,
+            hide=True,
+        )
+        self.add_parameter(self.json_param)
 
     def _showing_list(self) -> bool:
         param = self.pass_thru_parameter
@@ -99,34 +119,28 @@ class Display(GridItemSerializer, BasePassThroughNode):
             return _is_list_type(param.type)
         return isinstance(self.get_parameter_value(param.name), list)
 
+    def _showing_custom_type(self) -> bool:
+        type_name = (self.pass_thru_parameter.type or "").lower()
+        return not (_is_list_type(type_name) or type_name in _TYPE_UI or type_name in _NATIVE_WIDGET_TYPES)
+
     def _apply_display(self) -> None:
         param = self.pass_thru_parameter
         value = self.get_parameter_value(param.name)
         is_list = self._showing_list()
+        is_custom = not is_list and self._showing_custom_type()
         self.grid_param.hide = not is_list
-        if not is_list:
-            self._draw_unknown_type_as_json(param)
+        self.json_param.hide = not is_custom
         ui = _TYPE_UI.get((param.type or "").lower())
         if ui is None:
             # Source type is any or unknown, so look at the value.
             _, ui = _display_for(value)
         param.ui_options = ui
         # After ui_options, which replaces the whole dict, hide_property included.
-        param.hide_property = is_list
+        param.hide_property = is_list or is_custom
         if is_list:
             self._sync_grid_items(value)
-
-    @staticmethod
-    def _draw_unknown_type_as_json(param: Parameter) -> None:
-        """Give a custom source type (Agent, Ruleset, ...) the JSON widget, since the editor has none for it.
-
-        Only the widget type changes. The value is untouched and `output_type` stays, so downstream
-        wires still get the real object and see the real type.
-        """
-        type_name = (param.type or "").lower()
-        if type_name in _TYPE_UI or type_name in _NATIVE_WIDGET_TYPES:
-            return
-        param.type = "json"
+        elif is_custom:
+            self.set_parameter_value(self.json_param.name, _json_view(value))
 
     def _sync_grid_items(self, list_values: Any) -> None:
         """Show every item right away; images get engine previews when the node runs."""

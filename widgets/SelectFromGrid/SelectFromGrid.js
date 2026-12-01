@@ -437,11 +437,12 @@ export default function SelectFromGrid(container, props) {
     }
   }
 
-  // Briefly swaps a button's icon for a check so the copy is visible.
+  // Briefly swaps a button's icon for a check so the copy is visible. A second copy restarts the timer
+  // and always restores a fresh copy icon, so the check can't get stuck.
   function flashCopied(btn) {
-    const icon = btn.firstChild;
+    clearTimeout(btn._copiedTimer);
     btn.replaceChildren(mkIcon("check", 12));
-    setTimeout(() => btn.replaceChildren(icon), 1000);
+    btn._copiedTimer = setTimeout(() => btn.replaceChildren(mkIcon("copy", 12)), 1000);
   }
 
   function copyText(text, btn) {

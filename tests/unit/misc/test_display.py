@@ -67,22 +67,40 @@ class TestDisplay:
         node.set_parameter_value("value", "")
         assert node.pass_thru_parameter.ui_options["placeholder_text"]
 
-    def test_custom_type_gets_the_json_widget_and_keeps_value_and_output_type(self) -> None:
+    def test_custom_type_is_shown_in_json_view_and_value_keeps_its_type(self) -> None:
         node = Display(name="d")
         param = node.pass_thru_parameter
         param.type = "Agent"
         param.output_type = "Agent"
         wire = {"model": "x"}
         node.set_parameter_value("value", wire)
-        assert param.type == "json"
+        # The engine reads `type` as the value's type, so it must stay what the source declared.
+        assert param.type == "Agent"
         assert param.output_type == "Agent"
         assert node.get_parameter_value("value") is wire
+        assert node.get_parameter_value("json_view") == wire
+        assert node.json_param.hide is False
+        assert param.hide_property is True
+        assert param.hide is False
 
-    def test_custom_type_without_value_still_gets_the_json_widget(self) -> None:
+    def test_json_view_copes_with_values_json_cannot_hold(self) -> None:
+        node = Display(name="d")
+        node.pass_thru_parameter.type = "Tool"
+        node.set_parameter_value("value", {"obj": object})
+        assert isinstance(node.get_parameter_value("json_view")["obj"], str)
+
+    def test_plain_types_hide_json_view(self) -> None:
+        node = Display(name="d")
+        node.set_parameter_value("value", "plain")
+        assert node.json_param.hide is True
+        assert node.pass_thru_parameter.hide_property is False
+
+    def test_custom_type_without_value_shows_json_view(self) -> None:
         node = Display(name="d")
         node.pass_thru_parameter.type = "Agent"
         node._apply_display()
-        assert node.pass_thru_parameter.type == "json"
+        assert node.pass_thru_parameter.type == "Agent"
+        assert node.json_param.hide is False
 
     def test_number_type_keeps_its_own_widget(self) -> None:
         node = Display(name="d")
