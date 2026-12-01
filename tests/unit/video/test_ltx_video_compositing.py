@@ -60,6 +60,14 @@ async def test_payload_includes_a_prompt_when_given(node: LTXVideoCompositing) -
     }
 
 
+def test_the_prompt_is_described_as_the_added_element(node: LTXVideoCompositing) -> None:
+    prompt = node.get_parameter_by_name("prompt")
+
+    assert prompt is not None
+    assert "element you added" in prompt.tooltip
+    assert "element you added" in prompt.ui_options["placeholder_text"]
+
+
 # --- input validation -------------------------------------------------------------------------
 
 

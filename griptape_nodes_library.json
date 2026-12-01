@@ -3290,7 +3290,7 @@
       "file_path": "griptape_nodes_library/video/ltx_video_shot_edit.py",
       "metadata": {
         "category": "video",
-        "description": "Carry edits made to one or more still frames across a whole video using LTX AI via Griptape Cloud model proxy.",
+        "description": "Carry edits made to up to three edited still frames across a whole video using LTX AI via Griptape Cloud model proxy.",
         "display_name": "LTX Shot Edit",
         "icon": "Sparkles",
         "group": "edit",

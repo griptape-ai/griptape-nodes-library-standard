@@ -20,6 +20,8 @@ __all__ = ["LTXVideoShotEdit", "pair_keyframes"]
 
 KEYFRAME_IMAGES_PARAMETER = "keyframe_images"
 KEYFRAME_TIMES_PARAMETER = "keyframe_times"
+# Shot Edit carries edits from up to this many edited stills.
+MAX_KEYFRAMES = 3
 EFFECT_STRENGTH_PARAMETER = "effect_strength"
 DEFAULT_EFFECT_STRENGTH = 1.0
 # The time of the single keyframe used when only one image is given and no time is set.
@@ -40,14 +42,17 @@ def pair_keyframes(images: Any, times: Any) -> list[tuple[Any, float]]:
     The two lists must be the same length, so row N of each describes keyframe N. The one exception
     is the common case: a single image with no time set is a keyframe at time 0.
 
-    Raises a NodeError naming the problem when there are no images, an image or time is missing, the
-    lists differ in length, or a time is not a finite number of seconds at or after 0.
+    Raises a NodeError naming the problem when there are no images or more than 3, an image or time is
+    missing, the lists differ in length, or a time is not a finite number of seconds at or after 0.
     """
     image_values = list(images) if isinstance(images, (list, tuple)) else []
     time_values = list(times) if isinstance(times, (list, tuple)) else []
 
     if not image_values:
         msg = "Add at least one edited image to 'keyframe images'. It is a still from the source video, edited."
+        raise NodeError(msg)
+    if len(image_values) > MAX_KEYFRAMES:
+        msg = f"Shot Edit takes up to {MAX_KEYFRAMES} edited stills; you connected {len(image_values)}."
         raise NodeError(msg)
     if not time_values and len(image_values) == 1:
         time_values = [DEFAULT_KEYFRAME_TIME]
@@ -103,13 +108,14 @@ class LTXVideoShotEdit(LTXVideoVfxBase):
 
     Export a frame from the source clip, edit it in an image editor, and connect it here with its time
     in seconds, a short prompt and the source clip. The source clip guides the motion, framing and
-    camera movement. One edited frame at time 0 is the common case. Add more keyframes when the edit
+    camera movement. One edited frame at time 0 is the common case. Add up to 3 keyframes when the edit
     changes during the clip.
 
     Inputs:
         - video (VideoUrlArtifact): The source clip (required). H.264/H.265 in MP4, MOV or MKV, up to 200 MB, constant 20-30 fps,
           up to 241 frames, up to 1920x1080
-        - keyframe_images (list): Edited stills from the source clip, one per keyframe (required). PNG, JPEG or WEBP, up to 15 MB
+        - keyframe_images (list): Up to 3 edited stills from the source clip, one per keyframe (required).
+          PNG, JPEG or WEBP, up to 15 MB each
         - keyframe_times (list[float]): Each still's time in seconds, in the same order. With one image and no
           time, the keyframe is at time 0
         - prompt (str): One short instruction starting with a verb (required)
@@ -154,7 +160,7 @@ class LTXVideoShotEdit(LTXVideoVfxBase):
                 input_types=["ImageArtifact", "ImageUrlArtifact", "str"],
                 default_value=[],
                 tooltip=(
-                    "Edited stills from the source clip (required), as PNG, JPEG or WEBP up to 15 MB. Edit a frame "
+                    f"Up to {MAX_KEYFRAMES} edited stills from the source clip (required), as PNG, JPEG or WEBP up to 15 MB. Edit a frame "
                     "at full resolution and keep its framing, with an aspect ratio within 1% of the video's. Add a row for each keyframe, with its time in 'keyframe times'. "
                     "Start with one edited frame at time 0 and add more when the edit changes during the clip."
                 ),
@@ -171,7 +177,7 @@ class LTXVideoShotEdit(LTXVideoVfxBase):
                 default_value=[],
                 tooltip=(
                     "The time in seconds, from the start of the source clip, of each image in 'keyframe images', "
-                    "in the same order. It is rounded to the nearest frame, and two keyframes can't share a frame. "
+                    "in the same order, one per image (up to 3). It is rounded to the nearest frame, and two keyframes can't share a frame. "
                     "With a single image and no time set, the keyframe is at time 0."
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},

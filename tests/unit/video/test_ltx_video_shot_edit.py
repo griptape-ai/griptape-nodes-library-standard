@@ -261,6 +261,26 @@ def test_pairing_rejects_lists_of_different_lengths(images: list[str], times: li
         pair_keyframes(images, times)
 
 
+def test_pairing_accepts_three_keyframes() -> None:
+    images = [IMAGE_0, IMAGE_1, "https://cdn.example.com/edit-2.png"]
+
+    assert pair_keyframes(images, [0.0, 1.0, 2.0]) == [(images[0], 0.0), (images[1], 1.0), (images[2], 2.0)]
+
+
+def test_pairing_rejects_more_than_three_keyframes() -> None:
+    images = [f"https://cdn.example.com/edit-{index}.png" for index in range(4)]
+
+    with pytest.raises(NodeError, match="Shot Edit takes up to 3 edited stills; you connected 4."):
+        pair_keyframes(images, [0.0, 1.0, 2.0, 3.0])
+
+
+def test_the_keyframe_limit_is_reported_before_a_mismatch_in_times() -> None:
+    images = [f"https://cdn.example.com/edit-{index}.png" for index in range(5)]
+
+    with pytest.raises(NodeError, match="you connected 5"):
+        pair_keyframes(images, [])
+
+
 def test_pairing_rejects_an_empty_image_row() -> None:
     with pytest.raises(NodeError, match="Keyframe 2 has no image"):
         pair_keyframes([IMAGE_0, None], [0.0, 1.0])
@@ -333,6 +353,33 @@ async def test_a_single_empty_time_row_is_reported_not_defaulted(node: LTXVideoS
 
     with pytest.raises(NodeError, match="Keyframe 1 has no time"):
         await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_three_keyframes_are_sent(node: LTXVideoShotEdit) -> None:
+    images = [f"https://cdn.example.com/edit-{index}.png" for index in range(3)]
+    node.set_parameter_value("keyframe_images", [ImageUrlArtifact(image) for image in images])
+    node.set_parameter_value("keyframe_times", [0.0, 1.0, 2.0])
+
+    payload = await node._build_payload()
+
+    assert [frame["image_uri"] for frame in payload["keyframes"]] == images
+
+
+@pytest.mark.asyncio
+async def test_four_keyframes_are_rejected_before_anything_is_uploaded(
+    node: LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upload = AsyncMock(return_value=PUBLIC_VIDEO)
+    monkeypatch.setattr(node, "_upload_video_to_public_url", upload)
+    images = [f"https://cdn.example.com/edit-{index}.png" for index in range(4)]
+    node.set_parameter_value("keyframe_images", [ImageUrlArtifact(image) for image in images])
+    node.set_parameter_value("keyframe_times", [0.0, 1.0, 2.0, 3.0])
+
+    with pytest.raises(NodeError, match="Shot Edit takes up to 3 edited stills; you connected 4."):
+        await node._build_payload()
+
+    upload.assert_not_called()
 
 
 # --- keyframe times against the clip ----------------------------------------------------------

@@ -58,7 +58,8 @@ class LTXVideoCompositing(LTXVideoVfxBase):
     Inputs:
         - video (VideoUrlArtifact): The rough composite (required). H.264/H.265 in MP4, MOV or MKV, up to 100 MB,
           constant 20-60 fps, up to 20 seconds, long side 448-3840 px, short side 256-2176 px
-        - prompt (str): Optional text guidance, omitted from the request when empty
+        - prompt (str): Optional description of the element you added, such as what it is and where it sits.
+          A blank prompt is omitted from the request
         - model (str): Model to use (ltx)
 
     Outputs:
@@ -96,11 +97,14 @@ class LTXVideoCompositing(LTXVideoVfxBase):
         self.add_parameter(
             ParameterString(
                 name="prompt",
-                tooltip="Optional text guidance for the blend. Leave empty to send only the video.",
+                tooltip=(
+                    "Optional. Describe the element you added to the shot, such as what it is and where it sits, "
+                    "for example 'The red bag on the left.' A blank prompt is ignored."
+                ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 ui_options={
                     "multiline": True,
-                    "placeholder_text": "Optional: describe the shot or how the element should sit in it...",
+                    "placeholder_text": "Optional: describe the element you added, e.g. 'The red bag on the left.'",
                 },
             )
         )
