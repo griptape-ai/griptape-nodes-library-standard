@@ -210,7 +210,8 @@ REFERENCE_VIDEO_UPLOAD_MESSAGE = (
     "This node requires a public URL for each reference video.\n\n"
     "Seedance does not accept video base64, so each reference video is uploaded to Griptape Cloud "
     "static storage to obtain a temporary public URL, which the Seedance service then fetches. "
-    "The upload is deleted when the run finishes."
+    "The upload is deleted when the run finishes, except after a completed Draft: its Final can "
+    "fetch the Draft's references again, so they stay in your Griptape Cloud bucket."
 )
 
 
@@ -700,7 +701,17 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         try:
             await super()._process_generation()
         finally:
-            await self._cleanup_pending_asset_uploads()
+            # A Final carries only the Draft's task ID, and the provider can fetch the Draft's
+            # reference URLs again when it renders it. Deleting them here made every Final from
+            # such a Draft fail with InvalidParameter (#1148), so a Draft that produced a usable
+            # task ID keeps its uploads. A Draft that failed has nothing to render a Final from.
+            keep_uploads = bool(self.parameter_output_values.get("draft_task_id_output"))
+            if keep_uploads and self._pending_asset_uploads:
+                self._log(
+                    f"{self.name} keeping {len(self._pending_asset_uploads)} reference upload(s) "
+                    "so a Final can render from this Draft"
+                )
+            await self._cleanup_pending_asset_uploads(keep_uploads=keep_uploads)
 
     def validate_before_node_run(self) -> list[Exception] | None:
         """Validate parameters before execution."""

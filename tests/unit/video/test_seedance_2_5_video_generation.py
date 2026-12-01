@@ -7,6 +7,9 @@ import pytest
 from griptape.artifacts import ImageUrlArtifact
 from griptape.artifacts.video_url_artifact import VideoUrlArtifact
 from griptape_nodes.exe_types.core_types import ParameterList, ParameterMode
+from griptape_nodes.exe_types.param_components.artifact_url.public_artifact_url_parameter import (
+    PublicArtifactUrlParameter,
+)
 from griptape_nodes.traits.options import Options
 from PIL import Image
 
@@ -1170,3 +1173,63 @@ async def test_connected_final_mode_and_task_id(monkeypatch: pytest.MonkeyPatch)
     assert (await node._build_payload())["content"] == [
         {"type": "draft_task", "draft_task": {"id": "connected-provider-id"}}
     ]
+
+
+# --- Reference uploads after a Draft -----------------------------------------------------------
+
+
+def _run_generation_with_one_upload(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, *, draft_task_id: str
+) -> tuple[Seedance25VideoGeneration, list[str], list[object]]:
+    """Fake a run that uploads one reference and ends with the given Draft task ID output."""
+    node = Seedance25VideoGeneration(name="Seedance25")
+    local_clip = tmp_path / "local-clip.mp4"
+    local_clip.write_bytes(b"clip bytes")
+    scratch_names: list[str] = []
+    deleted: list[object] = []
+
+    async def process_generation(self: Seedance25VideoGeneration) -> None:
+        await self._resolve_public_url_for_media(VideoUrlArtifact(str(local_clip)), artifact_type="VideoUrlArtifact")
+        scratch_names.extend(name for _, name in self._pending_asset_uploads)
+        self.parameter_output_values["draft_task_id_output"] = draft_task_id
+
+    async def adelete_uploaded_artifact(helper: PublicArtifactUrlParameter) -> None:
+        deleted.append(helper)
+
+    monkeypatch.setattr(GriptapeProxyNode, "_process_generation", process_generation)
+    monkeypatch.setattr(PublicArtifactUrlParameter, "adelete_uploaded_artifact", adelete_uploaded_artifact)
+    return node, scratch_names, deleted
+
+
+@pytest.mark.asyncio
+async def test_completed_draft_keeps_its_reference_uploads(
+    upload_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    # The Final carries only the Draft's task ID and the provider can fetch the Draft's reference
+    # URLs again, so deleting them made the Final fail with InvalidParameter (#1148).
+    node, scratch_names, deleted = _run_generation_with_one_upload(
+        monkeypatch, tmp_path, draft_task_id="cgt-draft-task"
+    )
+
+    await node._process_generation()
+
+    assert len(upload_env.uploaded_keys) == 1
+    assert deleted == []
+    # The scratch parameter still goes, so parameters don't pile up on the node across runs.
+    assert scratch_names
+    assert all(node.get_parameter_by_name(name) is None for name in scratch_names)
+    assert all(name not in node.parameter_values for name in scratch_names)
+
+
+@pytest.mark.asyncio
+async def test_run_without_a_draft_task_id_deletes_its_reference_uploads(
+    upload_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    # Normal runs and Drafts that produced no usable task ID have no Final to feed.
+    node, scratch_names, deleted = _run_generation_with_one_upload(monkeypatch, tmp_path, draft_task_id="")
+
+    await node._process_generation()
+
+    assert len(upload_env.uploaded_keys) == 1
+    assert len(deleted) == 1
+    assert all(node.get_parameter_by_name(name) is None for name in scratch_names)

@@ -680,8 +680,15 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
         )
         raise RuntimeError(msg)
 
-    async def _cleanup_pending_asset_uploads(self, extra_helpers: Iterable[PublicArtifactUrlParameter] = ()) -> None:
+    async def _cleanup_pending_asset_uploads(
+        self, extra_helpers: Iterable[PublicArtifactUrlParameter] = (), *, keep_uploads: bool = False
+    ) -> None:
         """Delete the transient uploads and scratch parameters minted during a run.
+
+        With `keep_uploads`, only the scratch parameters are removed and every upload, including
+        those of `extra_helpers`, stays in the bucket. Seedance 2.5 needs this after a completed
+        Draft: its Final carries only the Draft's task ID, and the provider can fetch the Draft's
+        reference URLs again when it renders the Final.
 
         Provider assets are reclaimed by the backend: a submitted generation deletes its linked
         assets on terminal state, and assets we register but never submit (e.g. a build failure
@@ -699,6 +706,8 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
                 self.remove_parameter_element_by_name(scratch_name)
             # Removing the parameter leaves its value behind, which the next run would replay.
             self.parameter_values.pop(scratch_name, None)
+        if keep_uploads:
+            return
         await adelete_uploaded_artifacts([*(helper for helper, _ in pending), *extra_helpers], node_name=self.name)
 
     # --- Provider error reporting ------------------------------------------------------------
