@@ -1,0 +1,114 @@
+"""Tests for the Display node picking a widget from what is connected."""
+
+import asyncio
+from unittest.mock import patch
+
+from griptape.artifacts import ImageUrlArtifact
+
+from griptape_nodes_library.misc.display import Display
+
+
+def _resolve_to_localhost(self: object, path: str) -> str:  # noqa: ARG001
+    return f"http://localhost/{path}"
+
+
+class TestDisplay:
+    def test_image_value_shows_image_viewer(self) -> None:
+        node = Display(name="d")
+        node.set_parameter_value("value", ImageUrlArtifact("http://x/a.png"))
+        assert node.pass_thru_parameter.ui_options["display"] == "image"
+        assert node.grid_param.hide is True
+
+    def test_declared_video_type_shows_video_before_value(self) -> None:
+        node = Display(name="d")
+        node.pass_thru_parameter.type = "VideoUrlArtifact"
+        node._apply_display()
+        assert node.pass_thru_parameter.ui_options["display"] == "video"
+
+    def test_list_shows_grid_and_keeps_ports(self) -> None:
+        node = Display(name="d")
+        with patch.object(Display, "_resolve_url_string", _resolve_to_localhost):
+            node.set_parameter_value("value", ["hello", {"a": 1}, "b.png"])
+        grid = node.get_parameter_value("grid")
+        assert [i["type"] for i in grid["items"]] == ["text", "dict", "image"]
+        assert node.grid_param.hide is False
+        assert node.pass_thru_parameter.hide_property is True
+        assert node.pass_thru_parameter.hide is False
+
+    def test_list_then_text_switches_back(self) -> None:
+        node = Display(name="d")
+        node.set_parameter_value("value", ["a"])
+        node.set_parameter_value("value", "plain")
+        assert node.grid_param.hide is True
+        assert node.pass_thru_parameter.hide_property is False
+
+    def test_list_passes_through_unchanged(self) -> None:
+        node = Display(name="d")
+        items = ["a", "b"]
+        node.set_parameter_value("value", items)
+        asyncio.run(node.aprocess())
+        assert node.parameter_output_values["value"] == items
+
+    def test_grid_is_display_only_and_stays_so_after_a_list_update(self) -> None:
+        node = Display(name="d")
+        node.set_parameter_value("value", ["a"])
+        node.set_parameter_value("value", ["a", "b"])
+        assert node.get_parameter_value("grid")["settings"]["selectable"] is False
+
+    def test_list_grid_defaults_to_masonry(self) -> None:
+        node = Display(name="d")
+        node.set_parameter_value("value", ["a"])
+        assert node.get_parameter_value("grid")["layout"] == "masonry"
+
+    def test_empty_and_unconnected_show_placeholder(self) -> None:
+        node = Display(name="d")
+        node._apply_display()
+        assert node.pass_thru_parameter.ui_options["placeholder_text"]
+        node.set_parameter_value("value", "")
+        assert node.pass_thru_parameter.ui_options["placeholder_text"]
+
+    def test_custom_type_gets_the_json_widget_and_keeps_value_and_output_type(self) -> None:
+        node = Display(name="d")
+        param = node.pass_thru_parameter
+        param.type = "Agent"
+        param.output_type = "Agent"
+        wire = {"model": "x"}
+        node.set_parameter_value("value", wire)
+        assert param.type == "json"
+        assert param.output_type == "Agent"
+        assert node.get_parameter_value("value") is wire
+
+    def test_custom_type_without_value_still_gets_the_json_widget(self) -> None:
+        node = Display(name="d")
+        node.pass_thru_parameter.type = "Agent"
+        node._apply_display()
+        assert node.pass_thru_parameter.type == "json"
+
+    def test_number_type_keeps_its_own_widget(self) -> None:
+        node = Display(name="d")
+        node.pass_thru_parameter.type = "float"
+        node.set_parameter_value("value", 1.5)
+        assert node.pass_thru_parameter.type == "float"
+
+    def test_known_media_types_keep_their_own_widget(self) -> None:
+        expected = {
+            "ImageUrlArtifact": "image",
+            "VideoUrlArtifact": "video",
+            "AudioUrlArtifact": "audio",
+            "ThreeDUrlArtifact": "3d",
+            "GLTFUrlArtifact": "3d",
+        }
+        for type_name, display in expected.items():
+            node = Display(name="d")
+            node.pass_thru_parameter.type = type_name
+            node._apply_display()
+            assert node.pass_thru_parameter.type == type_name
+            assert node.pass_thru_parameter.ui_options["display"] == display
+
+    def test_list_grid_leaves_the_layout_to_the_widget(self) -> None:
+        node = Display(name="d")
+        node.set_parameter_value("value", ["a"])
+        # The widget's Grid, Masonry and List toggle writes "layout" back, and a list update must keep it.
+        node.set_parameter_value("grid", {**node.get_parameter_value("grid"), "layout": "list"})
+        node.set_parameter_value("value", ["a", "b"])
+        assert node.get_parameter_value("grid")["layout"] == "list"

@@ -1,0 +1,162 @@
+from typing import Any
+
+from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
+from griptape_nodes.exe_types.core_types import Parameter, ParameterMode, ParameterTypeBuiltin
+from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
+from griptape_nodes.traits.widget import Widget
+
+from griptape_nodes_library.execution.base_pass_through import BasePassThroughNode
+from griptape_nodes_library.lists.grid_items import GridItemSerializer
+from griptape_nodes_library.three_d.three_d_artifact import ThreeDArtifact, ThreeDUrlArtifact
+from griptape_nodes_library.utils.audio_utils import is_audio_url_artifact
+from griptape_nodes_library.utils.video_utils import is_video_url_artifact
+
+# Widget for each declared type, so the display is right as soon as a wire connects, before any value flows.
+_PLACEHOLDER = "The content to display"
+
+_TYPE_UI: dict[str, dict[str, Any]] = {
+    "imageurlartifact": {"display": "image"},
+    "imageartifact": {"display": "image"},
+    "videourlartifact": {"display": "video"},
+    "videoartifact": {"display": "video"},
+    "audiourlartifact": {"display": "audio"},
+    "audioartifact": {"display": "audio"},
+    "threedurlartifact": {"display": "3d"},
+    "threedartifact": {"display": "3d"},
+    "gltfurlartifact": {"display": "3d"},
+    "gltfartifact": {"display": "3d"},
+    "dict": {"multiline": True, "placeholder_text": _PLACEHOLDER},
+    "str": {"multiline": True, "placeholder_text": _PLACEHOLDER},
+    "json": {},
+}
+
+# Types the editor already draws, or that are not a value to draw.
+_NATIVE_WIDGET_TYPES = frozenset(
+    {
+        ParameterTypeBuiltin.ANY.value,
+        ParameterTypeBuiltin.CONTROL_TYPE.value,
+        ParameterTypeBuiltin.INT.value,
+        ParameterTypeBuiltin.FLOAT.value,
+        ParameterTypeBuiltin.BOOL.value,
+        "",
+    }
+)
+
+
+def _display_for(value: Any) -> tuple[str, dict[str, Any]]:
+    """Return the parameter type and ui_options that show `value` with the right widget."""
+    if isinstance(value, (ImageUrlArtifact, ImageArtifact)):
+        return "ImageUrlArtifact", {"display": "image"}
+    if is_video_url_artifact(value):
+        return "VideoUrlArtifact", {"display": "video"}
+    if is_audio_url_artifact(value) or isinstance(value, AudioArtifact):
+        return "AudioUrlArtifact", {"display": "audio"}
+    if isinstance(value, (ThreeDUrlArtifact, ThreeDArtifact)):
+        return "ThreeDUrlArtifact", {"display": "3d"}
+    if isinstance(value, dict):
+        return "dict", {"multiline": True, "placeholder_text": _PLACEHOLDER}
+    if value is None:
+        return ParameterTypeBuiltin.ANY.value, {"multiline": True, "placeholder_text": _PLACEHOLDER}
+    # shortcut: GLTF and other unrecognized artifacts show as text, add a branch when one needs a viewer.
+    return ParameterTypeBuiltin.STR.value, {"multiline": True, "placeholder_text": _PLACEHOLDER}
+
+
+def _is_list_type(type_name: str | None) -> bool:
+    return (type_name or "").lower().split("[")[0] == "list"
+
+
+class Display(GridItemSerializer, BasePassThroughNode):
+    """Shows whatever is connected, picking the widget from the connected type or the value."""
+
+    pass_thru_parameter_name = "value"
+    pass_thru_parameter_tooltip = "Anything to display: image, video, audio, 3D, text, numbers, a dictionary, or a list"
+
+    def __init__(self, name: str, metadata: dict[Any, Any] | None = None) -> None:
+        super().__init__(name, metadata)
+        self.pass_thru_parameter.allowed_modes = {ParameterMode.INPUT, ParameterMode.PROPERTY, ParameterMode.OUTPUT}
+        self.pass_thru_parameter.hide_property = False
+        # The grid widget reads a dict of thumbnail entries, not the wire's list, so lists get their own parameter.
+        self.grid_param = ParameterDict(
+            name="grid",
+            default_value={
+                "items": [],
+                "selected_indices": [],
+                "columns": 3,
+                "layout": "masonry",
+                "settings": {"selectable": False},
+            },
+            tooltip="The connected list as a grid of thumbnails.",
+            allowed_modes={ParameterMode.PROPERTY},
+            traits={Widget(name="SelectFromGrid", library="Griptape Nodes Library")},
+            serializable=False,
+            hide=True,
+        )
+        self.add_parameter(self.grid_param)
+
+    def _showing_list(self) -> bool:
+        param = self.pass_thru_parameter
+        if param.type and param.type.lower() != ParameterTypeBuiltin.ANY.value:
+            return _is_list_type(param.type)
+        return isinstance(self.get_parameter_value(param.name), list)
+
+    def _apply_display(self) -> None:
+        param = self.pass_thru_parameter
+        value = self.get_parameter_value(param.name)
+        is_list = self._showing_list()
+        self.grid_param.hide = not is_list
+        if not is_list:
+            self._draw_unknown_type_as_json(param)
+        ui = _TYPE_UI.get((param.type or "").lower())
+        if ui is None:
+            # Source type is any or unknown, so look at the value.
+            _, ui = _display_for(value)
+        param.ui_options = ui
+        # After ui_options, which replaces the whole dict, hide_property included.
+        param.hide_property = is_list
+        if is_list:
+            self._sync_grid_items(value)
+
+    @staticmethod
+    def _draw_unknown_type_as_json(param: Parameter) -> None:
+        """Give a custom source type (Agent, Ruleset, ...) the JSON widget, since the editor has none for it.
+
+        Only the widget type changes. The value is untouched and `output_type` stays, so downstream
+        wires still get the real object and see the real type.
+        """
+        type_name = (param.type or "").lower()
+        if type_name in _TYPE_UI or type_name in _NATIVE_WIDGET_TYPES:
+            return
+        param.type = "json"
+
+    def _sync_grid_items(self, list_values: Any) -> None:
+        """Show every item right away; images get engine previews when the node runs."""
+        current = self.get_parameter_value(self.grid_param.name) or {}
+        items = (
+            [self._with_source(self._serialize_item_sync(item), item) for item in list_values]
+            if isinstance(list_values, list)
+            else []
+        )
+        self.set_parameter_value(self.grid_param.name, {**current, "items": items, "selected_indices": []})
+
+    def _resolve_types(self) -> None:
+        super()._resolve_types()
+        self._apply_display()
+
+    def after_value_set(self, parameter: Parameter, value: Any) -> None:
+        if parameter is self.pass_thru_parameter:
+            self._apply_display()
+        return super().after_value_set(parameter, value)
+
+    async def aprocess(self) -> None:
+        self._apply_display()
+        super().process()
+        list_values = self.get_parameter_value(self.pass_thru_parameter.name)
+        if not isinstance(list_values, list):
+            return
+        current = self.get_parameter_value(self.grid_param.name) or {}
+        widget_items = list(current.get("items", []))
+        await self._resolve_media_items_async(
+            list_values,
+            widget_items,
+            lambda items: self.set_parameter_value(self.grid_param.name, {**current, "items": items}),
+        )
