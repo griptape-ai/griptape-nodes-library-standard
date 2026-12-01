@@ -243,11 +243,28 @@ class TestDisplay:
         request = requests.call_args.args[0]
         # 600 of picture and the 232 Display needs around it, not the 280 a Load node needs.
         assert request.metadata["size"] == {"width": 800, "height": 832}
-        node.metadata["display_fit"] = request.metadata["display_fit"]
-        requests.reset_mock()
+        assert request.metadata["display_fit"]["url"] == "http://x/a.png"
+
+    def test_the_same_media_is_not_measured_again_on_a_rerun(self, requests) -> None:
+        node = Display(name="d", metadata={"display_fit": {"width": 800, "height": 600, "url": "http://x/a.png"}})
+        with patch.object(Display, "_media_size") as measure:
+            node.set_parameter_value("value", ImageUrlArtifact("http://x/a.png"))
+        measure.assert_not_called()
+        requests.assert_not_called()
+
+    def test_different_media_of_the_same_size_is_remembered_but_keeps_the_node_size(self, requests) -> None:
+        node = Display(name="d", metadata={"display_fit": {"width": 800, "height": 600, "url": "http://x/a.png"}})
         with patch.object(Display, "_media_size", return_value=(800, 600)):
             node.set_parameter_value("value", ImageUrlArtifact("http://x/b.png"))
-        requests.assert_not_called()
+        metadata = requests.call_args.args[0].metadata
+        assert "size" not in metadata
+        assert metadata["display_fit"]["url"] == "http://x/b.png"
+
+    def test_media_of_a_different_size_resizes_the_node(self, requests) -> None:
+        node = Display(name="d", metadata={"display_fit": {"width": 800, "height": 600, "url": "http://x/a.png"}})
+        with patch.object(Display, "_media_size", return_value=(1024, 512)):
+            node.set_parameter_value("value", ImageUrlArtifact("http://x/b.png"))
+        assert requests.call_args.args[0].metadata["size"] == compute_media_node_size(1024, 512, 232)
 
     def test_loading_a_workflow_does_not_resize_the_node(self, requests) -> None:
         node = Display(name="d")

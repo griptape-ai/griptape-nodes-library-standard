@@ -137,6 +137,10 @@ def compute_text_node_height(text: str, node_width: int, *, code: bool = False) 
     return min(_TEXT_MAX_HEIGHT, max(_TEXT_MIN_HEIGHT, lines * line_height + chrome))
 
 
+def _without_url(fit: dict[str, Any]) -> dict[str, Any]:
+    return {name: value for name, value in fit.items() if name != "url"}
+
+
 def _json_view(value: Any) -> Any:
     """Return `value` as plain JSON data for the JSON widget, using str() for anything JSON can't hold."""
     try:
@@ -192,6 +196,12 @@ class Display(GridItemSerializer, BasePassThroughNode):
         )
         self.add_parameter(self.json_param)
 
+    @staticmethod
+    def _media_url(value: Any) -> str | None:
+        """The url of an artifact object, or of the dict an artifact travels as, or None."""
+        url = value.get("value") if isinstance(value, dict) else getattr(value, "value", None)
+        return url if isinstance(url, str) and url else None
+
     def _media_size(self, value: Any, kind: str) -> tuple[int, int] | None:
         """The pixel size of an image or video value, or None when it can't be measured.
 
@@ -201,8 +211,8 @@ class Display(GridItemSerializer, BasePassThroughNode):
         if isinstance(value, ImageArtifact):
             width, height = value.width, value.height
         else:
-            url = value.get("value") if isinstance(value, dict) else getattr(value, "value", None)
-            if not isinstance(url, str) or not url:
+            url = self._media_url(value)
+            if url is None:
                 return None
             if kind == "image":
                 width, height = get_image_dimensions_from_artifact(ImageUrlArtifact(url))
@@ -227,10 +237,16 @@ class Display(GridItemSerializer, BasePassThroughNode):
         if display == "3d":
             return compute_media_node_size(*_THREE_D_VIEWER_SIZE, _DISPLAY_CHROME_HEIGHT), {"kind": "3d"}
         if display in ("image", "video"):
+            url = self._media_url(value)
+            if url is not None and (self.metadata.get("display_fit") or {}).get("url") == url:
+                # The media the node was last fitted to. Reading it again would cost a full image load or an
+                # ffprobe call, possibly over HTTP, to learn nothing.
+                return None
             media = self._media_size(value, display)
             if media is None:
                 return None
-            return compute_media_node_size(*media, _DISPLAY_CHROME_HEIGHT), {"width": media[0], "height": media[1]}
+            key = {"width": media[0], "height": media[1], **({"url": url} if url else {})}
+            return compute_media_node_size(*media, _DISPLAY_CHROME_HEIGHT), key
         if display is not None or isinstance(value, list):
             return None
         text = json.dumps(value, indent=2, default=str) if isinstance(value, dict) else value
@@ -252,7 +268,11 @@ class Display(GridItemSerializer, BasePassThroughNode):
         if target is None:
             return
         size, key = target
-        if self.metadata.get("display_fit") == key:
+        stored = self.metadata.get("display_fit") or {}
+        if _without_url(key) == _without_url(stored):
+            if "url" in key and key["url"] != stored.get("url"):
+                # Different media of the same size. Remember it so a rerun doesn't measure it, and leave the size.
+                GriptapeNodes.handle_request(SetNodeMetadataRequest(node_name=self.name, metadata={"display_fit": key}))
             return
         GriptapeNodes.handle_request(
             SetNodeMetadataRequest(node_name=self.name, metadata={"size": size, "display_fit": key})
