@@ -1,7 +1,7 @@
 // _toolbar.js — Controls bar for the SelectFromGrid widget.
 //
 // Layout:
-//   [Columns ──●── N]  [Grid|Masonry]  [☑ Labels] [Aa ──●── N]  · · ·  [N selected]  [Clear]  [⤢]
+//   [Grid|Masonry|List]  [Columns ──●── N]  [☑ Labels] [Aa ──●── N]  · · ·  [N selected]  [Clear]  [⤢]
 //
 // createToolbar(opts) →
 //   { controls, colSlider, colVal, gridBtn, masonryBtn, countEl, clearBtn,
@@ -17,6 +17,7 @@ export function createToolbar({
   onClear,
   onLabelsToggle,
   onLabelSizeChange, onLabelSizeCommit,
+  onCopy,
   onFullscreen,
 }) {
 
@@ -26,7 +27,7 @@ export function createToolbar({
   // ── Column slider ──────────────────────────────────────────────────────────
 
   const colLabel = document.createElement("label");
-  colLabel.className = "sfg-label";
+  colLabel.className = "sfg-label sfg-col-label";
   colLabel.textContent = "Columns ";
 
   const colSlider = document.createElement("input");
@@ -59,8 +60,15 @@ export function createToolbar({
   masonryBtn.textContent = "Masonry";
   masonryBtn.disabled = isDisabled;
 
+  const listBtn = document.createElement("button");
+  listBtn.type = "button";
+  listBtn.className = "sfg-layout-btn" + (layout === "list" ? " active" : "");
+  listBtn.textContent = "List";
+  listBtn.disabled = isDisabled;
+
   layoutBtns.appendChild(gridBtn);
   layoutBtns.appendChild(masonryBtn);
+  layoutBtns.appendChild(listBtn);
 
   // ── Labels checkbox toggle ─────────────────────────────────────────────────
 
@@ -105,6 +113,15 @@ export function createToolbar({
   clearBtn.textContent = "Clear";
   clearBtn.disabled = isDisabled;
 
+  // ── Copy as text ───────────────────────────────────────────────────────────
+  // Stays enabled while the node is disabled: copying doesn't change the value.
+
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "sfg-fullscreen-btn";
+  copyBtn.title = "Copy as text";
+  copyBtn.appendChild(mkIcon("copy", 12));
+
   // ── Fullscreen viewer ──────────────────────────────────────────────────────
   // Stays enabled while the node is disabled: browsing doesn't change the value.
 
@@ -116,12 +133,14 @@ export function createToolbar({
 
   // ── Assemble ───────────────────────────────────────────────────────────────
 
-  controls.appendChild(colLabel);
+  // Layout buttons come first so they stay put when the column slider is hidden in List layout.
   controls.appendChild(layoutBtns);
+  controls.appendChild(colLabel);
   controls.appendChild(labelsBtn);
   controls.appendChild(labelSizeGroup);
   controls.appendChild(countEl);
   controls.appendChild(clearBtn);
+  controls.appendChild(copyBtn);
   controls.appendChild(fullscreenBtn);
 
   // ── Wire events ────────────────────────────────────────────────────────────
@@ -140,6 +159,7 @@ export function createToolbar({
     e.stopPropagation();
     gridBtn.classList.add("active");
     masonryBtn.classList.remove("active");
+    listBtn.classList.remove("active");
     onLayoutChange("grid");
   });
 
@@ -148,13 +168,29 @@ export function createToolbar({
     e.stopPropagation();
     masonryBtn.classList.add("active");
     gridBtn.classList.remove("active");
+    listBtn.classList.remove("active");
     onLayoutChange("masonry");
+  });
+
+  listBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+  listBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    listBtn.classList.add("active");
+    gridBtn.classList.remove("active");
+    masonryBtn.classList.remove("active");
+    onLayoutChange("list");
   });
 
   clearBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
   clearBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     onClear();
+  });
+
+  copyBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+  copyBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    onCopy(copyBtn);
   });
 
   fullscreenBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -186,6 +222,7 @@ export function createToolbar({
     colSlider.disabled      = disabled;
     gridBtn.disabled        = disabled;
     masonryBtn.disabled     = disabled;
+    listBtn.disabled        = disabled;
     clearBtn.disabled       = disabled;
     labelsBtn.disabled      = disabled;
     labelSizeSlider.disabled = disabled;
@@ -193,10 +230,10 @@ export function createToolbar({
 
   return {
     controls, colSlider, colVal,
-    gridBtn, masonryBtn,
+    gridBtn, masonryBtn, listBtn,
     countEl, clearBtn,
     labelsBtn, labelSizeSlider, labelSizeVal,
-    fullscreenBtn,
+    copyBtn, fullscreenBtn,
     setDisabled,
   };
 }
