@@ -1,20 +1,14 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from typing import Any
 
-from griptape_nodes.exe_types.core_types import NodeError, ParameterList, ParameterMode
-from griptape_nodes.exe_types.param_types.parameter_float import ParameterFloat
-from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
+from griptape_nodes.exe_types import core_types
+from griptape_nodes.exe_types.param_types import parameter_float, parameter_string
 
-from griptape_nodes_library.media.public_urls import gather_limited
-from griptape_nodes_library.video.ltx_video_vfx_base import (
-    DURATION_TOLERANCE_SECONDS,
-    FRAME_RATE_TOLERANCE,
-    INPUT_VIDEO_LABEL,
-    LTXVideoVfxBase,
-    VideoProbe,
-)
+from griptape_nodes_library.media import public_urls
+from griptape_nodes_library.video import ltx_video_vfx_base
 
 __all__ = ["LTXVideoShotEdit", "pair_keyframes"]
 
@@ -40,7 +34,7 @@ def pair_keyframes(images: Any, times: Any) -> list[tuple[Any, float]]:
     """Pair the keyframe images with their times, in the order given.
 
     The two lists must be the same length, so row N of each describes keyframe N. The one exception
-    is the common case: a single image with no time set is a keyframe at time 0.
+    is the common case: a single image with no time set (or one empty time row) is a keyframe at time 0.
 
     Raises a NodeError naming the problem when there are no images or more than 3, an image or time is
     missing, the lists differ in length, or a time is not a finite number of seconds at or after 0.
@@ -50,24 +44,25 @@ def pair_keyframes(images: Any, times: Any) -> list[tuple[Any, float]]:
 
     if not image_values:
         msg = "Add at least one edited image to 'keyframe images'. It is a still from the source video, edited."
-        raise NodeError(msg)
+        raise core_types.NodeError(msg)
     if len(image_values) > MAX_KEYFRAMES:
         msg = f"Shot Edit takes up to {MAX_KEYFRAMES} edited stills; you connected {len(image_values)}."
-        raise NodeError(msg)
-    if not time_values and len(image_values) == 1:
+        raise core_types.NodeError(msg)
+    # A single image with no time set, or one empty time row, is a keyframe at time 0.
+    if len(image_values) == 1 and (not time_values or (len(time_values) == 1 and _is_blank(time_values[0]))):
         time_values = [DEFAULT_KEYFRAME_TIME]
     if len(image_values) != len(time_values):
         msg = (
             f"'keyframe images' has {len(image_values)} image(s) but 'keyframe times' has {len(time_values)} "
             "time(s). Give each edited image its own time in seconds, in the same order."
         )
-        raise NodeError(msg)
+        raise core_types.NodeError(msg)
 
     pairs: list[tuple[Any, float]] = []
     for index, (image, raw_time) in enumerate(zip(image_values, time_values, strict=True), start=1):
         if _is_blank(image):
             msg = f"Keyframe {index} has no image. Connect an edited image to every row of 'keyframe images'."
-            raise NodeError(msg)
+            raise core_types.NodeError(msg)
         pairs.append((image, _keyframe_time(raw_time, index)))
     return pairs
 
@@ -91,19 +86,19 @@ def _is_blank(value: Any) -> bool:
 def _keyframe_time(raw_time: Any, index: int) -> float:
     if _is_blank(raw_time):
         msg = f"Keyframe {index} has no time. Set a time in seconds on every row of 'keyframe times'."
-        raise NodeError(msg)
+        raise core_types.NodeError(msg)
     try:
         seconds = float(raw_time)
     except (TypeError, ValueError) as e:
         msg = f"The time for keyframe {index} must be a number of seconds. It's set to {raw_time!r}."
-        raise NodeError(msg) from e
+        raise core_types.NodeError(msg) from e
     if not math.isfinite(seconds) or seconds < 0:
         msg = f"The time for keyframe {index} must be 0 or more seconds. It's set to {raw_time!r}."
-        raise NodeError(msg)
+        raise core_types.NodeError(msg)
     return seconds
 
 
-class LTXVideoShotEdit(LTXVideoVfxBase):
+class LTXVideoShotEdit(ltx_video_vfx_base.LTXVideoVfxBase):
     """Carry edits made to still frames across a whole shot using LTX AI via Griptape Cloud model proxy.
 
     Export a frame from the source clip, edit it in an image editor, and connect it here with its time
@@ -155,7 +150,7 @@ class LTXVideoShotEdit(LTXVideoVfxBase):
         # Keyframes are two parallel lists, paired by position: row N of the images goes with row N of
         # the times. A list row holds one value, so an image and its time can't share a row.
         self.add_parameter(
-            ParameterList(
+            core_types.ParameterList(
                 name=KEYFRAME_IMAGES_PARAMETER,
                 input_types=["ImageArtifact", "ImageUrlArtifact", "str"],
                 default_value=[],
@@ -164,13 +159,13 @@ class LTXVideoShotEdit(LTXVideoVfxBase):
                     "at full resolution and keep its framing, with an aspect ratio within 1% of the video's. Add a row for each keyframe, with its time in 'keyframe times'. "
                     "Start with one edited frame at time 0 and add more when the edit changes during the clip."
                 ),
-                allowed_modes={ParameterMode.INPUT},
+                allowed_modes={core_types.ParameterMode.INPUT},
                 ui_options={"display_name": "keyframe images", "expander": True, "hide_property": True},
                 child_prefix="Keyframe Image",
             )
         )
         self.add_parameter(
-            ParameterList(
+            core_types.ParameterList(
                 name=KEYFRAME_TIMES_PARAMETER,
                 type="float",
                 input_types=["float", "int", "str"],
@@ -180,20 +175,20 @@ class LTXVideoShotEdit(LTXVideoVfxBase):
                     "in the same order, one per image (up to 3). It is rounded to the nearest frame, and two keyframes can't share a frame. "
                     "With a single image and no time set, the keyframe is at time 0."
                 ),
-                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                allowed_modes={core_types.ParameterMode.INPUT, core_types.ParameterMode.PROPERTY},
                 ui_options={"display_name": "keyframe times", "expander": True},
                 child_prefix="Keyframe Time",
             )
         )
 
         self.add_parameter(
-            ParameterString(
+            parameter_string.ParameterString(
                 name="prompt",
                 tooltip=(
                     "One short instruction describing the change shown in the edited stills, starting with a verb "
                     "such as add, remove, replace or relight. Name the exact target if the shot has similar objects."
                 ),
-                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                allowed_modes={core_types.ParameterMode.INPUT, core_types.ParameterMode.PROPERTY},
                 ui_options={
                     "multiline": True,
                     "placeholder_text": "e.g. Change the jacket from blue to red.",
@@ -202,11 +197,11 @@ class LTXVideoShotEdit(LTXVideoVfxBase):
         )
 
         self.add_parameter(
-            ParameterFloat(
+            parameter_float.ParameterFloat(
                 name=EFFECT_STRENGTH_PARAMETER,
                 default_value=DEFAULT_EFFECT_STRENGTH,
                 tooltip="How strongly the edit is applied. 1.0 is the default.",
-                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                allowed_modes={core_types.ParameterMode.INPUT, core_types.ParameterMode.PROPERTY},
                 step=0.1,
             )
         )
@@ -215,71 +210,78 @@ class LTXVideoShotEdit(LTXVideoVfxBase):
         self._add_output_parameters()
 
     @staticmethod
-    def _check_limits(probed: VideoProbe) -> None:
+    def _check_limits(probed: ltx_video_vfx_base.VideoProbe) -> None:
         """Raise a NodeError when the probed video is outside the LTX shot edit limits."""
-        label = INPUT_VIDEO_LABEL
+        label = ltx_video_vfx_base.INPUT_VIDEO_LABEL
         width, height = probed.width, probed.height
 
         if probed.frame_rate > 0 and not (
-            MIN_FRAME_RATE - FRAME_RATE_TOLERANCE <= probed.frame_rate <= MAX_FRAME_RATE + FRAME_RATE_TOLERANCE
+            MIN_FRAME_RATE - ltx_video_vfx_base.FRAME_RATE_TOLERANCE
+            <= probed.frame_rate
+            <= MAX_FRAME_RATE + ltx_video_vfx_base.FRAME_RATE_TOLERANCE
         ):
             msg = (
                 f"The video in '{label}' is {probed.frame_rate:.2f} fps, but shot edit accepts "
                 f"{MIN_FRAME_RATE}-{MAX_FRAME_RATE} fps. Convert it to a frame rate in that range and try again."
             )
-            raise NodeError(msg)
+            raise core_types.NodeError(msg)
         if probed.frames > MAX_FRAMES:
             msg = (
                 f"The video in '{label}' has {probed.frames} frames, but shot edit accepts up to {MAX_FRAMES}. "
                 "Trim it and try again."
             )
-            raise NodeError(msg)
+            raise core_types.NodeError(msg)
         if probed.long_side > MAX_LONG_SIDE or probed.short_side > MAX_SHORT_SIDE:
             msg = (
                 f"The video in '{label}' is {width}x{height}, but shot edit accepts up to "
                 f"{MAX_LONG_SIDE}x{MAX_SHORT_SIDE} (in either orientation). Resize it and try again."
             )
-            raise NodeError(msg)
+            raise core_types.NodeError(msg)
 
     @staticmethod
-    def _check_keyframe_times(times: list[float], probed: VideoProbe | None) -> None:
-        """Raise a NodeError when two keyframes share a frame, or one is past the end of the clip."""
+    def _check_keyframe_times(times: list[float], probed: ltx_video_vfx_base.VideoProbe | None) -> None:
+        """Raise a NodeError when two keyframes share a frame.
+
+        A time after the last frame is not an error: the API maps it to the last frame, so two such times
+        share a frame, and so does one time at the last frame and another after it.
+        """
         if len(set(times)) != len(times):
             msg = "Two keyframes have the same time. Each keyframe must be at a different time."
-            raise NodeError(msg)
-        if probed is None:
+            raise core_types.NodeError(msg)
+        if probed is None or probed.frame_rate <= 0:
             return
 
-        if probed.duration_seconds > 0:
-            for index, seconds in enumerate(times, start=1):
-                if seconds > probed.duration_seconds + DURATION_TOLERANCE_SECONDS:
-                    msg = (
-                        f"Keyframe {index} is at {seconds:g}s, but the video in '{INPUT_VIDEO_LABEL}' is only "
-                        f"{probed.duration_seconds:.1f}s long. Use a time within the clip."
-                    )
-                    raise NodeError(msg)
-        if probed.frame_rate > 0:
-            # The API maps each time to the nearest source frame (halves round up), and a time after the
-            # last frame to the last frame. It rejects two keyframes on one frame.
-            frames = [_nearest_frame(seconds, probed.frame_rate, probed.frames) for seconds in times]
-            if len(set(frames)) != len(frames):
-                msg = (
-                    f"Two keyframes fall on the same frame of the source clip ({probed.frame_rate:.2f} fps). "
-                    "Space the keyframe times at least one frame apart."
-                )
-                raise NodeError(msg)
+        # The API maps each time to the nearest source frame (halves round up), and a time after the
+        # last frame to the last frame. It rejects two keyframes on one frame.
+        frames = [_nearest_frame(seconds, probed.frame_rate, probed.frames) for seconds in times]
+        if len(set(frames)) != len(frames):
+            msg = (
+                f"Two keyframes fall on the same frame of the source clip ({probed.frame_rate:.2f} fps). "
+                "Space the keyframe times at least one frame apart."
+            )
+            raise core_types.NodeError(msg)
+
+    def _whole_list_check(self) -> Callable[..., Any] | None:
+        """Return the engine's check for a list fed whole by a connection, or None if this engine has none.
+
+        The check is an engine helper with no public equivalent, so it may be renamed or removed.
+        """
+        check: Any = getattr(self, "_has_connected_whole_list_value", None)
+        return check if callable(check) else None
 
     def _keyframe_rows(self, name: str) -> list[Any]:
         """Return a list parameter's rows in order, keeping unset rows as blanks.
 
         `get_parameter_value` on a list drops unset rows, which would shift every later row out of step
         with the other list. Reading each row by position keeps the pairing, so a blank row is reported.
-        A list fed whole by a connection has no rows to read by position, so it is read as one value.
+        A list fed whole by a connection has no rows to read by position, so it is read as one value. So is
+        any list when the engine doesn't offer the check for a connected whole list, which drops unset rows.
         """
         parameter = self.get_parameter_by_name(name)
-        if not isinstance(parameter, ParameterList):
+        if not isinstance(parameter, core_types.ParameterList):
             return []
-        if self._has_connected_whole_list_value(parameter):
+        has_connected_whole_list = self._whole_list_check()
+        if has_connected_whole_list is None or has_connected_whole_list(parameter):
             return list(self.get_parameter_value(name) or [])
         return [self.get_parameter_value(child.name) for child in parameter.get_child_parameters()]
 
@@ -290,11 +292,11 @@ class LTXVideoShotEdit(LTXVideoVfxBase):
         try:
             strength = float(raw)
         except (TypeError, ValueError) as e:
-            msg = f"'Effect Strength' must be a number. It's set to {raw!r}."
-            raise NodeError(msg) from e
+            msg = f"'effect_strength' must be a number. It's set to {raw!r}."
+            raise core_types.NodeError(msg) from e
         if not math.isfinite(strength) or strength < 0:
-            msg = f"'Effect Strength' must be 0 or more. It's set to {raw!r}."
-            raise NodeError(msg)
+            msg = f"'effect_strength' must be 0 or more. It's set to {raw!r}."
+            raise core_types.NodeError(msg)
         return strength
 
     async def _build_payload(self) -> dict[str, Any]:
@@ -309,11 +311,14 @@ class LTXVideoShotEdit(LTXVideoVfxBase):
         prompt = self._required_prompt()
         effect_strength = self._effect_strength()
 
-        # Inputs are checked first, because resolving them can upload files.
+        # Every still is checked before any is uploaded, so a bad one leaves nothing uploaded.
         reference_size = probed.displayed_size if probed is not None else None
-        image_uris = await gather_limited(
-            self._resolve_image_uri(image, label=f"keyframe image {index}", reference_size=reference_size)
+        prepared = await public_urls.gather_limited(
+            self._prepare_image(image, label=f"keyframe image {index}", reference_size=reference_size)
             for index, (image, _) in enumerate(keyframes, start=1)
+        )
+        image_uris = await public_urls.gather_limited(
+            self._publish_image(image, label=f"keyframe image {index}") for index, image in enumerate(prepared, start=1)
         )
         video_uri = await self._resolve_input_video_uri(video)
 

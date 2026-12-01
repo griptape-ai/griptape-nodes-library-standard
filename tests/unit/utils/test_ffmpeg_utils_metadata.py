@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 from typing import Any
-from unittest.mock import MagicMock
+from unittest import mock
 
 import pytest
 
@@ -195,7 +195,7 @@ def test_extract_video_metadata_structured_reads_the_new_fields(monkeypatch: pyt
         "format": {"duration": "11.0", "nb_streams": 2},
     }
     monkeypatch.setattr(ffmpeg_utils, "get_ffprobe_path", lambda: "ffprobe")
-    run = MagicMock(return_value=MagicMock(stdout=json.dumps(data)))
+    run = mock.MagicMock(return_value=mock.MagicMock(stdout=json.dumps(data)))
     monkeypatch.setattr(ffmpeg_utils.subprocess, "run", run)
 
     details = ffmpeg_utils.extract_video_metadata_structured("clip.mkv").file_details
@@ -215,7 +215,9 @@ def test_extract_video_metadata_structured_still_raises_value_error_when_ffprobe
 ) -> None:
     monkeypatch.setattr(ffmpeg_utils, "get_ffprobe_path", lambda: "ffprobe")
     monkeypatch.setattr(
-        ffmpeg_utils.subprocess, "run", MagicMock(side_effect=subprocess.CalledProcessError(1, "ffprobe", stderr="bad"))
+        ffmpeg_utils.subprocess,
+        "run",
+        mock.MagicMock(side_effect=subprocess.CalledProcessError(1, "ffprobe", stderr="bad")),
     )
 
     with pytest.raises(ValueError, match="ffprobe failed: bad"):

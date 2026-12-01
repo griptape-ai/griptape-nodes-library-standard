@@ -2,16 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from griptape_nodes.exe_types.core_types import NodeError, ParameterMode
-from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
+from griptape_nodes.exe_types import core_types
+from griptape_nodes.exe_types.param_types import parameter_string
 
-from griptape_nodes_library.video.ltx_video_vfx_base import (
-    DURATION_TOLERANCE_SECONDS,
-    FRAME_RATE_TOLERANCE,
-    INPUT_VIDEO_LABEL,
-    LTXVideoVfxBase,
-    VideoProbe,
-)
+from griptape_nodes_library.video import ltx_video_vfx_base
 
 __all__ = ["LTXVideoCompositing", "max_frames_for_size"]
 
@@ -48,7 +42,7 @@ def max_frames_for_size(width: int, height: int) -> int:
     return FRAME_CAPS[-1][2]
 
 
-class LTXVideoCompositing(LTXVideoVfxBase):
+class LTXVideoCompositing(ltx_video_vfx_base.LTXVideoVfxBase):
     """Blend a foreground element into a shot using LTX AI via Griptape Cloud model proxy.
 
     Place an element over background footage in your editor, export the rough composite as one video
@@ -95,13 +89,13 @@ class LTXVideoCompositing(LTXVideoVfxBase):
         self._add_video_parameter()
 
         self.add_parameter(
-            ParameterString(
+            parameter_string.ParameterString(
                 name="prompt",
                 tooltip=(
                     "Optional. Describe the element you added to the shot, such as what it is and where it sits, "
                     "for example 'The red bag on the left.' A blank prompt is ignored."
                 ),
-                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                allowed_modes={core_types.ParameterMode.INPUT, core_types.ParameterMode.PROPERTY},
                 ui_options={
                     "multiline": True,
                     "placeholder_text": "Optional: describe the element you added, e.g. 'The red bag on the left.'",
@@ -113,45 +107,47 @@ class LTXVideoCompositing(LTXVideoVfxBase):
         self._add_output_parameters()
 
     @staticmethod
-    def _check_limits(probed: VideoProbe) -> None:
+    def _check_limits(probed: ltx_video_vfx_base.VideoProbe) -> None:
         """Raise a NodeError when the probed video is outside the LTX video compositing limits."""
-        label = INPUT_VIDEO_LABEL
+        label = ltx_video_vfx_base.INPUT_VIDEO_LABEL
         width, height = probed.width, probed.height
         long_side, short_side = probed.long_side, probed.short_side
 
         if probed.frame_rate > 0 and not (
-            MIN_FRAME_RATE - FRAME_RATE_TOLERANCE <= probed.frame_rate <= MAX_FRAME_RATE + FRAME_RATE_TOLERANCE
+            MIN_FRAME_RATE - ltx_video_vfx_base.FRAME_RATE_TOLERANCE
+            <= probed.frame_rate
+            <= MAX_FRAME_RATE + ltx_video_vfx_base.FRAME_RATE_TOLERANCE
         ):
             msg = (
                 f"The video in '{label}' is {probed.frame_rate:.2f} fps, but compositing accepts "
                 f"{MIN_FRAME_RATE}-{MAX_FRAME_RATE} fps. Convert it to a frame rate in that range and try again."
             )
-            raise NodeError(msg)
-        if probed.duration_seconds > MAX_DURATION_SECONDS + DURATION_TOLERANCE_SECONDS:
+            raise core_types.NodeError(msg)
+        if probed.duration_seconds > MAX_DURATION_SECONDS + ltx_video_vfx_base.DURATION_TOLERANCE_SECONDS:
             msg = (
                 f"The video in '{label}' is {probed.duration_seconds:.1f}s long, but compositing accepts up to "
                 f"{MAX_DURATION_SECONDS}s. Trim it and try again."
             )
-            raise NodeError(msg)
+            raise core_types.NodeError(msg)
         if not (MIN_LONG_SIDE <= long_side <= MAX_LONG_SIDE):
             msg = (
                 f"The video in '{label}' is {width}x{height}. Its long side is {long_side} pixels, but "
                 f"compositing accepts {MIN_LONG_SIDE}-{MAX_LONG_SIDE}. Resize it and try again."
             )
-            raise NodeError(msg)
+            raise core_types.NodeError(msg)
         if not (MIN_SHORT_SIDE <= short_side <= MAX_SHORT_SIDE):
             msg = (
                 f"The video in '{label}' is {width}x{height}. Its short side is {short_side} pixels, but "
                 f"compositing accepts {MIN_SHORT_SIDE}-{MAX_SHORT_SIDE}. Resize it and try again."
             )
-            raise NodeError(msg)
+            raise core_types.NodeError(msg)
         frame_cap = max_frames_for_size(width, height)
         if probed.frames > frame_cap:
             msg = (
                 f"The video in '{label}' has {probed.frames} frames, but compositing accepts up to {frame_cap} "
                 f"at {width}x{height}. Trim it or lower its resolution and try again."
             )
-            raise NodeError(msg)
+            raise core_types.NodeError(msg)
 
     async def _build_payload(self) -> dict[str, Any]:
         video = self.get_parameter_value("video")

@@ -27,10 +27,6 @@ The rough comp: the background plate with your element already placed over it, a
 
 Optional. Describe the element you added and where it sits, such as `The red bag on the left.` This helps when the element could be mistaken for part of the plate. Leave it blank to send no prompt.
 
-### direct_download
-
-Downloads the result straight from LTX to this machine instead of through Griptape Cloud hosting. Use it for very large outputs. Griptape Cloud keeps no copy in this mode, so **Refresh** fails once LTX has removed the file.
-
 ### video_url
 
 The composited video, saved at `output_file`.

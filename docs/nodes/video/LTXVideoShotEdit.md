@@ -11,7 +11,7 @@ You want to change something in a shot without painting every frame. Examples ar
 
 - A Griptape Nodes license or a Griptape Cloud API key (`GT_CLOUD_API_KEY`). To use your own LTX Studio key (`LTX_API_KEY`) instead, set **API Key Provider** to **Customer**.
 - The node waits for the result. `timeout` sets how long, 1200 seconds by default, or 0 for no limit. If a run times out, the **Refresh** button on the node fetches the result later.
-- The node checks the clip and the stills against LTX's limits before uploading anything, and stops with a message saying what to change. The limits cover frame rate, length, frame size, codec and file size, plus each still's format, size and aspect ratio. Shot Edit takes short clips, about 10 seconds at 24 fps and up to 1920×1080.
+- The node checks the clip and every still against LTX's limits before uploading anything, and stops with a message saying what to change. The limits cover frame rate, length, frame size, codec and file size, plus each still's format, size and aspect ratio. Shot Edit takes short clips, about 10 seconds at 24 fps and up to 1920×1080.
 - Local files, both the clip and the stills, are uploaded to Griptape Cloud as short-lived public links and deleted after the run. A public link to another website is sent as it is. If an upload is not possible, the file is embedded in the request instead, which only works for small files.
 - Billing is per second of input video, by its short side.
 
@@ -26,7 +26,7 @@ The source clip. The result has the same frame count, frame rate and frame size,
 The edited stills and where they fall in the clip. They are two lists paired by row: the first image goes with the first time, the second with the second, and so on. Use up to three keyframes.
 
 - Add a row to `keyframe images` for each edited still, and a row to `keyframe times` with its time in seconds from the start of the clip.
-- With a single image and no times, the keyframe is at 0 seconds, the first frame.
+- With a single image and no time (the list empty, or its one row left blank), the keyframe is at 0 seconds, the first frame.
 - Times are rounded to the nearest frame. Two keyframes can't land on the same frame, and a time past the end of the clip counts as the last frame.
 - Each still must have the same aspect ratio as the clip, within 1%, and be PNG, JPEG or WebP. Edit the original frame at full resolution and keep its framing.
 
@@ -37,10 +37,6 @@ One short instruction describing the change shown in the stills, starting with a
 ### effect_strength
 
 How strongly the edit is applied. The default is `1.0`. Lower it if the edit overpowers the shot.
-
-### direct_download
-
-Downloads the result straight from LTX to this machine instead of through Griptape Cloud hosting. Griptape Cloud keeps no copy in this mode, so **Refresh** fails once LTX has removed the file.
 
 ### video_url
 
