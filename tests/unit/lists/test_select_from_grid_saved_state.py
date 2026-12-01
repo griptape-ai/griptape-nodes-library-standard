@@ -136,3 +136,9 @@ class TestSavedGridState:
 
         assert node.get_parameter_value("grid")["selected_indices"] == [1]
         assert node.get_parameter_value("grid_state")["selected_indices"] == [1]
+
+
+class TestNestedListItem:
+    def test_nested_list_shows_as_compact_text_not_a_python_repr(self, node: SelectFromGrid) -> None:
+        entry = node._serialize_item_placeholder(["a", ["b"]])
+        assert entry == {"type": "text", "value": '["a", ["b"]]'}

@@ -219,7 +219,7 @@ export const STYLES = `
 .sfg-copy-btn:focus-visible { opacity: 1; }
 .sfg-copy-btn:hover { background: rgba(var(--sfg-accent-rgb), 0.9); }
 .sfg-list-mode .sfg-col-label,
-.sfg-list-mode .sfg-labels-btn { display: none; }
+.sfg-list-mode .sfg-labels-btn:not(.sfg-flatten-btn) { display: none; }
 .sfg-list-mode .sfg-label-size-group { display: flex; }
 .sfg-masonry-col { display: flex; flex-direction: column; flex: 1; gap: 5px; min-width: 0; }
 

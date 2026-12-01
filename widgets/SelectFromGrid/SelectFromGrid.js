@@ -16,6 +16,8 @@ import { createViewer } from './_viewer.js';
 //   items            array   Serialised list items (set by the Python node).
 //   selected_indices array   Zero-based indices of currently selected items.
 //   columns          number  Number of columns (1–8). User-adjustable via slider.
+//   flatten          boolean Show the items of nested lists as their own cells (default true). The Python node
+//                            applies it; the toolbar checkbox appears only when settings.can_flatten is true.
 //   layout           string  "grid" | "masonry" | "list". User-adjustable via toggle. "list" is one line of text per item.
 //   settings         object  Node-author configuration — not shown to the user.
 //
@@ -71,6 +73,8 @@ export default function SelectFromGrid(container, props) {
   let selectable      = (latestValue.settings?.selectable) !== false;
   let showLabels      = latestValue.show_labels !== false;
   let labelSize       = latestValue.label_size  || 10;
+  let flatten         = latestValue.flatten !== false;
+  let canFlatten      = latestValue.settings?.can_flatten === true;
 
   // ── DOM: wrapper ──────────────────────────────────────────────────────────
   const wrapper = document.createElement("div");
@@ -78,9 +82,9 @@ export default function SelectFromGrid(container, props) {
 
   // ── Toolbar ───────────────────────────────────────────────────────────────
   const { controls, colSlider, colVal, gridBtn, masonryBtn, listBtn, countEl, clearBtn,
-          labelsBtn, labelSizeSlider, labelSizeVal, fullscreenBtn, setDisabled } =
+          labelsBtn, flattenBtn, labelSizeSlider, labelSizeVal, fullscreenBtn, setDisabled } =
     createToolbar({
-      layout, columns, isDisabled, showLabels, labelSize,
+      layout, columns, isDisabled, showLabels, labelSize, flatten, canFlatten,
       onColumnsChange(n) { columns = n; renderGrid(/* skeleton */ true); },
       onColumnsCommit(n) { columns = n; animateGridChange(); emitChange(); },
       onLayoutChange(l)  { layout = l; animateGridChange(); emitChange(); },
@@ -91,6 +95,10 @@ export default function SelectFromGrid(container, props) {
       onLabelsToggle(v)  {
         showLabels = v;
         wrapper.classList.toggle("sfg-hide-labels", !showLabels);
+        emitChange();
+      },
+      onFlattenToggle(v) {
+        flatten = v;
         emitChange();
       },
       onLabelSizeChange(n) {
@@ -142,6 +150,7 @@ export default function SelectFromGrid(container, props) {
       layout,
       show_labels: showLabels,
       label_size:  labelSize,
+      flatten,
     });
   }
 
@@ -682,6 +691,8 @@ export default function SelectFromGrid(container, props) {
     const newSelectable  = (newVal.settings?.selectable) !== false;
     const newShowLabels  = newVal.show_labels !== false;
     const newLabelSize   = newVal.label_size  || 10;
+    const newFlatten     = newVal.flatten !== false;
+    const newCanFlatten  = newVal.settings?.can_flatten === true;
 
     let needsRender = false;
 
@@ -724,6 +735,14 @@ export default function SelectFromGrid(container, props) {
       showLabels = newShowLabels;
       labelsBtn.classList.toggle("active", showLabels);
       wrapper.classList.toggle("sfg-hide-labels", !showLabels);
+    }
+    if (newFlatten !== flatten) {
+      flatten = newFlatten;
+      flattenBtn.classList.toggle("active", flatten);
+    }
+    if (newCanFlatten !== canFlatten) {
+      canFlatten = newCanFlatten;
+      flattenBtn.style.display = canFlatten ? "" : "none";
     }
     if (newLabelSize !== labelSize) {
       labelSize = newLabelSize;

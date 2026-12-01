@@ -36,6 +36,20 @@ _URL_KEYS = frozenset({"url", "thumbnail", "full_url"})
 _RESOLVE_CHUNK_SIZE = 100
 
 
+def compact_text(item: Any) -> str:
+    """Return `item` as one line of JSON, with each artifact shown as its path or URL instead of its repr."""
+
+    def plain(node: Any) -> Any:
+        if isinstance(node, list):
+            return [plain(child) for child in node]
+        if isinstance(node, dict):
+            return {key: plain(child) for key, child in node.items()}
+        value = getattr(node, "value", None)
+        return value if isinstance(value, str) else node
+
+    return json.dumps(plain(item), default=str)
+
+
 class GridItemSerializer:
     """Mixin with the item serialization and URL resolution for the grid widget."""
 
@@ -156,6 +170,8 @@ class GridItemSerializer:
             return {"type": "text", "value": item}
         if isinstance(item, dict):
             return {"type": "dict", "value": ""}
+        if isinstance(item, list):
+            return {"type": "text", "value": compact_text(item)}
         return {"type": "text", "value": str(item)}
 
     def _serialize_item(self, item: Any) -> dict[str, Any]:
@@ -193,6 +209,9 @@ class GridItemSerializer:
 
         if isinstance(item, dict):
             return {"type": "dict", "value": json.dumps(item, indent=2, default=str)}
+
+        if isinstance(item, list):
+            return {"type": "text", "value": compact_text(item)}
 
         return {"type": "text", "value": str(item)}
 

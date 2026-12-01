@@ -12,10 +12,12 @@ import { mkIcon } from './_icons.js';
 export function createToolbar({
   layout, columns, isDisabled,
   showLabels, labelSize,
+  flatten, canFlatten,
   onColumnsChange, onColumnsCommit,
   onLayoutChange,
   onClear,
   onLabelsToggle,
+  onFlattenToggle,
   onLabelSizeChange, onLabelSizeCommit,
   onCopy,
   onFullscreen,
@@ -83,6 +85,22 @@ export function createToolbar({
   labelsBtn.appendChild(cbBox);
   labelsBtn.appendChild(document.createTextNode("Labels"));
 
+  // ── Flatten checkbox ───────────────────────────────────────────────────────
+  // Only shown when the list holds nested lists. Stays enabled while the node is disabled:
+  // it changes the view, not the value.
+
+  const flattenBtn = document.createElement("button");
+  flattenBtn.type = "button";
+  flattenBtn.className = "sfg-labels-btn sfg-flatten-btn" + (flatten ? " active" : "");
+  flattenBtn.title = "Show the items of nested lists as their own cells";
+  flattenBtn.style.display = canFlatten ? "" : "none";
+
+  const flattenBox = document.createElement("span");
+  flattenBox.className = "sfg-cb-box";
+  flattenBox.appendChild(mkIcon("check", 9));
+  flattenBtn.appendChild(flattenBox);
+  flattenBtn.appendChild(document.createTextNode("Flatten"));
+
   // ── Label size slider ──────────────────────────────────────────────────────
 
   const labelSizeGroup = document.createElement("label");
@@ -137,6 +155,7 @@ export function createToolbar({
   controls.appendChild(layoutBtns);
   controls.appendChild(colLabel);
   controls.appendChild(labelsBtn);
+  controls.appendChild(flattenBtn);
   controls.appendChild(labelSizeGroup);
   controls.appendChild(countEl);
   controls.appendChild(clearBtn);
@@ -206,6 +225,13 @@ export function createToolbar({
     if (onLabelsToggle) onLabelsToggle(labelsBtn.classList.contains("active"));
   });
 
+  flattenBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+  flattenBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    flattenBtn.classList.toggle("active");
+    if (onFlattenToggle) onFlattenToggle(flattenBtn.classList.contains("active"));
+  });
+
   labelSizeSlider.addEventListener("pointerdown", (e) => e.stopPropagation());
   labelSizeSlider.addEventListener("input", () => {
     const n = parseInt(labelSizeSlider.value, 10);
@@ -232,7 +258,7 @@ export function createToolbar({
     controls, colSlider, colVal,
     gridBtn, masonryBtn, listBtn,
     countEl, clearBtn,
-    labelsBtn, labelSizeSlider, labelSizeVal,
+    labelsBtn, flattenBtn, labelSizeSlider, labelSizeVal,
     copyBtn, fullscreenBtn,
     setDisabled,
   };

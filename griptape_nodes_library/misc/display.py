@@ -2,12 +2,13 @@ import json
 from typing import Any
 
 from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
-from griptape_nodes.exe_types.core_types import ParameterMode, ParameterTypeBuiltin
+from griptape_nodes.exe_types.core_types import Parameter, ParameterMode, ParameterTypeBuiltin
 from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
 from griptape_nodes.exe_types.param_types.parameter_json import ParameterJson
 from griptape_nodes.traits.widget import Widget
 
 from griptape_nodes_library.execution.base_pass_through import BasePassThroughNode
+from griptape_nodes_library.lists.flatten_list import flatten as flatten_list
 from griptape_nodes_library.lists.grid_items import GridItemSerializer
 from griptape_nodes_library.three_d.three_d_artifact import ThreeDArtifact, ThreeDUrlArtifact
 from griptape_nodes_library.utils.audio_utils import is_audio_url_artifact
@@ -98,6 +99,7 @@ class Display(GridItemSerializer, BasePassThroughNode):
                 "selected_indices": [],
                 "columns": 3,
                 "layout": "masonry",
+                "flatten": True,
                 "settings": {"selectable": False},
             },
             tooltip="The connected list as a grid of thumbnails.",
@@ -107,6 +109,8 @@ class Display(GridItemSerializer, BasePassThroughNode):
             hide=True,
         )
         self.add_parameter(self.grid_param)
+        # The flatten choice the grid was last built with, so a toggle in the widget rebuilds it once.
+        self._synced_flatten = True
         # Custom types (Agent, Ruleset, ...) have no editor widget, and the engine reads `type` as the value's type,
         # so `value` keeps its type and the data is shown in a JSON parameter of its own.
         self.json_param = ParameterJson(
@@ -154,12 +158,34 @@ class Display(GridItemSerializer, BasePassThroughNode):
     def _sync_grid_items(self, list_values: Any) -> None:
         """Show every item right away; images get engine previews when the node runs."""
         current = self.get_parameter_value(self.grid_param.name) or {}
-        items = (
-            [self._with_source(self._serialize_item_sync(item), item) for item in list_values]
-            if isinstance(list_values, list)
-            else []
+        flatten = current.get("flatten", True)
+        shown = self._shown_items(list_values, flatten=flatten)
+        # The widget offers the Flatten checkbox only when there is a nested list to flatten.
+        has_nested = isinstance(list_values, list) and any(isinstance(value, list) for value in list_values)
+        self._synced_flatten = flatten
+        self.set_parameter_value(
+            self.grid_param.name,
+            {
+                **current,
+                "items": [self._with_source(self._serialize_item_sync(item), item) for item in shown],
+                "selected_indices": [],
+                "flatten": flatten,
+                "settings": {**current.get("settings", {}), "can_flatten": has_nested},
+            },
         )
-        self.set_parameter_value(self.grid_param.name, {**current, "items": items, "selected_indices": []})
+
+    @staticmethod
+    def _shown_items(list_values: Any, *, flatten: bool) -> list[Any]:
+        if not isinstance(list_values, list):
+            return []
+        return flatten_list(list_values, 0) if flatten else list_values
+
+    def after_value_set(self, parameter: Parameter, value: Any) -> None:
+        if parameter is self.grid_param and isinstance(value, dict):
+            list_values = self.get_parameter_value(self.pass_thru_parameter.name)
+            if isinstance(list_values, list) and value.get("flatten", True) != self._synced_flatten:
+                self._sync_grid_items(list_values)
+        return super().after_value_set(parameter, value)
 
     def _resolve_types(self) -> None:
         super()._resolve_types()
@@ -174,7 +200,7 @@ class Display(GridItemSerializer, BasePassThroughNode):
         current = self.get_parameter_value(self.grid_param.name) or {}
         widget_items = list(current.get("items", []))
         await self._resolve_media_items_async(
-            list_values,
+            self._shown_items(list_values, flatten=current.get("flatten", True)),
             widget_items,
             lambda items: self.set_parameter_value(self.grid_param.name, {**current, "items": items}),
         )

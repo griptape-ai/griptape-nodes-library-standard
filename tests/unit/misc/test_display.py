@@ -171,3 +171,33 @@ class TestDisplay:
         items.set_parameter_value("value", ["a", "b"])
         assert items.grid_param.hide is False
         assert len(items.get_parameter_value("grid")["items"]) == 2
+
+    def test_nested_lists_are_flattened_by_default_and_the_output_stays_nested(self) -> None:
+        node = Display(name="d")
+        nested = [["a", "b"], ["c", ["d", "e"]], "f"]
+        node.set_parameter_value("value", nested)
+        grid = node.get_parameter_value("grid")
+        assert [item["value"] for item in grid["items"]] == ["a", "b", "c", "d", "e", "f"]
+        assert grid["settings"]["can_flatten"] is True
+        assert node.get_parameter_value("value") == nested
+
+    def test_unflattened_nested_list_is_one_compact_card_with_paths_for_artifacts(self) -> None:
+        node = Display(name="d")
+        node.set_parameter_value("value", [[ImageUrlArtifact("x.png"), "b"], "c"])
+        node.set_parameter_value("grid", {**node.get_parameter_value("grid"), "flatten": False})
+        items = node.get_parameter_value("grid")["items"]
+        assert [item["value"] for item in items] == ['["x.png", "b"]', "c"]
+
+    def test_flatten_toggle_from_the_widget_rebuilds_the_grid_once(self) -> None:
+        node = Display(name="d")
+        node.set_parameter_value("value", [["a", "b"], "c"])
+        assert len(node.get_parameter_value("grid")["items"]) == 3
+        node.set_parameter_value("grid", {**node.get_parameter_value("grid"), "flatten": False})
+        assert len(node.get_parameter_value("grid")["items"]) == 2
+        node.set_parameter_value("grid", {**node.get_parameter_value("grid"), "flatten": True})
+        assert len(node.get_parameter_value("grid")["items"]) == 3
+
+    def test_flat_list_offers_no_flatten_checkbox(self) -> None:
+        node = Display(name="d")
+        node.set_parameter_value("value", ["a", "b"])
+        assert node.get_parameter_value("grid")["settings"]["can_flatten"] is False
