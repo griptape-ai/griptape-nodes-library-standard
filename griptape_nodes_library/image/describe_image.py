@@ -44,7 +44,7 @@ API_KEY_ENV_VAR = "GT_CLOUD_API_KEY"
 # Vision-capable models available on Griptape Cloud, derived from the catalog's
 # per-model `vision` flag so this list cannot drift from the models it describes.
 GTC_VISION_MODEL_CHOICES = VISION_MODEL_CHOICES
-DEFAULT_MODEL = GTC_VISION_MODEL_CHOICES[0]
+DEFAULT_MODEL = "claude-haiku-5-5"
 
 # The shared Griptape Cloud table, narrowed to the vision-capable models this node offers.
 LEGACY_MODEL_VALUES = cloud_legacy_values_for(GTC_VISION_MODEL_CHOICES)
