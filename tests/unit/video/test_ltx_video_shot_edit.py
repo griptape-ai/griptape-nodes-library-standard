@@ -303,10 +303,48 @@ def test_pairing_rejects_an_empty_time_row() -> None:
         ltx_video_shot_edit.pair_keyframes([IMAGE_0, IMAGE_1], [0.0, None])
 
 
-@pytest.mark.parametrize("bad", [-1.0, float("inf"), float("nan")])
-def test_pairing_rejects_times_that_are_not_finite_and_non_negative(bad: float) -> None:
-    with pytest.raises(core_types.NodeError, match="keyframe 1 must be 0 or more seconds"):
+@pytest.mark.parametrize("bad", [-1.0, float("inf"), float("nan"), 12.06, 13.0, 1e308, "1e308", "1e999"])
+def test_pairing_rejects_times_that_are_not_finite_and_within_the_proxys_bounds(bad: Any) -> None:
+    with pytest.raises(core_types.NodeError, match="keyframe 1 must be between 0 and 12.05 seconds"):
         ltx_video_shot_edit.pair_keyframes([IMAGE_0], [bad])
+
+
+@pytest.mark.parametrize("seconds", [0.0, 5.0, 12.0, 12.05, "12.05"])
+def test_pairing_accepts_times_up_to_the_proxys_limit(seconds: Any) -> None:
+    assert ltx_video_shot_edit.pair_keyframes([IMAGE_0], [seconds]) == [(IMAGE_0, float(seconds))]
+
+
+def test_the_time_limit_is_the_frame_cap_at_the_lowest_frame_rate() -> None:
+    assert ltx_video_shot_edit.MAX_KEYFRAME_TIME_SECONDS == 241 / 20
+
+
+def test_a_huge_time_does_not_overflow_the_frame_lookup() -> None:
+    assert ltx_video_shot_edit._nearest_frame(1e308, 24.0, 241) == 240
+    assert ltx_video_shot_edit._nearest_frame(1e308, 24.0, 0) == round(12.05 * 24)
+
+
+@pytest.mark.asyncio
+async def test_a_time_over_the_limit_is_rejected_before_anything_is_uploaded(
+    node: ltx_video_shot_edit.LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upload = mock.AsyncMock(return_value=PUBLIC_VIDEO)
+    monkeypatch.setattr(node, "_upload_video_to_public_url", upload)
+    node.set_parameter_value("keyframe_times", [13.0])
+
+    with pytest.raises(core_types.NodeError, match="between 0 and 12.05 seconds"):
+        await node._build_payload()
+
+    upload.assert_not_called()
+
+
+def test_the_tooltip_says_a_time_past_the_end_counts_as_the_last_frame(
+    node: ltx_video_shot_edit.LTXVideoShotEdit,
+) -> None:
+    times = node.get_parameter_by_name("keyframe_times")
+
+    assert times is not None
+    assert "12.05" in times.tooltip
+    assert "last frame" in times.tooltip
 
 
 def test_pairing_rejects_a_non_numeric_time() -> None:
@@ -489,9 +527,124 @@ async def test_time_checks_against_the_clip_are_skipped_when_the_probe_fails(
     node: ltx_video_shot_edit.LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(node, "_probe_video", lambda _url: None)
-    node.set_parameter_value("keyframe_times", [600.0])
+    node.set_parameter_value("keyframe_times", [12.05])
 
-    assert (await node._build_payload())["keyframes"][0]["time"] == 600.0
+    assert (await node._build_payload())["keyframes"][0]["time"] == 12.05
+
+
+# --- uncertain frame timing and estimated counts ----------------------------------------------
+
+
+def _two_keyframes(node: ltx_video_shot_edit.LTXVideoShotEdit, first: float, second: float) -> None:
+    node.set_parameter_value(
+        "keyframe_images", [artifacts.ImageUrlArtifact(IMAGE_0), artifacts.ImageUrlArtifact(IMAGE_1)]
+    )
+    node.set_parameter_value("keyframe_times", [first, second])
+
+
+@pytest.mark.asyncio
+async def test_a_collision_on_a_clip_with_a_dropped_frame_is_a_warning(
+    node: ltx_video_shot_edit.LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A 24 fps clip that lost a frame reads 23.9 on average. Here 1.98 s and 2.01 s both map to frame 48, but
+    # the proxy's rate of about 23.9 maps them to frames 47 and 48.
+    probed = _parsed({"nb_frames": "120", "duration": "5.02", "avg_frame_rate": "239/10", "r_frame_rate": "24/1"})
+    assert probed.frame_timing_uncertain
+    monkeypatch.setattr(node, "_probe_video", lambda _url: probed)
+    node.status_component = mock.MagicMock()
+    _two_keyframes(node, 1.98, 2.01)
+
+    payload = await node._build_payload()
+
+    assert [frame["time"] for frame in payload["keyframes"]] == [1.98, 2.01]
+    message = node.status_component.clear_execution_status.call_args.kwargs["initial_message"]
+    assert "may fall on the same frame" in message
+
+
+@pytest.mark.asyncio
+async def test_a_collision_on_a_variable_frame_rate_clip_is_a_warning(
+    node: ltx_video_shot_edit.LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed = _parsed({"nb_frames": "75", "duration": "4.8", "avg_frame_rate": "450/29", "r_frame_rate": "30/1"})
+    assert probed.variable_frame_rate
+    monkeypatch.setattr(node, "_probe_video", lambda _url: probed)
+    node.status_component = mock.MagicMock()
+    _two_keyframes(node, 1.0, 1.01)
+
+    await node._build_payload()
+
+    assert "may fall on the same frame" in "\n".join(node._run_warnings)
+
+
+@pytest.mark.asyncio
+async def test_an_exact_duplicate_time_is_rejected_even_when_the_timing_is_uncertain(
+    node: ltx_video_shot_edit.LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed = _parsed({"nb_frames": "120", "duration": "5.02", "avg_frame_rate": "239/10", "r_frame_rate": "24/1"})
+    monkeypatch.setattr(node, "_probe_video", lambda _url: probed)
+    _two_keyframes(node, 2.0, 2.0)
+
+    with pytest.raises(core_types.NodeError, match="same time"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_a_collision_is_still_rejected_when_the_timing_is_certain(
+    node: ltx_video_shot_edit.LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed = _parsed({"nb_frames": "120", "duration": "5.0", "avg_frame_rate": "24/1", "r_frame_rate": "24/1"})
+    monkeypatch.setattr(node, "_probe_video", lambda _url: probed)
+    _two_keyframes(node, 1.98, 2.01)
+
+    with pytest.raises(core_types.NodeError, match="same frame"):
+        await node._build_payload()
+
+
+def test_the_last_frame_is_not_assumed_when_the_frame_count_is_an_estimate(
+    node: ltx_video_shot_edit.LTXVideoShotEdit,
+) -> None:
+    # With 241 frames only estimated, 10.0 s and 10.04 s are not known to share the last frame.
+    probed = ltx_video_vfx_base.VideoProbe(1920, 1080, 241, 10.04, 24.0, frames_exact=False)
+    node.status_component = mock.MagicMock()
+
+    node._check_keyframe_times([10.0, 10.04], probed)
+
+    assert node._run_warnings == []
+
+
+@pytest.mark.asyncio
+async def test_a_trimmed_clip_that_may_have_242_frames_is_sent_with_a_warning(
+    node: ltx_video_shot_edit.LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed = _parsed({"nb_frames": "410", "duration": "10.07", "avg_frame_rate": "24/1", "r_frame_rate": "24/1"})
+    monkeypatch.setattr(node, "_probe_video", lambda _url: probed)
+    node.status_component = mock.MagicMock()
+
+    assert (await node._build_payload())["video_uri"] == PUBLIC_VIDEO
+
+    assert "about 242 frames" in "\n".join(node._run_warnings)
+
+
+@pytest.mark.asyncio
+async def test_a_clip_with_242_counted_frames_is_rejected(
+    node: ltx_video_shot_edit.LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed = _parsed({"nb_frames": "242", "duration": "10.083333", "avg_frame_rate": "24/1", "r_frame_rate": "24/1"})
+    monkeypatch.setattr(node, "_probe_video", lambda _url: probed)
+
+    with pytest.raises(core_types.NodeError, match="has 242 frames"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_a_60_fps_clip_with_a_1_100_time_base_is_still_too_fast_for_shot_edit(
+    node: ltx_video_shot_edit.LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed = _parsed({"nb_frames": "120", "duration": "2.0", "avg_frame_rate": "60/1", "r_frame_rate": "100/1"})
+    monkeypatch.setattr(node, "_probe_video", lambda _url: probed)
+
+    with pytest.raises(core_types.NodeError, match="shot edit accepts 20-30 fps"):
+        await node._build_payload()
 
 
 # --- input limits -----------------------------------------------------------------------------

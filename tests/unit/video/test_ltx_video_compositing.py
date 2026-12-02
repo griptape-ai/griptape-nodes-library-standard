@@ -276,3 +276,34 @@ async def test_video_file_size_limit_is_100_mb(
 )
 def test_max_frames_for_size(width: int, height: int, cap: int) -> None:
     assert ltx_video_compositing.max_frames_for_size(width, height) == cap
+
+
+# --- readings that disagree, and limits on estimates -----------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_60_fps_clip_with_a_1_100_time_base_is_sent_with_a_warning(
+    node: ltx_video_compositing.LTXVideoCompositing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed = ltx_video_vfx_base.VideoProbe(
+        1920, 1080, 120, 2.0, 100.0, variable_frame_rate=True, frame_timing_uncertain=True, average_frame_rate=60.0
+    )
+    monkeypatch.setattr(node, "_probe_video", lambda _url: probed)
+    node.status_component = mock.MagicMock()
+
+    assert (await node._build_payload())["video_uri"] == PUBLIC_URL
+
+    assert "variable frame rate" in "\n".join(node._run_warnings)
+
+
+@pytest.mark.asyncio
+async def test_a_duration_that_is_only_an_estimate_is_sent_with_a_warning(
+    node: ltx_video_compositing.LTXVideoCompositing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed = ltx_video_vfx_base.VideoProbe(1280, 720, 600, 25.0, 24.0, duration_exact=False, frames_exact=False)
+    monkeypatch.setattr(node, "_probe_video", lambda _url: probed)
+    node.status_component = mock.MagicMock()
+
+    assert (await node._build_payload())["video_uri"] == PUBLIC_URL
+
+    assert "about 25.0s long" in "\n".join(node._run_warnings)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import types
 from typing import Any
 from unittest import mock
 
@@ -20,6 +21,14 @@ STREAM: dict[str, Any] = {
     "avg_frame_rate": "24/1",
     "time_base": "1/12288",
 }
+
+
+def _scope_subprocess_to_ffmpeg_utils(monkeypatch: pytest.MonkeyPatch, run: mock.MagicMock) -> None:
+    """Fake `subprocess.run` for `ffmpeg_utils` only, so no other caller (the engine's GPU probe) sees it."""
+    scoped = types.SimpleNamespace(
+        run=run, TimeoutExpired=subprocess.TimeoutExpired, CalledProcessError=subprocess.CalledProcessError
+    )
+    monkeypatch.setattr(ffmpeg_utils, "subprocess", scoped)
 
 
 def _metadata(stream: dict[str, Any] | None = None, fmt: dict[str, Any] | None = None) -> ffmpeg_utils.VideoMetadata:
@@ -63,6 +72,98 @@ def test_an_unreadable_or_zero_duration_tag_is_no_duration(value: Any) -> None:
     assert details.optional_stream_duration is None
 
 
+def test_a_duration_tag_is_marked_as_a_tag_and_a_stream_duration_is_not() -> None:
+    assert _metadata({"duration": "4.0"}).file_details.optional_stream_duration_from_tag is False
+    assert _metadata({"tags": {"DURATION": "00:00:10.0"}}).file_details.optional_stream_duration_from_tag is True
+    assert _metadata().file_details.optional_stream_duration_from_tag is False
+
+
+def test_a_duration_tag_has_the_streams_start_time_taken_off() -> None:
+    # Some muxers write the stream's end timestamp, so a clip starting at 1 s with a 21 s tag lasts 20 s.
+    details = _metadata({"start_time": "1.000000", "tags": {"DURATION": "00:00:21.000000000"}}).file_details
+
+    assert details.optional_stream_duration == pytest.approx(20.0)
+
+
+@pytest.mark.parametrize("start_time", ["0.000000", "N/A", "-1.0", "21.0", "99", "nan", "inf"])
+def test_a_start_time_that_cannot_be_taken_off_leaves_the_tag_as_it_is(start_time: str) -> None:
+    details = _metadata({"start_time": start_time, "tags": {"DURATION": "00:00:21.000000000"}}).file_details
+
+    assert details.optional_stream_duration == 21.0
+
+
+def test_the_streams_own_duration_is_not_reduced_by_its_start_time() -> None:
+    details = _metadata({"start_time": "1.0", "duration": "20.0"}).file_details
+
+    assert details.optional_stream_duration == 20.0
+
+
+def test_the_plain_duration_tag_wins_whatever_the_order_of_the_tags() -> None:
+    tags = {
+        "DURATION_NOTE": "00:33:00.000000000",
+        "DURATION-eng": "00:00:09.000000000",
+        "DURATION": "00:00:10.000000000",
+    }
+
+    assert _metadata({"tags": tags}).file_details.optional_stream_duration == 10.0
+
+
+def test_a_language_tagged_duration_is_the_fallback() -> None:
+    tags = {"DURATION_NOTE": "00:33:00.000000000", "DURATION-eng": "00:00:09.000000000"}
+
+    assert _metadata({"tags": tags}).file_details.optional_stream_duration == 9.0
+
+
+@pytest.mark.parametrize("key", ["DURATION_NOTE", "DURATIONS", "duration_ms", "durations", "DURATION NOTE"])
+def test_tags_that_only_start_with_duration_are_not_durations(key: str) -> None:
+    details = _metadata({"tags": {key: "00:33:00.000000000"}}).file_details
+
+    assert details.optional_stream_duration is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "9" * 400 + ":00:00",
+        "00:00:1e999",
+        "00:00:inf",
+        "00:00:nan",
+        "1e999:00:00",
+        "00:00:00:00",
+        "ten",
+        "",
+        "-00:00:10",
+        "00:-5:00",
+    ],
+)
+def test_malformed_non_finite_or_overflowing_duration_tags_are_ignored(value: str) -> None:
+    details = _metadata({"tags": {"DURATION": value}}).file_details
+
+    assert details.optional_stream_duration is None
+
+
+def test_an_overflowing_duration_tag_does_not_empty_the_player_metadata() -> None:
+    stream = {**STREAM, "tags": {"DURATION_NOTE": "9" * 400 + ":00:00", "DURATION": "9" * 400 + ":00:00"}}
+    metadata = ffmpeg_utils.parse_video_metadata({"streams": [stream], "format": {"duration": "5.0"}})
+
+    player = ffmpeg_utils.video_metadata_to_player_dict(metadata, "clip.mkv")
+
+    assert player["duration_seconds"] == 5.0
+
+
+def test_an_overflowing_duration_tag_falls_back_to_a_usable_one() -> None:
+    tags = {"DURATION": "9" * 400 + ":00:00", "DURATION-eng": "00:00:09.000000000"}
+
+    assert _metadata({"tags": tags}).file_details.optional_stream_duration == 9.0
+
+
+def test_a_malformed_duration_tag_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level("WARNING", logger="griptape_nodes"):
+        _metadata({"tags": {"DURATION": "ten"}})
+
+    assert "duration tag" in caplog.text
+
+
 def test_a_stream_without_a_duration_or_tags_has_no_stream_duration() -> None:
     assert _metadata({"duration": "N/A"}).file_details.optional_stream_duration is None
     assert _metadata({"tags": {"title": "clip"}}).file_details.optional_stream_duration is None
@@ -70,7 +171,7 @@ def test_a_stream_without_a_duration_or_tags_has_no_stream_duration() -> None:
 
 
 def test_the_stream_duration_reader_ignores_tags_that_are_not_a_dict() -> None:
-    assert ffmpeg_utils._parse_stream_duration({"tags": "not a dict"}) is None
+    assert ffmpeg_utils._parse_stream_duration({"tags": "not a dict"}) == (None, False)
 
 
 def test_the_merged_duration_keeps_its_meaning() -> None:
@@ -196,7 +297,7 @@ def test_extract_video_metadata_structured_reads_the_new_fields(monkeypatch: pyt
     }
     monkeypatch.setattr(ffmpeg_utils, "get_ffprobe_path", lambda: "ffprobe")
     run = mock.MagicMock(return_value=mock.MagicMock(stdout=json.dumps(data)))
-    monkeypatch.setattr(ffmpeg_utils.subprocess, "run", run)
+    _scope_subprocess_to_ffmpeg_utils(monkeypatch, run)
 
     details = ffmpeg_utils.extract_video_metadata_structured("clip.mkv").file_details
 
@@ -214,10 +315,8 @@ def test_extract_video_metadata_structured_still_raises_value_error_when_ffprobe
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(ffmpeg_utils, "get_ffprobe_path", lambda: "ffprobe")
-    monkeypatch.setattr(
-        ffmpeg_utils.subprocess,
-        "run",
-        mock.MagicMock(side_effect=subprocess.CalledProcessError(1, "ffprobe", stderr="bad")),
+    _scope_subprocess_to_ffmpeg_utils(
+        monkeypatch, mock.MagicMock(side_effect=subprocess.CalledProcessError(1, "ffprobe", stderr="bad"))
     )
 
     with pytest.raises(ValueError, match="ffprobe failed: bad"):

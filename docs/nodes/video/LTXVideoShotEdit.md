@@ -11,7 +11,7 @@ You want to change something in a shot without painting every frame. Examples ar
 
 - A Griptape Nodes license or a Griptape Cloud API key (`GT_CLOUD_API_KEY`). To use your own LTX Studio key (`LTX_API_KEY`) instead, set **API Key Provider** to **Customer**.
 - The node waits for the result. `timeout` sets how long, 1200 seconds by default, or 0 for no limit. If a run times out, the **Refresh** button on the node fetches the result later.
-- The node checks the clip and every still against LTX's limits before uploading anything, and stops with a message saying what to change. The limits cover frame rate, length, frame size, codec and file size, plus each still's format, size and aspect ratio. Shot Edit takes short clips, about 10 seconds at 24 fps and up to 1920×1080. If a clip looks like it has a variable frame rate, the node shows a warning and carries on. Re-encode it at a constant frame rate if LTX rejects it or the result looks off.
+- The node checks the clip and every still against LTX's limits before uploading anything, and stops with a message saying what to change. The limits cover frame rate, length, frame size, codec and file size, plus each still's format, size and aspect ratio. Shot Edit takes short clips, about 10 seconds at 24 fps and up to 1920×1080. Limits on something the node can only estimate, such as a frame count worked out from the clip's length, show a warning and the run carries on, so LTX decides. A clip that looks like it has a variable frame rate does the same. Re-encode it at a constant frame rate if LTX rejects it or the result looks off.
 - Local files, both the clip and the stills, are uploaded to Griptape Cloud as short-lived public links and deleted after the run. A public link to another website is sent as it is. If an upload is not possible, the file is embedded in the request instead, which only works for small files.
 - Billing is per second of input video, by its short side.
 
@@ -27,7 +27,7 @@ The edited stills and where they fall in the clip. They are two lists paired by 
 
 - Add a row to `keyframe images` for each edited still, and a row to `keyframe times` with its time in seconds from the start of the clip.
 - With a single image and no time (the list empty, or its one row left blank), the keyframe is at 0 seconds, the first frame.
-- Times are rounded to the nearest frame. Two keyframes can't land on the same frame, and a time past the end of the clip counts as the last frame.
+- Times run from 0 to 12.05 seconds and are rounded to the nearest frame. A time past the end of the clip, up to 12.05 seconds, counts as the last frame. Two keyframes can't land on the same frame. If the clip's frame timing is uneven, so the node can't tell which frame a time falls on, it shows a warning instead of stopping.
 - Each still must have the same aspect ratio as the clip, within 1%, and be PNG, JPEG or WebP. Edit the original frame at full resolution and keep its framing.
 
 ### prompt

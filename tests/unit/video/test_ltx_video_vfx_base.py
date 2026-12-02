@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import subprocess
+import types
 from typing import Any
 from unittest import mock
 
@@ -83,7 +84,7 @@ def test_parse_uses_nb_frames_and_reports_frame_rate() -> None:
     }
 
     assert parse_probe_output(data) == ltx_video_vfx_base.VideoProbe(
-        1920, 1080, 96, 4.0, 24.0, display_width=1920, display_height=1080
+        1920, 1080, 96, 4.0, 24.0, display_width=1920, display_height=1080, average_frame_rate=24.0
     )
 
 
@@ -159,7 +160,11 @@ def _patch_ffprobe(monkeypatch: pytest.MonkeyPatch, stdout: str) -> mock.MagicMo
     run = mock.MagicMock(return_value=mock.MagicMock(stdout=stdout))
     monkeypatch.setattr(ffmpeg_utils, "get_ffprobe_path", lambda: "ffprobe")
     monkeypatch.setattr(ltx_video_vfx_base.media, "resolve_media_location", lambda url: url)
-    monkeypatch.setattr(ffmpeg_utils.subprocess, "run", run)
+    # Only `ffmpeg_utils` sees the fake, so the engine's own subprocess calls (a GPU probe) are untouched.
+    scoped = types.SimpleNamespace(
+        run=run, TimeoutExpired=subprocess.TimeoutExpired, CalledProcessError=subprocess.CalledProcessError
+    )
+    monkeypatch.setattr(ffmpeg_utils, "subprocess", scoped)
     return run
 
 
@@ -169,7 +174,9 @@ def test_probe_video_runs_ffprobe_and_parses_the_output(monkeypatch: pytest.Monk
 
     probed = _node()._probe_video(VIDEO_URL)
 
-    assert probed == ltx_video_vfx_base.VideoProbe(1920, 1080, 48, 2.0, 24.0, display_width=1920, display_height=1080)
+    assert probed == ltx_video_vfx_base.VideoProbe(
+        1920, 1080, 48, 2.0, 24.0, display_width=1920, display_height=1080, average_frame_rate=24.0
+    )
     assert VIDEO_URL in run.call_args.args[0]
 
 
@@ -242,6 +249,18 @@ WEBP_MAGIC = b"RIFF\x10\x00\x00\x00WEBPVP8 "
 PNG_URI = _image_uri(PNG_MAGIC)
 
 
+async def _resolve_image(
+    node: ltx_video_vfx_base.LTXVideoVfxBase,
+    image_input: Any,
+    *,
+    label: str,
+    reference_size: tuple[int, int] | None = None,
+) -> str:
+    """Run the two stages Shot Edit runs on a still: prepare it (every check), then publish it (the upload)."""
+    prepared = await node._prepare_image(image_input, label=label, reference_size=reference_size)
+    return await node._publish_image(prepared, label=label)
+
+
 @pytest.fixture
 def no_image_upload(monkeypatch: pytest.MonkeyPatch) -> mock.AsyncMock:
     """Make the public-URL upload decline, so images fall back to data URIs."""
@@ -264,7 +283,7 @@ def _pretend_image_is(monkeypatch: pytest.MonkeyPatch, decoded_size: int) -> Non
 async def test_public_image_url_passes_through_without_reading_it(monkeypatch: pytest.MonkeyPatch) -> None:
     prepare = _read_image_as(monkeypatch, PNG_URI)
 
-    uri = await _node()._resolve_image_uri(artifacts.ImageUrlArtifact(PUBLIC_IMAGE), label="image")
+    uri = await _resolve_image(_node(), artifacts.ImageUrlArtifact(PUBLIC_IMAGE), label="image")
 
     assert uri == PUBLIC_IMAGE
     prepare.assert_not_called()
@@ -275,7 +294,7 @@ async def test_public_image_url_passes_through_without_reading_it(monkeypatch: p
 async def test_other_images_become_data_uris(monkeypatch: pytest.MonkeyPatch) -> None:
     prepare = _read_image_as(monkeypatch, PNG_URI)
 
-    uri = await _node()._resolve_image_uri("{outputs}/still.png", label="image")
+    uri = await _resolve_image(_node(), "{outputs}/still.png", label="image")
 
     assert uri == PNG_URI
     assert prepare.call_args.kwargs["kind"] == "image"
@@ -284,7 +303,7 @@ async def test_other_images_become_data_uris(monkeypatch: pytest.MonkeyPatch) ->
 @pytest.mark.asyncio
 async def test_missing_image_names_the_input() -> None:
     with pytest.raises(core_types.NodeError, match="Connect an image to 'first frame'"):
-        await _node()._resolve_image_uri(None, label="first frame")
+        await _resolve_image(_node(), None, label="first frame")
 
 
 @pytest.mark.asyncio
@@ -293,7 +312,7 @@ async def test_unreadable_image_is_an_error(monkeypatch: pytest.MonkeyPatch) -> 
     _read_image_as(monkeypatch, None)
 
     with pytest.raises(core_types.NodeError, match="Could not read the image in 'image'"):
-        await _node()._resolve_image_uri("{outputs}/missing.png", label="image")
+        await _resolve_image(_node(), "{outputs}/missing.png", label="image")
 
 
 # Image formats: PNG, JPEG and WEBP only, judged by the bytes.
@@ -308,7 +327,7 @@ async def test_unreadable_image_is_an_error(monkeypatch: pytest.MonkeyPatch) -> 
 async def test_png_jpeg_and_webp_are_accepted(monkeypatch: pytest.MonkeyPatch, magic: bytes, mime: str) -> None:
     _read_image_as(monkeypatch, _image_uri(magic, "application/octet-stream"))
 
-    uri = await _node()._resolve_image_uri("{outputs}/still", label="image")
+    uri = await _resolve_image(_node(), "{outputs}/still", label="image")
 
     # The declared MIME type is replaced by the one the bytes show.
     assert uri.startswith(f"data:{mime};base64,")
@@ -324,7 +343,7 @@ async def test_other_image_formats_are_rejected(monkeypatch: pytest.MonkeyPatch,
     _read_image_as(monkeypatch, _image_uri(magic, "image/png"))
 
     with pytest.raises(core_types.NodeError, match="isn't a PNG, JPEG or WEBP file"):
-        await _node()._resolve_image_uri("{outputs}/still", label="image")
+        await _resolve_image(_node(), "{outputs}/still", label="image")
 
 
 @pytest.mark.asyncio
@@ -334,7 +353,7 @@ async def test_a_wrong_format_is_rejected_before_any_upload(monkeypatch: pytest.
     _read_image_as(monkeypatch, _image_uri(b"GIF89a"))
 
     with pytest.raises(core_types.NodeError):
-        await _node()._resolve_image_uri("{outputs}/anim.gif", label="image")
+        await _resolve_image(_node(), "{outputs}/anim.gif", label="image")
 
     upload.assert_not_called()
 
@@ -343,7 +362,7 @@ async def test_a_wrong_format_is_rejected_before_any_upload(monkeypatch: pytest.
 @pytest.mark.parametrize("extension", [".gif", ".GIF", ".bmp", ".tiff", ".heic", ".avif", ".svg"])
 async def test_public_url_with_another_image_extension_is_rejected(extension: str) -> None:
     with pytest.raises(core_types.NodeError, match="LTX accepts PNG, JPEG or WEBP"):
-        await _node()._resolve_image_uri(f"https://cdn.example.com/still{extension}?sig=1", label="image")
+        await _resolve_image(_node(), f"https://cdn.example.com/still{extension}?sig=1", label="image")
 
 
 @pytest.mark.asyncio
@@ -359,7 +378,7 @@ async def test_public_url_with_another_image_extension_is_rejected(extension: st
     ],
 )
 async def test_public_url_with_an_accepted_or_unclear_extension_passes_through(url: str) -> None:
-    assert await _node()._resolve_image_uri(url, label="image") == url
+    assert await _resolve_image(_node(), url, label="image") == url
 
 
 # Image sizes: 7 MB encoded as a data URI, 15 MB by URL or upload.
@@ -379,7 +398,7 @@ async def test_data_uri_image_at_7_mb_encoded_is_sent(monkeypatch: pytest.Monkey
     _read_image_as(monkeypatch, PNG_URI)
     _pretend_image_is(monkeypatch, DATA_URI_LIMIT)
 
-    assert await _node()._resolve_image_uri("{outputs}/still.png", label="image") == PNG_URI
+    assert await _resolve_image(_node(), "{outputs}/still.png", label="image") == PNG_URI
 
 
 @pytest.mark.asyncio
@@ -389,7 +408,7 @@ async def test_data_uri_image_over_7_mb_encoded_is_rejected(monkeypatch: pytest.
     _pretend_image_is(monkeypatch, DATA_URI_LIMIT + 1)
 
     with pytest.raises(core_types.NodeError, match="up to 7 MB encoded"):
-        await _node()._resolve_image_uri("{outputs}/still.png", label="image")
+        await _resolve_image(_node(), "{outputs}/still.png", label="image")
 
 
 @pytest.mark.asyncio
@@ -399,7 +418,7 @@ async def test_uploaded_image_between_7_and_15_mb_is_sent_by_url(monkeypatch: py
     _read_image_as(monkeypatch, PNG_URI)
     _pretend_image_is(monkeypatch, FILE_LIMIT)
 
-    uri = await _node()._resolve_image_uri("{outputs}/still.png", label="image")
+    uri = await _resolve_image(_node(), "{outputs}/still.png", label="image")
 
     assert uri == "https://storage.example.com/bucket/still.png?sig=1"
 
@@ -412,7 +431,7 @@ async def test_image_over_15_mb_is_rejected_even_when_it_could_be_uploaded(monke
     _pretend_image_is(monkeypatch, FILE_LIMIT + 1)
 
     with pytest.raises(core_types.NodeError, match="over LTX's 15 MB limit for images"):
-        await _node()._resolve_image_uri("{outputs}/still.png", label="image")
+        await _resolve_image(_node(), "{outputs}/still.png", label="image")
 
     upload.assert_not_called()
 
@@ -424,7 +443,7 @@ async def test_local_image_is_uploaded_to_a_public_url_instead_of_inlined(monkey
     monkeypatch.setattr(node, "_upload_image_to_public_url", upload)
     _read_image_as(monkeypatch, PNG_URI)
 
-    uri = await node._resolve_image_uri("{outputs}/still.png", label="image")
+    uri = await _resolve_image(node, "{outputs}/still.png", label="image")
 
     assert uri == "https://storage.example.com/bucket/still.png?sig=1"
 
@@ -437,7 +456,7 @@ async def test_the_mime_corrected_data_uri_is_what_gets_uploaded(monkeypatch: py
     # PNG bytes labelled image/jpg: the upload must carry the PNG type the bytes show.
     _read_image_as(monkeypatch, _image_uri(PNG_MAGIC, "image/jpg"))
 
-    await node._resolve_image_uri("{outputs}/still", label="image")
+    await _resolve_image(node, "{outputs}/still", label="image")
 
     assert upload.call_args.args[0] == PNG_URI
 
@@ -448,7 +467,7 @@ async def test_a_public_url_is_not_uploaded(monkeypatch: pytest.MonkeyPatch) -> 
     upload = mock.AsyncMock()
     monkeypatch.setattr(node, "_upload_image_to_public_url", upload)
 
-    assert await node._resolve_image_uri(PUBLIC_IMAGE, label="image") == PUBLIC_IMAGE
+    assert await _resolve_image(node, PUBLIC_IMAGE, label="image") == PUBLIC_IMAGE
     upload.assert_not_called()
 
 
@@ -762,22 +781,6 @@ async def test_a_new_run_starts_without_the_previous_runs_warnings(monkeypatch: 
     assert node._run_warnings == ["New notice."]
 
 
-@pytest.mark.asyncio
-async def test_the_frame_rate_and_external_link_warnings_are_both_shown(monkeypatch: pytest.MonkeyPatch) -> None:
-    node = _node()
-    node.status_component = mock.MagicMock()
-    node._warn_if_variable_frame_rate(_probe_data(variable_frame_rate=True))
-    monkeypatch.setattr(
-        node, "_upload_video_to_public_url", mock.AsyncMock(return_value="https://other.example.com/in.mp4")
-    )
-
-    await node._resolve_input_video_uri("https://other.example.com/in.mp4")
-
-    message = node.status_component.clear_execution_status.call_args.kwargs["initial_message"]
-    assert "variable frame rate" in message
-    assert "link to another website" in message
-
-
 def test_video_size_limit_is_checked_at_the_edges() -> None:
     node = _node()
     limit = ltx_video_compositing.LTXVideoCompositing.MAX_VIDEO_BYTES
@@ -912,8 +915,11 @@ def test_a_timestamp_hiccup_does_not_push_a_30_fps_clip_over_the_shot_edit_limit
     probed = parse_probe_output({"streams": [stream]})
     assert probed is not None
 
-    ltx_video_shot_edit.LTXVideoShotEdit._check_limits(probed)
-    ltx_video_compositing.LTXVideoCompositing._check_limits(probed)
+    shot_edit = ltx_video_shot_edit.LTXVideoShotEdit(name="Edit")
+    shot_edit.status_component = mock.MagicMock()
+    shot_edit._check_limits(probed)
+    _node()._check_limits(probed)
+    shot_edit.status_component.clear_execution_status.assert_not_called()
 
 
 def test_probe_video_skips_the_probe_on_an_os_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1006,7 +1012,7 @@ async def test_resolving_an_image_checks_its_aspect_ratio_before_uploading(monke
     _read_image_as(monkeypatch, "data:image/png;base64," + _encoded(1080, 1080))
 
     with pytest.raises(core_types.NodeError, match="aspect ratio"):
-        await _node()._resolve_image_uri("{outputs}/still.png", label="image", reference_size=(1920, 1080))
+        await _resolve_image(_node(), "{outputs}/still.png", label="image", reference_size=(1920, 1080))
 
     upload.assert_not_called()
 
@@ -1022,12 +1028,12 @@ async def test_resolving_an_image_without_a_reference_size_skips_the_aspect_chec
     )
     _read_image_as(monkeypatch, "data:image/png;base64," + _encoded(1080, 1080))
 
-    assert await _node()._resolve_image_uri("{outputs}/still.png", label="image") == "https://x.example/a.png"
+    assert await _resolve_image(_node(), "{outputs}/still.png", label="image") == "https://x.example/a.png"
 
 
 @pytest.mark.asyncio
 async def test_a_public_url_image_is_not_aspect_checked() -> None:
-    uri = await _node()._resolve_image_uri(PUBLIC_IMAGE, label="image", reference_size=(1920, 1080))
+    uri = await _resolve_image(_node(), PUBLIC_IMAGE, label="image", reference_size=(1920, 1080))
 
     assert uri == PUBLIC_IMAGE
 
@@ -1258,37 +1264,6 @@ async def test_the_video_is_probed_once_per_payload(
     assert probe.call_count == 1
 
 
-@pytest.mark.parametrize(
-    ("connected", "sent", "warns"),
-    [
-        ("https://other.example.com/in.mp4", "https://other.example.com/in.mp4", True),
-        ("{outputs}/in.mp4", "https://storage.example.com/bucket/in.mp4?sig=1", False),
-        ("data:video/mp4;base64,AAAA", "data:video/mp4;base64,AAAA", False),
-        ("http://localhost:8124/in.mp4", "https://storage.example.com/bucket/in.mp4?sig=1", False),
-    ],
-)
-def test_warns_only_when_the_proxy_downloads_the_users_own_link(connected: str, sent: str, *, warns: bool) -> None:
-    node = _node()
-    node.status_component = mock.MagicMock()
-
-    node._warn_if_proxy_downloads_external_url(connected, sent)
-
-    assert node.status_component.clear_execution_status.called is warns
-
-
-@pytest.mark.asyncio
-async def test_resolving_the_video_warns_about_a_third_party_link(monkeypatch: pytest.MonkeyPatch) -> None:
-    node = _node()
-    node.status_component = mock.MagicMock()
-    monkeypatch.setattr(
-        node, "_upload_video_to_public_url", mock.AsyncMock(return_value="https://other.example.com/in.mp4")
-    )
-
-    assert await node._resolve_input_video_uri("https://other.example.com/in.mp4") == "https://other.example.com/in.mp4"
-
-    node.status_component.clear_execution_status.assert_called_once()
-
-
 # --- lifecycle and errors ---------------------------------------------------------------------
 
 
@@ -1340,3 +1315,218 @@ async def test_parse_result_saves_the_hosted_video(monkeypatch: pytest.MonkeyPat
 
     assert save.call_args.args[:2] == ("gen-1", "video_url")
     assert save.call_args.kwargs["action"] == "composited"
+
+
+# --- exact and estimated measurements -----------------------------------------------------------
+
+
+def _probe_of(stream: dict[str, Any], fmt: dict[str, Any] | None = None) -> ltx_video_vfx_base.VideoProbe:
+    probed = parse_probe_output({"streams": [{"width": 1920, "height": 1080, **stream}], "format": fmt or {}})
+    assert probed is not None
+    return probed
+
+
+def _limit_nodes() -> list[ltx_video_vfx_base.LTXVideoVfxBase]:
+    nodes: list[ltx_video_vfx_base.LTXVideoVfxBase] = [
+        ltx_video_compositing.LTXVideoCompositing(name="Comp"),
+        ltx_video_shot_edit.LTXVideoShotEdit(name="Edit"),
+    ]
+    for node in nodes:
+        node.status_component = mock.MagicMock()
+    return nodes
+
+
+def _shown(node: ltx_video_vfx_base.LTXVideoVfxBase) -> str:
+    return "\n".join(node._run_warnings)
+
+
+def test_a_count_that_agrees_with_the_duration_is_exact() -> None:
+    probed = _probe_of({"nb_frames": "240", "duration": "10.0", "avg_frame_rate": "24/1"})
+
+    assert (probed.frames, probed.frames_exact, probed.duration_exact) == (240, True, True)
+
+
+def test_a_count_within_a_frame_of_the_duration_is_still_exact() -> None:
+    probed = _probe_of({"nb_frames": "241", "duration": "10.0", "avg_frame_rate": "24/1"})
+
+    assert (probed.frames, probed.frames_exact) == (241, True)
+
+
+def test_a_stream_copy_trim_that_decodes_to_241_frames_is_an_estimate_of_242() -> None:
+    # nb_frames counts samples an edit list hides (410); 10.07 s at 24 fps is 241.68, which rounds to 242.
+    probed = _probe_of({"nb_frames": "410", "duration": "10.07", "avg_frame_rate": "24/1"})
+
+    assert (probed.frames, probed.frames_exact) == (242, False)
+    assert probed.duration_exact is True
+
+
+def test_a_count_worked_out_from_a_duration_alone_is_an_estimate() -> None:
+    probed = _probe_of({"duration": "10.0", "avg_frame_rate": "24/1"})
+
+    assert (probed.frames, probed.frames_exact) == (240, False)
+
+
+def test_a_count_with_no_duration_is_exact_and_gives_an_estimated_duration() -> None:
+    probed = _probe_of({"nb_frames": "240", "avg_frame_rate": "24/1"})
+
+    assert (probed.frames, probed.frames_exact) == (240, True)
+    assert (probed.duration_seconds, probed.duration_exact) == (10.0, False)
+
+
+def test_a_single_stream_containers_duration_is_exact() -> None:
+    probed = _probe_of({"nb_frames": "240", "avg_frame_rate": "24/1"}, {"duration": "10.0", "nb_streams": 1})
+
+    assert (probed.duration_seconds, probed.duration_exact, probed.frames_exact) == (10.0, True, True)
+
+
+def test_a_duration_read_from_a_tag_is_an_estimate_and_so_is_the_count_it_gives() -> None:
+    probed = _probe_of({"avg_frame_rate": "24/1", "tags": {"DURATION": "00:00:10.000000000"}})
+
+    assert (probed.duration_seconds, probed.duration_exact) == (10.0, False)
+    assert (probed.frames, probed.frames_exact) == (240, False)
+
+
+def test_an_mkv_with_a_one_second_start_offset_is_not_one_second_too_long() -> None:
+    # The tag holds the end timestamp, 21 s, for a clip that starts at 1 s and lasts 20 s.
+    stream = {"avg_frame_rate": "24/1", "start_time": "1.000000", "tags": {"DURATION": "00:00:21.000000000"}}
+    probed = _probe_of(stream, {"duration": "21.023", "nb_streams": 2})
+
+    assert probed.duration_seconds == pytest.approx(20.0)
+    assert probed.frames == 480
+    comp, edit = _limit_nodes()
+    comp._check_limits(probed)
+    assert comp._run_warnings == []
+
+
+def test_an_mkv_with_a_one_second_start_offset_is_not_rejected_by_shot_edit_for_its_count() -> None:
+    # 240 frames decode from 1 s to 11 s, and the tag says 11 s. The count is 240, not 264.
+    stream = {"avg_frame_rate": "24/1", "start_time": "1.000000", "tags": {"DURATION": "00:00:11.000000000"}}
+    probed = _probe_of(stream, {"duration": "11.023", "nb_streams": 2})
+    _, edit = _limit_nodes()
+
+    edit._check_limits(probed)
+
+    assert (probed.frames, edit._run_warnings) == (240, [])
+
+
+@pytest.mark.parametrize(
+    ("average", "real", "uncertain", "variable"),
+    [
+        ("24/1", "24/1", False, False),
+        ("30000/1001", "30000/1001", False, False),
+        # A dropped frame in a 24 fps clip: the average is 23.9, the real rate 24.
+        ("239/10", "24/1", True, False),
+        ("7200/239", "30/1", True, False),
+        # Field-coded and soft-telecined video have timing that is certain.
+        ("30000/1001", "60000/1001", False, False),
+        ("24000/1001", "30000/1001", False, False),
+        ("60/1", "100/1", True, True),
+        ("0/0", "24/1", False, False),
+        ("24/1", "0/0", False, False),
+    ],
+)
+def test_frame_timing_is_uncertain_when_the_readings_disagree(
+    average: str, real: str, *, uncertain: bool, variable: bool
+) -> None:
+    probed = _probe_of({"nb_frames": "48", "avg_frame_rate": average, "r_frame_rate": real})
+
+    assert probed.frame_timing_uncertain is uncertain
+    assert probed.variable_frame_rate is variable
+
+
+def test_the_average_frame_rate_is_kept_beside_the_nominal_one() -> None:
+    probed = _probe_of({"nb_frames": "48", "avg_frame_rate": "60/1", "r_frame_rate": "100/1"})
+
+    assert (probed.frame_rate, probed.average_frame_rate) == (100.0, 60.0)
+
+
+# --- limits on estimates are warnings -----------------------------------------------------------
+
+
+def test_a_frame_count_over_the_cap_is_rejected_when_exact_and_warned_about_when_estimated() -> None:
+    _, edit = _limit_nodes()
+    exact = _probe_of({"nb_frames": "242", "duration": "10.083333", "avg_frame_rate": "24/1"})
+    with pytest.raises(core_types.NodeError, match="has 242 frames, but shot edit accepts up to 241"):
+        edit._check_limits(exact)
+
+    trimmed = _probe_of({"nb_frames": "410", "duration": "10.07", "avg_frame_rate": "24/1"})
+    edit._check_limits(trimmed)
+
+    assert "about 242 frames" in _shown(edit)
+    assert "LTX decides" in _shown(edit)
+
+
+def test_the_compositing_frame_cap_follows_the_same_rule() -> None:
+    comp, _ = _limit_nodes()
+    exact = _probe_of({"nb_frames": "762", "duration": "15.0", "avg_frame_rate": "50.8/1"})
+    with pytest.raises(core_types.NodeError, match="accepts up to 761"):
+        comp._check_limits(exact)
+
+    estimated = _probe_of({"duration": "15.24", "avg_frame_rate": "50/1"})
+    comp._check_limits(estimated)
+
+    assert "about 762 frames" in _shown(comp)
+
+
+def test_a_duration_over_20_seconds_is_rejected_when_exact_and_warned_about_when_estimated() -> None:
+    comp, _ = _limit_nodes()
+    with pytest.raises(core_types.NodeError, match="25.0s long, but compositing accepts up to 20s"):
+        comp._check_limits(_probe_of({"nb_frames": "600", "duration": "25.0", "avg_frame_rate": "24/1"}))
+
+    tag_only = _probe_of({"nb_frames": "600", "avg_frame_rate": "24/1", "tags": {"DURATION": "00:00:25.000000000"}})
+    comp._check_limits(tag_only)
+
+    assert "about 25.0s long" in _shown(comp)
+
+
+def test_a_clip_inside_the_limits_gets_no_warning() -> None:
+    for node in _limit_nodes():
+        node._check_limits(_probe_of({"nb_frames": "120", "duration": "5.0", "avg_frame_rate": "24/1"}))
+        assert node._run_warnings == []
+
+
+# --- frame rate range ---------------------------------------------------------------------------
+
+
+def test_a_60_fps_clip_with_a_1_100_time_base_is_not_rejected_as_100_fps() -> None:
+    # r_frame_rate reads 100, the average 60. Compositing accepts 20-60, and 60 is in range.
+    comp, _ = _limit_nodes()
+    probed = _probe_of({"nb_frames": "120", "duration": "2.0", "avg_frame_rate": "60/1", "r_frame_rate": "100/1"})
+
+    comp._check_video_input(probed)
+
+    assert "variable frame rate" in _shown(comp)
+
+
+def test_a_clip_with_no_reading_in_range_is_rejected() -> None:
+    comp, edit = _limit_nodes()
+    both_high = _probe_of({"nb_frames": "120", "duration": "2.0", "avg_frame_rate": "75/1", "r_frame_rate": "100/1"})
+    with pytest.raises(core_types.NodeError, match="is 100.00 fps, but compositing accepts 20-60 fps"):
+        comp._check_limits(both_high)
+
+    average_in_range_for_comp_only = _probe_of(
+        {"nb_frames": "120", "duration": "2.0", "avg_frame_rate": "60/1", "r_frame_rate": "100/1"}
+    )
+    with pytest.raises(core_types.NodeError, match="shot edit accepts 20-30 fps"):
+        edit._check_limits(average_in_range_for_comp_only)
+
+
+@pytest.mark.parametrize("rate", ["19/1", "61/1"])
+def test_a_constant_rate_out_of_range_is_rejected(rate: str) -> None:
+    comp, _ = _limit_nodes()
+
+    with pytest.raises(core_types.NodeError, match="20-60 fps"):
+        comp._check_limits(_probe_of({"nb_frames": "120", "avg_frame_rate": rate, "r_frame_rate": rate}))
+
+
+def test_a_clip_whose_readings_are_unknown_is_not_judged_on_frame_rate() -> None:
+    comp, _ = _limit_nodes()
+
+    comp._check_limits(_probe_of({"nb_frames": "120"}))
+
+
+def test_the_average_in_range_rescues_a_slightly_high_real_rate() -> None:
+    # Average 29.9 and real 30.4 for a 20-30 fps endpoint: the average is in range.
+    _, edit = _limit_nodes()
+
+    edit._check_limits(_probe_of({"nb_frames": "100", "avg_frame_rate": "299/10", "r_frame_rate": "304/10"}))

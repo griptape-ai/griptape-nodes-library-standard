@@ -64,6 +64,10 @@ VARIABLE_FRAME_RATE_TOLERANCE = 0.05
 # (PAFF) reads as 2 and soft-telecined film as 1.25. A reading within 1% of one of these is let through.
 BENIGN_FRAME_RATE_RATIOS = (2.0, 1.25)
 BENIGN_RATIO_TOLERANCE = 0.01
+# Two frame-rate readings that differ by more than this share make the frame timing uncertain.
+FRAME_TIMING_TOLERANCE = 0.001
+# `nb_frames` and a duration times the frame rate agree when they are within this many frames.
+FRAME_COUNT_AGREEMENT = 1
 # A keyframe image's displayed aspect ratio must be within this share of the source video's.
 KEYFRAME_ASPECT_RATIO_TOLERANCE = 0.01
 # The EXIF orientation values that turn an image a quarter turn (transposed or rotated), swapping its sides.
@@ -91,6 +95,15 @@ class VideoProbe(NamedTuple):
     format_name: str = ""
     size_bytes: int = 0
     variable_frame_rate: bool = False
+    # What the probe could not measure exactly. A limit on an estimate is a warning, not a rejection.
+    # `frames` and `duration_seconds` are exact when they come from the file's own counts and agree with each other.
+    frames_exact: bool = True
+    duration_exact: bool = True
+    # The average and real frame rates disagree beyond what the 2 and 1.25 ratios explain, by even a little.
+    # Frame timing is then uncertain, so which frame a time falls on can't be told for sure.
+    frame_timing_uncertain: bool = False
+    # The average frame rate on its own, 0.0 when unknown. `frame_rate` is the nominal rate.
+    average_frame_rate: float = 0.0
     # The frame size as a player shows it: the coded size scaled by a non-square pixel aspect ratio, then
     # turned upright. 0 means unknown, which reads as the coded size. Only the aspect check uses it.
     display_width: int = 0
@@ -190,21 +203,39 @@ def video_probe_from_metadata(metadata: ffmpeg_utils.VideoMetadata) -> VideoProb
     # The average rate is frames over duration, so it is the one to turn a duration into a frame count.
     average_rate = average or frame_rate
 
-    # The container's duration is the longest stream's, so it is the video's only when the video is the only
-    # stream. A file whose stream count isn't reported is taken as having one.
+    # The video stream's own duration is exact, but a Matroska `DURATION` tag is an estimate (muxers disagree
+    # about what it holds). The container's duration is the longest stream's, so it is the video's only when
+    # the video is the only stream. A file whose stream count isn't reported is taken as having one.
     duration = file_details.optional_stream_duration or 0.0
+    duration_exact = duration > 0 and not file_details.optional_stream_duration_from_tag
     if duration <= 0 and (file_details.optional_stream_count or 1) == 1:
-        duration = file_details.optional_format_duration or 0.0
-        duration = max(duration, 0.0)
+        duration = max(file_details.optional_format_duration or 0.0, 0.0)
+        duration_exact = duration > 0
 
-    frames = max(frame_details.optional_nb_frames or 0, 0)
+    # `nb_frames` is exact when it agrees with the duration. It doesn't after a stream-copy trim, which keeps
+    # the samples an edit list hides, so the duration's count is the better one, though only an estimate.
+    counted = max(frame_details.optional_nb_frames or 0, 0)
+    frames = counted
+    frames_exact = counted > 0
     if duration > 0 and average_rate > 0:
-        # A stream-copy trim keeps the samples an edit list hides, which nb_frames still counts.
-        from_duration = round(duration * average_rate)
-        frames = min(frames, from_duration) if frames > 0 else from_duration
+        by_duration = duration * average_rate
+        if counted > 0:
+            agrees = abs(counted - by_duration) <= FRAME_COUNT_AGREEMENT
+            frames = counted if agrees else min(counted, round(by_duration))
+            frames_exact = agrees and duration_exact
+        else:
+            frames = round(by_duration)
+            frames_exact = False
     if duration <= 0 and frames > 0 and average_rate > 0:
         duration = frames / average_rate
+        duration_exact = False
 
+    timing_uncertain = (
+        average > 0
+        and real > 0
+        and not _has_benign_rate_ratio(average, real)
+        and abs(average - real) / max(average, real) > FRAME_TIMING_TOLERANCE
+    )
     return VideoProbe(
         width,
         height,
@@ -215,6 +246,10 @@ def video_probe_from_metadata(metadata: ffmpeg_utils.VideoMetadata) -> VideoProb
         format_name=str(file_details.optional_format_name or "").lower(),
         size_bytes=max(file_details.optional_file_size or 0, 0),
         variable_frame_rate=is_variable_frame_rate(average, real),
+        frames_exact=frames_exact,
+        duration_exact=duration_exact,
+        frame_timing_uncertain=timing_uncertain,
+        average_frame_rate=average,
         display_width=display_width,
         display_height=display_height,
     )
@@ -230,8 +265,8 @@ class LTXVideoVfxBase(public_video_url_mixin.PublicVideoUrlMixin, proxy.Griptape
     SERVICE_NAME = "Griptape"
     API_KEY_NAME = "GT_CLOUD_API_KEY"
     DEFAULT_MAX_ATTEMPTS = 240
-    # Griptape Cloud downloads a URL input (up to 200 MB) to check and bill it while handling the
-    # create call, allowing up to 150 s for that download, so wait longer than that for the response.
+    # For an input uploaded to Griptape Cloud, the create call copies and measures it (up to 200 MB,
+    # within 150 s) before responding, so wait longer than that for the response.
     SUBMIT_TIMEOUT_SECONDS = 200
 
     # The most a video may weigh when sent by URL or upload. A data URI is held to its own 15 MB limit.
@@ -399,10 +434,36 @@ class LTXVideoVfxBase(public_video_url_mixin.PublicVideoUrlMixin, proxy.Griptape
         self._run_warnings.append(message)
         self.status_component.clear_execution_status(initial_message="\n\n".join(self._run_warnings))
 
-    @staticmethod
-    def _check_limits(probed: VideoProbe) -> None:
+    def _check_limits(self, probed: VideoProbe) -> None:
         """Check the limits of one endpoint. Each node overrides this."""
         raise NotImplementedError
+
+    def _enforce_or_warn(self, *, exact: bool, message: str, estimate_message: str) -> None:
+        """Reject with `message` when the measurement behind a limit is exact, else warn with `estimate_message`.
+
+        An estimate, such as a frame count worked out from a duration, can be off by a frame or more, so the
+        run goes ahead and the proxy and LTX have the last word.
+        """
+        if exact:
+            raise core_types.NodeError(message)
+        self._warn(estimate_message)
+
+    def _check_frame_rate_range(self, probed: VideoProbe, *, minimum: float, maximum: float, endpoint: str) -> None:
+        """Raise a NodeError when no reading of the frame rate is within the endpoint's range.
+
+        The real and average readings can disagree (a 60 fps MP4 with a 1/100 time base reads 100 and 60). The
+        video is let through when either is in range, and the frame-rate warning says when they disagree.
+        """
+        readings = [rate for rate in (probed.frame_rate, probed.average_frame_rate) if rate > 0]
+        if not readings:
+            return
+        if any(minimum - FRAME_RATE_TOLERANCE <= rate <= maximum + FRAME_RATE_TOLERANCE for rate in readings):
+            return
+        msg = (
+            f"The video in '{INPUT_VIDEO_LABEL}' is {probed.frame_rate:.2f} fps, but {endpoint} accepts "
+            f"{minimum:g}-{maximum:g} fps. Convert it to a frame rate in that range and try again."
+        )
+        raise core_types.NodeError(msg)
 
     @staticmethod
     def _check_video_format(probed: VideoProbe) -> None:
@@ -437,31 +498,6 @@ class LTXVideoVfxBase(public_video_url_mixin.PublicVideoUrlMixin, proxy.Griptape
         finally:
             await self._cleanup_video_uploads()
 
-    async def _resolve_input_video_uri(self, video: Any) -> str:
-        """Resolve the video input to a public URL or data URI, warning when the proxy must fetch a third-party link."""
-        video_uri = await self._resolve_video_uri(video)
-        self._warn_if_proxy_downloads_external_url(video, video_uri)
-        return video_uri
-
-    def _warn_if_proxy_downloads_external_url(self, video: Any, video_uri: str) -> None:
-        """Tell the user submission may be slow when the proxy must fetch a third-party URL first.
-
-        Griptape Cloud downloads a URL input to check and bill it before submitting. Local files are
-        uploaded to Griptape storage, which serves quickly, but an already-public URL is passed through
-        and fetched from its own host, which can take minutes for a large file on a slow server.
-        """
-        # The mixin passes an already-public https URL through unchanged and uploads anything else,
-        # so the proxy fetches from a third-party host exactly when the URI sent is the user's own URL.
-        connected = media.coerce_media_url_or_data_uri(video, kind="video")
-        if not connected or video_uri != connected or not media.is_public_https_domain_url(video_uri):
-            return
-        message = (
-            "The input video is a link to another website. Griptape Cloud downloads it to check its "
-            "length and size before starting, which can take up to about 2.5 minutes for a large file "
-            "on a slow server. Connect a local file instead for a faster start."
-        )
-        self._warn(message)
-
     @staticmethod
     def _check_request_size(payload: dict[str, Any]) -> None:
         """Raise a NodeError when the request body would be over LTX's 32 MB limit.
@@ -478,24 +514,6 @@ class LTXVideoVfxBase(public_video_url_mixin.PublicVideoUrlMixin, proxy.Griptape
             raise core_types.NodeError(msg)
 
     # Image input ------------------------------------------------------------------------------
-
-    async def _resolve_image_uri(
-        self, image_input: Any, *, label: str, reference_size: tuple[int, int] | None = None
-    ) -> str:
-        """Return the value for a proxy `image_uri` field: a public URL, else a base64 data URI.
-
-        The image must be a PNG, JPEG or WEBP. An already-public https URL is passed through for LTX to
-        fetch, and is only judged by its extension, because it can't be measured without downloading it.
-        Any other image is read here and checked for format and size (15 MB by URL or upload, 7 MB encoded
-        as a data URI). Tier 1 then uploads it to Griptape Cloud, so LTX fetches it and the request body
-        stays small. Tier 2 sends it as a data URI, where the upload can't run, such as local development
-        without Griptape Cloud credentials.
-
-        When `reference_size` (the source video's displayed width and height) is given, an image that is read
-        here must have an aspect ratio within 1% of it.
-        """
-        prepared = await self._prepare_image(image_input, label=label, reference_size=reference_size)
-        return await self._publish_image(prepared, label=label)
 
     async def _prepare_image(
         self, image_input: Any, *, label: str, reference_size: tuple[int, int] | None = None

@@ -27,6 +27,8 @@ MAX_FRAMES = 241
 MAX_LONG_SIDE = 1920
 MAX_SHORT_SIDE = 1080
 MAX_VIDEO_MEGABYTES = 200
+# The proxy refuses a keyframe time above the longest clip: the frame cap at the lowest accepted frame rate.
+MAX_KEYFRAME_TIME_SECONDS = MAX_FRAMES / MIN_FRAME_RATE
 
 
 def pair_keyframes(images: Any, times: Any) -> list[tuple[Any, float]]:
@@ -36,7 +38,7 @@ def pair_keyframes(images: Any, times: Any) -> list[tuple[Any, float]]:
     is the common case: a single image with no time set (or one empty time row) is a keyframe at time 0.
 
     Raises a NodeError naming the problem when there are no images or more than 3, an image or time is
-    missing, the lists differ in length, or a time is not a finite number of seconds at or after 0.
+    missing, the lists differ in length, or a time is not a finite number of seconds from 0 to 12.05 (the proxy's limit).
     """
     image_values = list(images) if isinstance(images, (list, tuple)) else []
     time_values = list(times) if isinstance(times, (list, tuple)) else []
@@ -73,6 +75,8 @@ def _nearest_frame(seconds: float, frame_rate: float, frames: int) -> int:
     even). A time after the last frame maps to the last frame. The clamp is skipped when the frame count
     is unknown.
     """
+    # A huge time would overflow the product, and anything past the longest allowed clip is the last frame anyway.
+    seconds = min(seconds, MAX_KEYFRAME_TIME_SECONDS)
     frame = math.floor(seconds * frame_rate + 0.5)
     return min(frame, max(frames - 1, 0)) if frames > 0 else frame
 
@@ -91,8 +95,11 @@ def _keyframe_time(raw_time: Any, index: int) -> float:
     except (TypeError, ValueError) as e:
         msg = f"The time for keyframe {index} must be a number of seconds. It's set to {raw_time!r}."
         raise core_types.NodeError(msg) from e
-    if not math.isfinite(seconds) or seconds < 0:
-        msg = f"The time for keyframe {index} must be 0 or more seconds. It's set to {raw_time!r}."
+    if not math.isfinite(seconds) or seconds < 0 or seconds > MAX_KEYFRAME_TIME_SECONDS:
+        msg = (
+            f"The time for keyframe {index} must be between 0 and {MAX_KEYFRAME_TIME_SECONDS:g} seconds. "
+            f"It's set to {raw_time!r}."
+        )
         raise core_types.NodeError(msg)
     return seconds
 
@@ -110,8 +117,8 @@ class LTXVideoShotEdit(ltx_video_vfx_base.LTXVideoVfxBase):
           up to 241 frames, up to 1920x1080
         - keyframe_images (list): Up to 3 edited stills from the source clip, one per keyframe (required).
           PNG, JPEG or WEBP, up to 15 MB each
-        - keyframe_times (list[float]): Each still's time in seconds, in the same order. With one image and no
-          time, the keyframe is at time 0
+        - keyframe_times (list[float]): Each still's time in seconds (0 to 12.05), in the same order. A time past
+          the end of the clip counts as the last frame. With one image and no time, the keyframe is at time 0
         - prompt (str): One short instruction starting with a verb (required)
         - effect_strength (float): How strongly the edit is applied (default 1.0)
         - model (str): Model to use (ltx)
@@ -171,7 +178,8 @@ class LTXVideoShotEdit(ltx_video_vfx_base.LTXVideoVfxBase):
                 default_value=[],
                 tooltip=(
                     "The time in seconds, from the start of the source clip, of each image in 'keyframe images', "
-                    "in the same order, one per image (up to 3). It is rounded to the nearest frame, and two keyframes can't share a frame. "
+                    "in the same order, one per image (up to 3), from 0 to 12.05 seconds. It is rounded to the nearest frame, "
+                    "and a time past the end of the clip counts as the last frame. Two keyframes can't share a frame. "
                     "With a single image and no time set, the keyframe is at time 0."
                 ),
                 allowed_modes={core_types.ParameterMode.INPUT, core_types.ParameterMode.PROPERTY},
@@ -208,28 +216,28 @@ class LTXVideoShotEdit(ltx_video_vfx_base.LTXVideoVfxBase):
         # OUTPUTS
         self._add_output_parameters()
 
-    @staticmethod
-    def _check_limits(probed: ltx_video_vfx_base.VideoProbe) -> None:
-        """Raise a NodeError when the probed video is outside the LTX shot edit limits."""
+    def _check_limits(self, probed: ltx_video_vfx_base.VideoProbe) -> None:
+        """Check the probed video against the LTX shot edit limits.
+
+        The frame cap is a rejection only when the frame count is exact. A count worked out from a duration
+        can be a frame off, so it is a warning.
+        """
         label = ltx_video_vfx_base.INPUT_VIDEO_LABEL
         width, height = probed.width, probed.height
 
-        if probed.frame_rate > 0 and not (
-            MIN_FRAME_RATE - ltx_video_vfx_base.FRAME_RATE_TOLERANCE
-            <= probed.frame_rate
-            <= MAX_FRAME_RATE + ltx_video_vfx_base.FRAME_RATE_TOLERANCE
-        ):
-            msg = (
-                f"The video in '{label}' is {probed.frame_rate:.2f} fps, but shot edit accepts "
-                f"{MIN_FRAME_RATE}-{MAX_FRAME_RATE} fps. Convert it to a frame rate in that range and try again."
-            )
-            raise core_types.NodeError(msg)
+        self._check_frame_rate_range(probed, minimum=MIN_FRAME_RATE, maximum=MAX_FRAME_RATE, endpoint="shot edit")
         if probed.frames > MAX_FRAMES:
-            msg = (
-                f"The video in '{label}' has {probed.frames} frames, but shot edit accepts up to {MAX_FRAMES}. "
-                "Trim it and try again."
+            self._enforce_or_warn(
+                exact=probed.frames_exact,
+                message=(
+                    f"The video in '{label}' has {probed.frames} frames, but shot edit accepts up to {MAX_FRAMES}. "
+                    "Trim it and try again."
+                ),
+                estimate_message=(
+                    f"The video in '{label}' looks like it has about {probed.frames} frames, and shot edit accepts "
+                    f"up to {MAX_FRAMES}. The run goes ahead and LTX decides. Trim the video if LTX rejects it."
+                ),
             )
-            raise core_types.NodeError(msg)
         if probed.long_side > MAX_LONG_SIDE or probed.short_side > MAX_SHORT_SIDE:
             msg = (
                 f"The video in '{label}' is {width}x{height}, but shot edit accepts up to "
@@ -237,9 +245,12 @@ class LTXVideoShotEdit(ltx_video_vfx_base.LTXVideoVfxBase):
             )
             raise core_types.NodeError(msg)
 
-    @staticmethod
-    def _check_keyframe_times(times: list[float], probed: ltx_video_vfx_base.VideoProbe | None) -> None:
-        """Raise a NodeError when two keyframes share a frame.
+    def _check_keyframe_times(self, times: list[float], probed: ltx_video_vfx_base.VideoProbe | None) -> None:
+        """Check the keyframe times against each other and the clip.
+
+        Two keyframes at the very same time are always an error. Two that fall on the same frame are an
+        error only when the clip's frame timing is certain. When the frame rate readings disagree (a dropped
+        frame, a variable frame rate) which frame a time falls on can't be told, so it is a warning.
 
         A time after the last frame is not an error: the API maps it to the last frame, so two such times
         share a frame, and so does one time at the last frame and another after it.
@@ -251,14 +262,24 @@ class LTXVideoShotEdit(ltx_video_vfx_base.LTXVideoVfxBase):
             return
 
         # The API maps each time to the nearest source frame (halves round up), and a time after the
-        # last frame to the last frame. It rejects two keyframes on one frame.
-        frames = [_nearest_frame(seconds, probed.frame_rate, probed.frames) for seconds in times]
-        if len(set(frames)) != len(frames):
-            msg = (
-                f"Two keyframes fall on the same frame of the source clip ({probed.frame_rate:.2f} fps). "
-                "Space the keyframe times at least one frame apart."
+        # last frame to the last frame. It rejects two keyframes on one frame. The last frame is only known
+        # when the frame count is exact.
+        last_known_frames = probed.frames if probed.frames_exact else 0
+        frames = [_nearest_frame(seconds, probed.frame_rate, last_known_frames) for seconds in times]
+        if len(set(frames)) == len(frames):
+            return
+        if probed.frame_timing_uncertain or probed.variable_frame_rate:
+            self._warn(
+                "Two keyframes may fall on the same frame of the source clip, and LTX rejects that. The clip's "
+                "frame timing is not constant, so this can't be told for sure. The run goes ahead. Space the "
+                "keyframe times further apart if LTX rejects it."
             )
-            raise core_types.NodeError(msg)
+            return
+        msg = (
+            f"Two keyframes fall on the same frame of the source clip ({probed.frame_rate:.2f} fps). "
+            "Space the keyframe times at least one frame apart."
+        )
+        raise core_types.NodeError(msg)
 
     def _keyframe_rows(self, name: str) -> list[Any]:
         """Return a list parameter's rows in order, keeping unset rows as blanks.
@@ -311,7 +332,7 @@ class LTXVideoShotEdit(ltx_video_vfx_base.LTXVideoVfxBase):
         image_uris = await public_urls.gather_limited(
             self._publish_image(image, label=f"keyframe image {index}") for index, image in enumerate(prepared, start=1)
         )
-        video_uri = await self._resolve_input_video_uri(video)
+        video_uri = await self._resolve_video_uri(video)
 
         payload: dict[str, Any] = {
             "video_uri": video_uri,

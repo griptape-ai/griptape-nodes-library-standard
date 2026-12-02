@@ -106,29 +106,30 @@ class LTXVideoCompositing(ltx_video_vfx_base.LTXVideoVfxBase):
         # OUTPUTS
         self._add_output_parameters()
 
-    @staticmethod
-    def _check_limits(probed: ltx_video_vfx_base.VideoProbe) -> None:
-        """Raise a NodeError when the probed video is outside the LTX video compositing limits."""
+    def _check_limits(self, probed: ltx_video_vfx_base.VideoProbe) -> None:
+        """Check the probed video against the LTX video compositing limits.
+
+        A limit on something the probe could only estimate (a duration read from a tag, a frame count worked
+        out from a duration) is a warning. A limit on a measured value is a rejection.
+        """
         label = ltx_video_vfx_base.INPUT_VIDEO_LABEL
         width, height = probed.width, probed.height
         long_side, short_side = probed.long_side, probed.short_side
 
-        if probed.frame_rate > 0 and not (
-            MIN_FRAME_RATE - ltx_video_vfx_base.FRAME_RATE_TOLERANCE
-            <= probed.frame_rate
-            <= MAX_FRAME_RATE + ltx_video_vfx_base.FRAME_RATE_TOLERANCE
-        ):
-            msg = (
-                f"The video in '{label}' is {probed.frame_rate:.2f} fps, but compositing accepts "
-                f"{MIN_FRAME_RATE}-{MAX_FRAME_RATE} fps. Convert it to a frame rate in that range and try again."
-            )
-            raise core_types.NodeError(msg)
+        self._check_frame_rate_range(probed, minimum=MIN_FRAME_RATE, maximum=MAX_FRAME_RATE, endpoint="compositing")
         if probed.duration_seconds > MAX_DURATION_SECONDS + ltx_video_vfx_base.DURATION_TOLERANCE_SECONDS:
-            msg = (
-                f"The video in '{label}' is {probed.duration_seconds:.1f}s long, but compositing accepts up to "
-                f"{MAX_DURATION_SECONDS}s. Trim it and try again."
+            self._enforce_or_warn(
+                exact=probed.duration_exact,
+                message=(
+                    f"The video in '{label}' is {probed.duration_seconds:.1f}s long, but compositing accepts up to "
+                    f"{MAX_DURATION_SECONDS}s. Trim it and try again."
+                ),
+                estimate_message=(
+                    f"The video in '{label}' looks about {probed.duration_seconds:.1f}s long, and compositing "
+                    f"accepts up to {MAX_DURATION_SECONDS}s. The run goes ahead and LTX decides. Trim the video "
+                    "if LTX rejects it."
+                ),
             )
-            raise core_types.NodeError(msg)
         if not (MIN_LONG_SIDE <= long_side <= MAX_LONG_SIDE):
             msg = (
                 f"The video in '{label}' is {width}x{height}. Its long side is {long_side} pixels, but "
@@ -143,11 +144,18 @@ class LTXVideoCompositing(ltx_video_vfx_base.LTXVideoVfxBase):
             raise core_types.NodeError(msg)
         frame_cap = max_frames_for_size(width, height)
         if probed.frames > frame_cap:
-            msg = (
-                f"The video in '{label}' has {probed.frames} frames, but compositing accepts up to {frame_cap} "
-                f"at {width}x{height}. Trim it or lower its resolution and try again."
+            self._enforce_or_warn(
+                exact=probed.frames_exact,
+                message=(
+                    f"The video in '{label}' has {probed.frames} frames, but compositing accepts up to {frame_cap} "
+                    f"at {width}x{height}. Trim it or lower its resolution and try again."
+                ),
+                estimate_message=(
+                    f"The video in '{label}' looks like it has about {probed.frames} frames, and compositing "
+                    f"accepts up to {frame_cap} at {width}x{height}. The run goes ahead and LTX decides. Trim "
+                    "the video or lower its resolution if LTX rejects it."
+                ),
             )
-            raise core_types.NodeError(msg)
 
     async def _build_payload(self) -> dict[str, Any]:
         video = self.get_parameter_value("video")
@@ -155,7 +163,7 @@ class LTXVideoCompositing(ltx_video_vfx_base.LTXVideoVfxBase):
 
         # Tier 1: upload to Griptape Cloud and send LTX a public URL it fetches server-side.
         # Tier 2: base64 data URI with a pre-flight size guard.
-        video_uri = await self._resolve_input_video_uri(video)
+        video_uri = await self._resolve_video_uri(video)
 
         payload: dict[str, Any] = {"video_uri": video_uri}
         prompt = str(self.get_parameter_value("prompt") or "").strip()
