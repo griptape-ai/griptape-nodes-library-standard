@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
 from typing import Any
 
 from griptape_nodes.exe_types import core_types
@@ -261,27 +260,19 @@ class LTXVideoShotEdit(ltx_video_vfx_base.LTXVideoVfxBase):
             )
             raise core_types.NodeError(msg)
 
-    def _whole_list_check(self) -> Callable[..., Any] | None:
-        """Return the engine's check for a list fed whole by a connection, or None if this engine has none.
-
-        The check is an engine helper with no public equivalent, so it may be renamed or removed.
-        """
-        check: Any = getattr(self, "_has_connected_whole_list_value", None)
-        return check if callable(check) else None
-
     def _keyframe_rows(self, name: str) -> list[Any]:
         """Return a list parameter's rows in order, keeping unset rows as blanks.
 
         `get_parameter_value` on a list drops unset rows, which would shift every later row out of step
         with the other list. Reading each row by position keeps the pairing, so a blank row is reported.
-        A list fed whole by a connection has no rows to read by position, so it is read as one value. So is
-        any list when the engine doesn't offer the check for a connected whole list, which drops unset rows.
+        A list fed whole by a connection has no rows to read by position, so it is read as one value.
         """
         parameter = self.get_parameter_by_name(name)
         if not isinstance(parameter, core_types.ParameterList):
             return []
-        has_connected_whole_list = self._whole_list_check()
-        if has_connected_whole_list is None or has_connected_whole_list(parameter):
+        # An engine helper with no public equivalent. Called directly so that a rename fails loudly here,
+        # instead of quietly pairing keyframes wrongly.
+        if self._has_connected_whole_list_value(parameter):
             return list(self.get_parameter_value(name) or [])
         return [self.get_parameter_value(child.name) for child in parameter.get_child_parameters()]
 

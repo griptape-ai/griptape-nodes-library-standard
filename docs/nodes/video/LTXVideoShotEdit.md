@@ -11,7 +11,7 @@ You want to change something in a shot without painting every frame. Examples ar
 
 - A Griptape Nodes license or a Griptape Cloud API key (`GT_CLOUD_API_KEY`). To use your own LTX Studio key (`LTX_API_KEY`) instead, set **API Key Provider** to **Customer**.
 - The node waits for the result. `timeout` sets how long, 1200 seconds by default, or 0 for no limit. If a run times out, the **Refresh** button on the node fetches the result later.
-- The node checks the clip and every still against LTX's limits before uploading anything, and stops with a message saying what to change. The limits cover frame rate, length, frame size, codec and file size, plus each still's format, size and aspect ratio. Shot Edit takes short clips, about 10 seconds at 24 fps and up to 1920×1080.
+- The node checks the clip and every still against LTX's limits before uploading anything, and stops with a message saying what to change. The limits cover frame rate, length, frame size, codec and file size, plus each still's format, size and aspect ratio. Shot Edit takes short clips, about 10 seconds at 24 fps and up to 1920×1080. If a clip looks like it has a variable frame rate, the node shows a warning and carries on. Re-encode it at a constant frame rate if LTX rejects it or the result looks off.
 - Local files, both the clip and the stills, are uploaded to Griptape Cloud as short-lived public links and deleted after the run. A public link to another website is sent as it is. If an upload is not possible, the file is embedded in the request instead, which only works for small files.
 - Billing is per second of input video, by its short side.
 

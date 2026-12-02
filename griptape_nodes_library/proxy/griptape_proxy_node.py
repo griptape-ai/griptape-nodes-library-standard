@@ -214,15 +214,6 @@ class GriptapeProxyNode(SuccessFailureNode, ABC):
             return False
         return bool(self.get_parameter_value(DIRECT_DOWNLOAD_PARAMETER))
 
-    def _extra_submit_headers(self) -> dict[str, str]:
-        """Return extra headers to send on the create request, beyond the shared ones.
-
-        Subclasses override this to declare metadata the proxy needs up front, such as the size of an input
-        the node has already probed. Leave out a header whose value is unknown. It runs after the payload is
-        built, so it can use what `_build_payload` learned.
-        """
-        return {}
-
     def _has_result_url_mapping(self) -> bool:
         """Whether the subclass implements ``_direct_download_result_urls``."""
         return type(self)._direct_download_result_urls is not GriptapeProxyNode._direct_download_result_urls
@@ -583,7 +574,6 @@ class GriptapeProxyNode(SuccessFailureNode, ABC):
                     request_headers["X-GTC-PROXY-AUTH-INFO"] = self._user_auth_info
                 if self._direct_download_enabled():
                     request_headers[DIRECT_DOWNLOAD_HEADER] = "true"
-                request_headers.update(self._extra_submit_headers())
                 self._log_auth_header_summary("Submitting generation request", request_headers)
                 response = await client.post(
                     proxy_url, json=payload, headers=request_headers, timeout=self.SUBMIT_TIMEOUT_SECONDS

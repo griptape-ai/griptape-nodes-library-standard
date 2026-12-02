@@ -14,7 +14,6 @@ from griptape import artifacts
 from griptape_nodes.exe_types import core_types
 from PIL import Image
 
-from griptape_nodes_library.image import flux_2_image_generation
 from griptape_nodes_library.proxy import griptape_proxy_node
 from griptape_nodes_library.utils import ffmpeg_utils
 from griptape_nodes_library.video import ltx_video_compositing, ltx_video_shot_edit, ltx_video_vfx_base
@@ -473,7 +472,7 @@ async def test_image_upload_failure_returns_none_so_the_caller_falls_back(monkey
         msg = "no credentials"
         raise ValueError(msg)
 
-    monkeypatch.setattr(ltx_video_vfx_base.public_artifact_url_parameter, "PublicArtifactUrlParameter", _fail)
+    monkeypatch.setattr(ltx_video_vfx_base.public_video_url_mixin, "PublicArtifactUrlParameter", _fail)
 
     assert await node._upload_image_to_public_url("{outputs}/still.png") is None
 
@@ -498,7 +497,7 @@ async def test_image_upload_is_tracked_for_cleanup(monkeypatch: pytest.MonkeyPat
         helper.add_input_parameters.side_effect = lambda: node.add_parameter(artifact_url_parameter)
         return helper
 
-    monkeypatch.setattr(ltx_video_vfx_base.public_artifact_url_parameter, "PublicArtifactUrlParameter", _factory)
+    monkeypatch.setattr(ltx_video_vfx_base.public_video_url_mixin, "PublicArtifactUrlParameter", _factory)
 
     assert await node._upload_image_to_public_url("{outputs}/still.png") == "https://storage.example.com/x.png"
 
@@ -506,6 +505,92 @@ async def test_image_upload_is_tracked_for_cleanup(monkeypatch: pytest.MonkeyPat
     scratch_name = node._pending_video_uploads[0][1]
     assert scratch_name.startswith("_image_upload_")
     assert node.parameter_values[scratch_name] == "{outputs}/still.png"
+
+
+# The image upload is the mixin's media upload with the image kind; both kinds share one flow.
+
+
+def _fake_upload_helper(monkeypatch: pytest.MonkeyPatch) -> tuple[mock.MagicMock, list[str]]:
+    """Replace `PublicArtifactUrlParameter` with a stub, returning it and the artifact types it was built for."""
+    helper = mock.MagicMock()
+    helper.aget_public_url_for_parameter = mock.AsyncMock(return_value="https://storage.example.com/x")
+    artifact_types: list[str] = []
+
+    def _factory(*, node: Any, artifact_url_parameter: Any) -> mock.MagicMock:
+        artifact_types.append(artifact_url_parameter.type)
+        helper.add_input_parameters.side_effect = lambda: node.add_parameter(artifact_url_parameter)
+        return helper
+
+    monkeypatch.setattr(ltx_video_vfx_base.public_video_url_mixin, "PublicArtifactUrlParameter", _factory)
+    return helper, artifact_types
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "prefix", "artifact_type"),
+    [("video", "_video_upload_", "VideoUrlArtifact"), ("image", "_image_upload_", "ImageUrlArtifact")],
+)
+async def test_the_media_upload_uses_the_artifact_type_and_scratch_name_of_its_kind(
+    monkeypatch: pytest.MonkeyPatch, kind: str, prefix: str, artifact_type: str
+) -> None:
+    node = _node()
+    node._reset_video_uploads()
+    helper, artifact_types = _fake_upload_helper(monkeypatch)
+
+    url = await node._upload_media_to_public_url("{outputs}/file", kind=kind)  # type: ignore[arg-type]
+
+    assert url == "https://storage.example.com/x"
+    assert artifact_types == [artifact_type]
+    assert [pending for pending, _ in node._pending_video_uploads] == [helper]
+    scratch_name = node._pending_video_uploads[0][1]
+    assert scratch_name.startswith(prefix)
+    assert node.parameter_values[scratch_name] == "{outputs}/file"
+
+
+@pytest.mark.asyncio
+async def test_the_video_upload_is_the_video_kind_of_the_media_upload(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node()
+    node._reset_video_uploads()
+    _, artifact_types = _fake_upload_helper(monkeypatch)
+
+    assert await node._upload_video_to_public_url("{outputs}/clip.mp4") == "https://storage.example.com/x"
+    assert artifact_types == ["VideoUrlArtifact"]
+    assert node._pending_video_uploads[0][1].startswith("_video_upload_")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["video", "image"])
+async def test_a_failed_media_upload_returns_none_for_either_kind(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    node = _node()
+    node._reset_video_uploads()
+
+    def _fail(*_args: Any, **_kwargs: Any) -> None:
+        msg = "no credentials"
+        raise ValueError(msg)
+
+    monkeypatch.setattr(ltx_video_vfx_base.public_video_url_mixin, "PublicArtifactUrlParameter", _fail)
+
+    assert await node._upload_media_to_public_url("{outputs}/file", kind=kind) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["video", "image"])
+async def test_a_public_url_passes_through_the_media_upload_for_either_kind(kind: str) -> None:
+    node = _node()
+    node._reset_video_uploads()
+    url = "https://cdn.example.com/file"
+
+    assert await node._upload_media_to_public_url(url, kind=kind) == url  # type: ignore[arg-type]
+    assert node._pending_video_uploads == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["video", "image"])
+async def test_nothing_to_upload_returns_none_for_either_kind(kind: str) -> None:
+    node = _node()
+    node._reset_video_uploads()
+
+    assert await node._upload_media_to_public_url(None, kind=kind) is None  # type: ignore[arg-type]
 
 
 # --- video format, frame rate and size -------------------------------------------------------
@@ -624,9 +709,73 @@ def test_parse_marks_a_variable_frame_rate_video() -> None:
     assert probed.variable_frame_rate is True
 
 
-def test_variable_frame_rate_video_is_rejected_with_a_re_encode_hint() -> None:
-    with pytest.raises(core_types.NodeError, match="variable frame rate.*Re-encode it at a constant frame rate"):
-        _node()._check_video_format(_probe_data(variable_frame_rate=True))
+def test_a_variable_frame_rate_video_passes_the_format_check() -> None:
+    _node()._check_video_format(_probe_data(variable_frame_rate=True))
+
+
+def test_a_variable_frame_rate_video_is_warned_about_not_rejected() -> None:
+    node = _node()
+    node.status_component = mock.MagicMock()
+
+    node._check_video_input(_probe_data(variable_frame_rate=True))
+
+    message = node.status_component.clear_execution_status.call_args.kwargs["initial_message"]
+    assert "seems to have a variable frame rate" in message
+    assert "re-encode it at a constant frame rate" in message
+    assert node._run_warnings == [message]
+
+
+def test_a_constant_frame_rate_video_gets_no_warning() -> None:
+    node = _node()
+    node.status_component = mock.MagicMock()
+
+    node._check_video_input(_probe_data())
+
+    node.status_component.clear_execution_status.assert_not_called()
+    assert node._run_warnings == []
+
+
+def test_warnings_of_one_run_are_shown_together() -> None:
+    node = _node()
+    node.status_component = mock.MagicMock()
+
+    node._warn("First notice.")
+    node._warn("Second notice.")
+
+    assert node.status_component.clear_execution_status.call_args.kwargs["initial_message"] == (
+        "First notice.\n\nSecond notice."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_new_run_starts_without_the_previous_runs_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node()
+    node.status_component = mock.MagicMock()
+    node._warn("Old notice.")
+    monkeypatch.setattr(
+        ltx_video_vfx_base.proxy.GriptapeProxyNode, "_process_generation", mock.AsyncMock(return_value=None)
+    )
+
+    await node._process_generation()
+    node._warn("New notice.")
+
+    assert node._run_warnings == ["New notice."]
+
+
+@pytest.mark.asyncio
+async def test_the_frame_rate_and_external_link_warnings_are_both_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node()
+    node.status_component = mock.MagicMock()
+    node._warn_if_variable_frame_rate(_probe_data(variable_frame_rate=True))
+    monkeypatch.setattr(
+        node, "_upload_video_to_public_url", mock.AsyncMock(return_value="https://other.example.com/in.mp4")
+    )
+
+    await node._resolve_input_video_uri("https://other.example.com/in.mp4")
+
+    message = node.status_component.clear_execution_status.call_args.kwargs["initial_message"]
+    assert "variable frame rate" in message
+    assert "link to another website" in message
 
 
 def test_video_size_limit_is_checked_at_the_edges() -> None:
@@ -1085,197 +1234,28 @@ def test_direct_download_is_not_offered(node_class: type[ltx_video_vfx_base.LTXV
     )
 
 
-# --- input headers for the proxy ----------------------------------------------------------------
+# --- probing ------------------------------------------------------------------------------------
 
 
-class _PostRecorder:
-    """Stands in for `httpx.AsyncClient`, keeping the headers of the create request."""
-
-    headers: dict[str, str] = {}  # noqa: RUF012
-
-    async def __aenter__(self) -> _PostRecorder:
-        return self
-
-    async def __aexit__(self, *_: Any) -> None:
-        return None
-
-    async def post(self, _url: str, json: Any = None, headers: dict[str, str] | None = None, timeout: int = 0) -> Any:  # noqa: ARG002, ASYNC109
-        type(self).headers = dict(headers or {})
-
-        class _Response:
-            def raise_for_status(self) -> None:
-                return None
-
-            def json(self) -> dict[str, str]:
-                return {"generation_id": "gen-1"}
-
-        return _Response()
-
-
-NODE_CLASSES = [ltx_video_compositing.LTXVideoCompositing, ltx_video_shot_edit.LTXVideoShotEdit]
-
-
-def _probed_node(
-    node_class: type[ltx_video_vfx_base.LTXVideoVfxBase],
-    monkeypatch: pytest.MonkeyPatch,
-    probe: ltx_video_vfx_base.VideoProbe | None,
-) -> ltx_video_vfx_base.LTXVideoVfxBase:
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "node_class", [ltx_video_compositing.LTXVideoCompositing, ltx_video_shot_edit.LTXVideoShotEdit]
+)
+async def test_the_video_is_probed_once_per_payload(
+    node_class: type[ltx_video_vfx_base.LTXVideoVfxBase], monkeypatch: pytest.MonkeyPatch
+) -> None:
     node = node_class(name="Node")
-    monkeypatch.setattr(node, "_probe_video", mock.Mock(return_value=probe))
-    monkeypatch.setattr(griptape_proxy_node.httpx, "AsyncClient", _PostRecorder)
-    return node
-
-
-async def _submit_after_probing(node: ltx_video_vfx_base.LTXVideoVfxBase) -> dict[str, str]:
-    await node._probe_and_check_video("https://example.com/in.mp4")
-    await node._submit_generation({}, {"Authorization": "Bearer k"}, "ltx:model")
-    return _PostRecorder.headers
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("node_class", NODE_CLASSES)
-async def test_the_probed_duration_and_size_are_sent_as_headers(
-    node_class: type[ltx_video_vfx_base.LTXVideoVfxBase], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    probe = ltx_video_vfx_base.VideoProbe(1920, 1080, 120, 5.0, 24.0, codec_name="h264", format_name="mov,mp4")
-    node = _probed_node(node_class, monkeypatch, probe)
-
-    headers = await _submit_after_probing(node)
-
-    assert headers["X-GTC-Proxy-Input-Duration"] == "5"
-    assert headers["X-GTC-Proxy-Input-Width"] == "1920"
-    assert headers["X-GTC-Proxy-Input-Height"] == "1080"
-    assert headers["Authorization"] == "Bearer k"
-
-
-@pytest.mark.asyncio
-async def test_a_fractional_duration_is_sent_as_a_decimal(monkeypatch: pytest.MonkeyPatch) -> None:
-    probe = ltx_video_vfx_base.VideoProbe(1280, 720, 194, 8.083333333, 24.0)
-    node = _probed_node(ltx_video_compositing.LTXVideoCompositing, monkeypatch, probe)
-
-    assert (await _submit_after_probing(node))["X-GTC-Proxy-Input-Duration"] == "8.083333"
-
-
-@pytest.mark.asyncio
-async def test_the_size_sent_is_the_upright_coded_size_not_the_pixel_aspect_corrected_one(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Coded 1440x1080 with a 4:3 pixel is shown 1920x1080, but the frame-size limits judge the coded frame.
-    probe = ltx_video_vfx_base.VideoProbe(1440, 1080, 48, 2.0, 24.0, display_width=1920, display_height=1080)
-    node = _probed_node(ltx_video_compositing.LTXVideoCompositing, monkeypatch, probe)
-
-    headers = await _submit_after_probing(node)
-
-    assert (headers["X-GTC-Proxy-Input-Width"], headers["X-GTC-Proxy-Input-Height"]) == ("1440", "1080")
-
-
-@pytest.mark.asyncio
-async def test_a_quarter_turned_video_is_sent_upright(monkeypatch: pytest.MonkeyPatch) -> None:
-    stream = {"width": 1920, "height": 1080, "nb_frames": "48", "avg_frame_rate": "24/1", "tags": {"rotate": "90"}}
-    probe = ltx_video_vfx_base.video_probe_from_metadata(
-        ffmpeg_utils.parse_video_metadata(_with_defaults({"streams": [stream]}))
-    )
-    node = _probed_node(ltx_video_compositing.LTXVideoCompositing, monkeypatch, probe)
-
-    headers = await _submit_after_probing(node)
-
-    assert (headers["X-GTC-Proxy-Input-Width"], headers["X-GTC-Proxy-Input-Height"]) == ("1080", "1920")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("node_class", NODE_CLASSES)
-async def test_no_input_headers_are_sent_when_the_probe_fails(
-    node_class: type[ltx_video_vfx_base.LTXVideoVfxBase], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    node = _probed_node(node_class, monkeypatch, None)
-
-    headers = await _submit_after_probing(node)
-
-    assert not [name for name in headers if name.startswith("X-GTC-Proxy-Input-")]
-    assert headers["Authorization"] == "Bearer k"
-
-
-def test_unknown_values_are_left_out_one_by_one() -> None:
-    node = ltx_video_compositing.LTXVideoCompositing(name="Node")
-
-    node._input_probe = ltx_video_vfx_base.VideoProbe(1280, 720, 0, 0.0, 24.0)
-    assert node._extra_submit_headers() == {"X-GTC-Proxy-Input-Width": "1280", "X-GTC-Proxy-Input-Height": "720"}
-
-    node._input_probe = ltx_video_vfx_base.VideoProbe(0, 0, 48, 2.0, 24.0)
-    assert node._extra_submit_headers() == {"X-GTC-Proxy-Input-Duration": "2"}
-
-    node._input_probe = None
-    assert node._extra_submit_headers() == {}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("node_class", NODE_CLASSES)
-async def test_no_direct_download_header_is_sent(
-    node_class: type[ltx_video_vfx_base.LTXVideoVfxBase], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    node = _probed_node(node_class, monkeypatch, ltx_video_vfx_base.VideoProbe(1920, 1080, 120, 5.0, 24.0))
-    # Even a stale `direct_download` value can't turn it on: the option is gone.
-    node.parameter_values["direct_download"] = True
-
-    headers = await _submit_after_probing(node)
-
-    assert griptape_proxy_node.DIRECT_DOWNLOAD_HEADER not in headers
-
-
-@pytest.mark.asyncio
-async def test_the_probe_from_the_checks_is_reused_for_the_headers(monkeypatch: pytest.MonkeyPatch) -> None:
-    node = _probed_node(
-        ltx_video_compositing.LTXVideoCompositing,
-        monkeypatch,
-        ltx_video_vfx_base.VideoProbe(1920, 1080, 120, 5.0, 24.0),
-    )
-    node.set_parameter_value("video", artifacts.VideoUrlArtifact("https://example.com/in.mp4"))
+    probe = mock.Mock(return_value=ltx_video_vfx_base.VideoProbe(1920, 1080, 48, 2.0, 24.0))
+    monkeypatch.setattr(node, "_probe_video", probe)
     monkeypatch.setattr(node, "_upload_video_to_public_url", mock.AsyncMock(return_value="https://x.example/v.mp4"))
+    node.set_parameter_value("video", artifacts.VideoUrlArtifact("https://example.com/in.mp4"))
+    node.set_parameter_value("prompt", "Replace the mug.")
+    if node_class is ltx_video_shot_edit.LTXVideoShotEdit:
+        node.set_parameter_value("keyframe_images", [artifacts.ImageUrlArtifact("https://cdn.example.com/a.png")])
 
     await node._build_payload()
-    await node._submit_generation({}, {"Authorization": "Bearer k"}, "ltx:model")
 
-    assert node._probe_video.call_count == 1  # type: ignore[attr-defined]
-    assert _PostRecorder.headers["X-GTC-Proxy-Input-Width"] == "1920"
-
-
-@pytest.mark.asyncio
-async def test_a_new_run_does_not_reuse_the_previous_runs_probe(monkeypatch: pytest.MonkeyPatch) -> None:
-    node = _probed_node(
-        ltx_video_compositing.LTXVideoCompositing,
-        monkeypatch,
-        ltx_video_vfx_base.VideoProbe(1920, 1080, 120, 5.0, 24.0),
-    )
-    await node._probe_and_check_video("https://example.com/in.mp4")
-    monkeypatch.setattr(
-        ltx_video_vfx_base.proxy.GriptapeProxyNode, "_process_generation", mock.AsyncMock(return_value=None)
-    )
-
-    await node._process_generation()
-
-    assert node._extra_submit_headers() == {}
-
-
-@pytest.mark.asyncio
-async def test_a_video_with_nothing_to_probe_leaves_no_stale_probe(monkeypatch: pytest.MonkeyPatch) -> None:
-    node = _probed_node(
-        ltx_video_compositing.LTXVideoCompositing,
-        monkeypatch,
-        ltx_video_vfx_base.VideoProbe(1920, 1080, 120, 5.0, 24.0),
-    )
-    await node._probe_and_check_video("https://example.com/in.mp4")
-    assert node._extra_submit_headers()
-
-    with pytest.raises(core_types.NodeError):
-        await node._probe_and_check_video(None)
-
-    assert node._extra_submit_headers() == {}
-
-
-def test_other_proxy_nodes_send_no_extra_headers() -> None:
-    node = flux_2_image_generation.Flux2ImageGeneration(name="Flux")
-
-    assert node._extra_submit_headers() == {}
+    assert probe.call_count == 1
 
 
 @pytest.mark.parametrize(

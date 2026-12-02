@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import io
-import types
 from typing import Any
 from unittest import mock
 
@@ -384,48 +383,6 @@ def test_a_blank_time_row_is_still_an_error_when_there_are_several_images() -> N
         ltx_video_shot_edit.pair_keyframes([IMAGE_0, IMAGE_1], [[], []])
 
 
-@pytest.mark.asyncio
-async def test_with_the_engine_check_missing_the_whole_lists_are_read(
-    node: ltx_video_shot_edit.LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # An engine without `_has_connected_whole_list_value` can't be asked whether a list was connected whole.
-    monkeypatch.setattr(node, "_whole_list_check", lambda: None)
-    _add_rows(node, [IMAGE_0, IMAGE_1], [0.0, 2.0])
-
-    payload = await node._build_payload()
-
-    assert payload["keyframes"] == [{"image_uri": IMAGE_0, "time": 0.0}, {"image_uri": IMAGE_1, "time": 2.0}]
-
-
-@pytest.mark.asyncio
-async def test_with_the_engine_check_missing_an_unset_row_is_dropped_so_the_lists_disagree(
-    node: ltx_video_shot_edit.LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(node, "_whole_list_check", lambda: None)
-    _add_rows(node, [None, IMAGE_1], [0.0, 2.0])
-
-    with pytest.raises(core_types.NodeError, match="has 1 image"):
-        await node._build_payload()
-
-
-def test_the_engine_check_for_a_whole_list_is_found_when_the_engine_has_it(
-    node: ltx_video_shot_edit.LTXVideoShotEdit,
-) -> None:
-    assert callable(node._whole_list_check())
-
-
-def test_the_whole_list_check_is_none_when_the_engine_lacks_the_helper() -> None:
-    engine_without_the_helper = types.SimpleNamespace()
-
-    assert ltx_video_shot_edit.LTXVideoShotEdit._whole_list_check(engine_without_the_helper) is None  # type: ignore[arg-type]
-
-
-def test_a_helper_that_is_not_callable_is_treated_as_missing() -> None:
-    engine = types.SimpleNamespace(_has_connected_whole_list_value=None)
-
-    assert ltx_video_shot_edit.LTXVideoShotEdit._whole_list_check(engine) is None  # type: ignore[arg-type]
-
-
 # --- keyframe times against the clip ----------------------------------------------------------
 
 
@@ -685,7 +642,7 @@ async def test_rejects_codecs_other_than_h264_and_h265(
 
 
 @pytest.mark.asyncio
-async def test_rejects_a_variable_frame_rate_video(
+async def test_a_variable_frame_rate_video_is_sent_with_a_warning(
     node: ltx_video_shot_edit.LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
@@ -693,9 +650,12 @@ async def test_rejects_a_variable_frame_rate_video(
         "_probe_video",
         lambda _url: ltx_video_vfx_base.VideoProbe(1920, 1080, 120, 5.0, 24.0, variable_frame_rate=True),
     )
+    node.status_component = mock.MagicMock()
 
-    with pytest.raises(core_types.NodeError, match="constant frame rate"):
-        await node._build_payload()
+    assert (await node._build_payload())["video_uri"] == PUBLIC_VIDEO
+
+    message = node.status_component.clear_execution_status.call_args.kwargs["initial_message"]
+    assert "variable frame rate" in message
 
 
 @pytest.mark.asyncio

@@ -219,7 +219,7 @@ async def test_accepts_h265_in_a_matroska_file(
 
 
 @pytest.mark.asyncio
-async def test_rejects_a_variable_frame_rate_video(
+async def test_a_variable_frame_rate_video_is_sent_with_a_warning(
     node: ltx_video_compositing.LTXVideoCompositing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
@@ -227,9 +227,12 @@ async def test_rejects_a_variable_frame_rate_video(
         "_probe_video",
         lambda _url: ltx_video_vfx_base.VideoProbe(1920, 1080, 240, 10.0, 24.0, variable_frame_rate=True),
     )
+    node.status_component = mock.MagicMock()
 
-    with pytest.raises(core_types.NodeError, match="constant frame rate"):
-        await node._build_payload()
+    assert (await node._build_payload())["video_uri"] == PUBLIC_URL
+
+    message = node.status_component.clear_execution_status.call_args.kwargs["initial_message"]
+    assert "variable frame rate" in message
 
 
 @pytest.mark.asyncio

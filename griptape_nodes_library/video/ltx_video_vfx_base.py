@@ -13,13 +13,11 @@ import io
 import json
 import logging
 import urllib.parse
-import uuid
 from typing import Any, ClassVar, NamedTuple
 
 from griptape.artifacts import video_url_artifact
 from griptape_nodes.exe_types import core_types
 from griptape_nodes.exe_types.param_components import model_access_component, project_file_parameter
-from griptape_nodes.exe_types.param_components.artifact_url import public_artifact_url_parameter
 from griptape_nodes.exe_types.param_types import parameter_dict, parameter_string, parameter_video
 from griptape_nodes.files import file as file_module
 from PIL import Image
@@ -72,10 +70,6 @@ KEYFRAME_ASPECT_RATIO_TOLERANCE = 0.01
 EXIF_ORIENTATION_TAG = 0x0112
 EXIF_QUARTER_TURN_ORIENTATIONS = frozenset({5, 6, 7, 8})
 MB = 1024 * 1024
-# Headers that tell the proxy the input's size, so it can hold credits for the run before the output exists.
-INPUT_DURATION_HEADER = "X-GTC-Proxy-Input-Duration"
-INPUT_WIDTH_HEADER = "X-GTC-Proxy-Input-Width"
-INPUT_HEIGHT_HEADER = "X-GTC-Proxy-Input-Height"
 # LTX rejects a request body over 32 MB with a 413. Binary megabytes are the larger reading, like the limits above.
 MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024
 
@@ -240,9 +234,6 @@ class LTXVideoVfxBase(public_video_url_mixin.PublicVideoUrlMixin, proxy.Griptape
     # create call, allowing up to 150 s for that download, so wait longer than that for the response.
     SUBMIT_TIMEOUT_SECONDS = 200
 
-    # The latest run's probe of the input video, or None when it couldn't be probed.
-    _input_probe: VideoProbe | None = None
-
     # The most a video may weigh when sent by URL or upload. A data URI is held to its own 15 MB limit.
     MAX_VIDEO_BYTES: ClassVar[int]
     # The verb in the "Connect a video to 'input video' to ..." message, such as "composite".
@@ -258,6 +249,11 @@ class LTXVideoVfxBase(public_video_url_mixin.PublicVideoUrlMixin, proxy.Griptape
     # Wording for the output tooltip and the status parameters.
     OUTPUT_TOOLTIP: ClassVar[str]
     STATUS_TOPIC: ClassVar[str]
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        # The non-fatal notices of the current run, shown together in the status.
+        self._run_warnings: list[str] = []
 
     def _add_model_parameter(self) -> None:
         model_param = parameter_string.ParameterString(
@@ -357,7 +353,6 @@ class LTXVideoVfxBase(public_video_url_mixin.PublicVideoUrlMixin, proxy.Griptape
 
         A video that cannot be probed is left for the proxy to judge.
         """
-        self._input_probe = None
         if not video:
             msg = f"Connect a video to '{INPUT_VIDEO_LABEL}' to {self.ACTION_VERB}."
             raise core_types.NodeError(msg)
@@ -370,25 +365,7 @@ class LTXVideoVfxBase(public_video_url_mixin.PublicVideoUrlMixin, proxy.Griptape
         probed = await asyncio.to_thread(self._probe_video, video_url)
         if probed is not None:
             self._check_video_input(probed)
-        # Kept for the create request's headers, so the proxy gets the numbers the checks used.
-        self._input_probe = probed
         return probed
-
-    def _extra_submit_headers(self) -> dict[str, str]:
-        """Tell the proxy the input video's duration and frame size, leaving out whatever is unknown.
-
-        The size is the upright coded size the side-limit checks use, not the pixel-aspect-corrected one.
-        """
-        probed = self._input_probe
-        if probed is None:
-            return {}
-        headers: dict[str, str] = {}
-        if probed.duration_seconds > 0:
-            headers[INPUT_DURATION_HEADER] = format(probed.duration_seconds, ".6f").rstrip("0").rstrip(".")
-        if probed.width > 0 and probed.height > 0:
-            headers[INPUT_WIDTH_HEADER] = str(probed.width)
-            headers[INPUT_HEIGHT_HEADER] = str(probed.height)
-        return headers
 
     def _check_video_input(self, probed: VideoProbe) -> None:
         """Raise a NodeError when the probed video breaks a limit shared by the LTX VFX endpoints, or the node's own.
@@ -398,6 +375,29 @@ class LTXVideoVfxBase(public_video_url_mixin.PublicVideoUrlMixin, proxy.Griptape
         self._check_video_format(probed)
         self._check_video_size(probed)
         self._check_limits(probed)
+        self._warn_if_variable_frame_rate(probed)
+
+    def _warn_if_variable_frame_rate(self, probed: VideoProbe) -> None:
+        """Warn, without blocking, that LTX needs a constant frame rate and the video seems not to have one.
+
+        This is a heuristic on ffprobe's two frame-rate readings, so a video it misjudges is still sent.
+        """
+        if not probed.variable_frame_rate:
+            return
+        self._warn(
+            f"The video in '{INPUT_VIDEO_LABEL}' seems to have a variable frame rate, but LTX needs a constant one. "
+            "The run goes ahead. If LTX rejects the video or the result looks off, re-encode it at a constant "
+            "frame rate (for example 24 or 30 fps) and run again."
+        )
+
+    def _warn(self, message: str) -> None:
+        """Show a non-fatal notice in the status, together with the run's other notices, and log it.
+
+        It is an in-progress message, so it leaves the success flag that routes the node untouched.
+        """
+        logger.warning("%s: %s", self.name, message)
+        self._run_warnings.append(message)
+        self.status_component.clear_execution_status(initial_message="\n\n".join(self._run_warnings))
 
     @staticmethod
     def _check_limits(probed: VideoProbe) -> None:
@@ -416,12 +416,6 @@ class LTXVideoVfxBase(public_video_url_mixin.PublicVideoUrlMixin, proxy.Griptape
         if probed.format_name and not formats & ACCEPTED_VIDEO_FORMATS:
             msg = f"The video in '{label}' is in a '{probed.format_name}' container. {accepted} {convert}"
             raise core_types.NodeError(msg)
-        if probed.variable_frame_rate:
-            msg = (
-                f"The video in '{label}' has a variable frame rate, but LTX needs a constant one. "
-                "Re-encode it at a constant frame rate (for example 24 or 30 fps) and try again."
-            )
-            raise core_types.NodeError(msg)
 
     def _check_video_size(self, probed: VideoProbe) -> None:
         if probed.size_bytes > self.MAX_VIDEO_BYTES:
@@ -437,7 +431,7 @@ class LTXVideoVfxBase(public_video_url_mixin.PublicVideoUrlMixin, proxy.Griptape
 
     async def _process_generation(self) -> None:
         self._reset_video_uploads()
-        self._input_probe = None
+        self._run_warnings = []
         try:
             await super()._process_generation()
         finally:
@@ -466,9 +460,7 @@ class LTXVideoVfxBase(public_video_url_mixin.PublicVideoUrlMixin, proxy.Griptape
             "length and size before starting, which can take up to about 2.5 minutes for a large file "
             "on a slow server. Connect a local file instead for a faster start."
         )
-        logger.warning("%s: %s", self.name, message)
-        # An in-progress message: leaves the success flag that routes the node untouched.
-        self.status_component.clear_execution_status(initial_message=message)
+        self._warn(message)
 
     @staticmethod
     def _check_request_size(payload: dict[str, Any]) -> None:
@@ -639,41 +631,9 @@ class LTXVideoVfxBase(public_video_url_mixin.PublicVideoUrlMixin, proxy.Griptape
     async def _upload_image_to_public_url(self, image_input: Any) -> str | None:
         """Upload the image to Griptape Cloud and return a public URL, or None to fall back to base64.
 
-        Already-public https URLs pass through unchanged. Anything else is uploaded through a transient
-        `PublicArtifactUrlParameter`, as the video input is. The upload is tracked with the video uploads,
-        so `_cleanup_video_uploads` deletes it when the run ends. Returns None (and logs a warning) if the
-        upload can't be performed.
+        The same flow as the video input, through the mixin's `_upload_media_to_public_url`.
         """
-        image_value = media.coerce_media_url_or_data_uri(image_input, kind="image")
-        if not image_value:
-            return None
-        if media.is_public_https_domain_url(image_value):
-            return image_value
-
-        # The scratch parameter is worker-local and only feeds the upload. Its name is unique per call
-        # and it is removed in _cleanup_video_uploads before the run ends.
-        scratch_name = f"_image_upload_{uuid.uuid4().hex}"
-        try:
-            helper = public_artifact_url_parameter.PublicArtifactUrlParameter(
-                node=self,
-                artifact_url_parameter=core_types.Parameter(
-                    name=scratch_name,
-                    input_types=["ImageUrlArtifact"],
-                    type="ImageUrlArtifact",
-                    default_value="",
-                    tooltip="",
-                    allowed_modes={core_types.ParameterMode.PROPERTY},
-                    hide=True,
-                    hide_property=True,
-                ),
-            )
-            helper.add_input_parameters()
-            self._pending_video_uploads.append((helper, scratch_name))
-            self.set_parameter_value(scratch_name, image_value)
-            return await helper.aget_public_url_for_parameter()
-        except Exception as e:  # noqa: BLE001 - any upload failure should degrade to base64
-            logger.warning("%s: public-URL image upload failed, falling back to base64: %s", self.name, e)
-            return None
+        return await self._upload_media_to_public_url(image_input, kind="image")
 
     # Prompt -----------------------------------------------------------------------------------
 
