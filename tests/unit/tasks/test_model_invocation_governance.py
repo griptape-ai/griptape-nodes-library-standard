@@ -214,7 +214,7 @@ class TestInvokeModelDenialStopsHardcodedModelNodes:
     ) -> None:
         node = cast("MCPTaskNode", _create_node("MCPTaskNode"))
         calls = ModelCalls()
-        authorization_hook(_deny_hook(CheckpointAction.INVOKE_MODEL, "gtc_claude_sonnet_5"))
+        authorization_hook(_deny_hook(CheckpointAction.INVOKE_MODEL, "gtc_claude_haiku_5_5"))
 
         setup = node._setup_agent()
         assert setup is not None
