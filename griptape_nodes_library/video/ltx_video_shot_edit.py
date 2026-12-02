@@ -256,8 +256,10 @@ class LTXVideoShotEdit(ltx_video_vfx_base.LTXVideoVfxBase):
         """Check the keyframe times against each other and the clip.
 
         Two keyframes at the very same time are always an error. Two that fall on the same frame are an
-        error only when the answer is certain: the frame count is exact and the frame timing is constant.
-        When either is uncertain (an estimated count, a dropped frame, a variable frame rate) it is a warning.
+        error when the answer is certain: the frame timing is constant, and either they share a frame
+        before clamping or the frame count is exact. When the timing is uncertain (a dropped frame, a
+        variable frame rate), or the collision only comes from clamping a time past an estimated end, it is
+        a warning.
 
         A time after the last frame is not an error: the API maps it to the last frame, so two such times
         share a frame, and so does one time at the last frame and another after it. Times are clamped
@@ -278,7 +280,12 @@ class LTXVideoShotEdit(ltx_video_vfx_base.LTXVideoVfxBase):
             if not probed.frames_exact and any(self._is_past_the_end(seconds, probed) for seconds in times):
                 self._warn(_PAST_THE_END_WARNING)
             return
-        if probed.frames_exact and not timing_uncertain:
+        # Times that share a frame before any clamping collide whatever the clip's length, so with steady
+        # timing that is certain even on an estimated count. Only a collision that comes from clamping a
+        # time past an estimated end depends on the count.
+        unclamped = [_nearest_frame(seconds, probed.frame_rate, 0) for seconds in times]
+        collides_unclamped = len(set(unclamped)) != len(unclamped)
+        if not timing_uncertain and (probed.frames_exact or collides_unclamped):
             msg = (
                 f"Two keyframes fall on the same frame of the source clip ({probed.frame_rate:.2f} fps). "
                 "Space the keyframe times at least one frame apart."

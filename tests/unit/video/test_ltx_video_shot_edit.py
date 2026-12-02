@@ -1015,3 +1015,13 @@ def test_keyframe_lists_are_lists_of_images_and_floats(node: ltx_video_shot_edit
     assert times is not None
     assert "list[ImageUrlArtifact]" in images.input_types
     assert times.type == "list[float]"
+
+
+def test_a_collision_inside_an_estimated_clip_still_raises() -> None:
+    """Times that share a frame before clamping collide whatever the length, so an estimated count still raises."""
+    node = ltx_video_shot_edit.LTXVideoShotEdit(name="shot_edit_inside_estimated")
+    probed = ltx_video_vfx_base.VideoProbe(
+        width=1920, height=1080, frames=120, duration_seconds=5.0, frame_rate=24.0, frames_exact=False
+    )
+    with pytest.raises(core_types.NodeError, match="same frame"):
+        node._check_keyframe_times([1.98, 2.01], probed)
