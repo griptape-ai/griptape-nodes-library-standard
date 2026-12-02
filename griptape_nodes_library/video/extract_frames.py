@@ -5,41 +5,35 @@ from __future__ import annotations
 import json
 import logging
 import pathlib
-import re
 import subprocess
 from enum import StrEnum
 from typing import Any
 
 from griptape_nodes.common.sequences import MissingItemPolicy, Sequence
 from griptape_nodes.exe_types.core_types import (
-    NodeMessageResult,
+    NodeError,
     Parameter,
     ParameterGroup,
     ParameterMode,
 )
 from griptape_nodes.exe_types.node_types import AsyncResult, SuccessFailureNode
 from griptape_nodes.exe_types.param_components.progress_bar_component import ProgressBarComponent
+from griptape_nodes.exe_types.param_components.project_directory_parameter import ProjectDirectoryParameter
 from griptape_nodes.exe_types.param_types.parameter_int import ParameterInt
 from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
 from griptape_nodes.exe_types.param_types.parameter_video import ParameterVideo
-from griptape_nodes.files.file import File, FileDestinationProvider
-from griptape_nodes.retained_mode.events.connection_events import (
-    ListConnectionsForNodeRequest,
-    ListConnectionsForNodeResultSuccess,
-)
+from griptape_nodes.files.directory import DirectoryError
+from griptape_nodes.files.file import File, FileLoadError
 from griptape_nodes.retained_mode.events.os_events import (
     ScanSequencesRequest,
     ScanSequencesResultSuccess,
 )
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
-from griptape_nodes.retained_mode.retained_mode import RetainedMode
-from griptape_nodes.traits.button import Button, ButtonDetailsMessagePayload
 from griptape_nodes.traits.file_format import FileFormat, FileFormatKind
-from griptape_nodes.traits.file_system_picker import FileSystemPicker
 from griptape_nodes.traits.options import Options
 from static_ffmpeg import run  # type: ignore[import-untyped]
 
-from griptape_nodes_library.utils.macro_path_utils import resolve_to_macro_path
+from griptape_nodes_library.utils.directory_settings import reject_connected_file_destination
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -52,14 +46,19 @@ DEFAULT_OUTPUT_PREFIX = "frames"
 DEFAULT_FRAME_PADDING = 4
 DEFAULT_OUTPUT_FORMAT = "png"
 DEFAULT_EVERY_N = 2
-DEFAULT_DIRECTORY = "{outputs}/frames_v{###}"
-
-_VERSION_TOKEN_RE = re.compile(r"\{(#+)\}")
+DEFAULT_DIRECTORY_NAME = "frames"
+# Saved workflows from before this folder-name default may still hold the old template value.
+OLD_DEFAULT_DIRECTORY = "{outputs}/frames_v{###}"
 
 
 class FrameSelectionMode(StrEnum):
     LIST = "list"
     EVERY_NTH = "every_Nth"
+
+
+def _migrate_old_default_directory(value: Any) -> Any:
+    """Rewrite the pre-folder-name default directory template to the new default folder name."""
+    return DEFAULT_DIRECTORY_NAME if value == OLD_DEFAULT_DIRECTORY else value
 
 
 class ExtractFrames(SuccessFailureNode):
@@ -141,34 +140,6 @@ class ExtractFrames(SuccessFailureNode):
         with ParameterGroup(
             name="output_settings", ui_options={"display_name": "Output Settings"}
         ) as output_settings_group:
-            output_dir_param = Parameter(
-                name="directory",
-                type="str",
-                default_value=DEFAULT_DIRECTORY,
-                input_types=["str"],
-                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
-                tooltip=(
-                    "Directory where frames are saved. Use {###} for auto-incrementing versions "
-                    "(e.g. {outputs}/frames_v{###} → frames_v001, frames_v002, …). "
-                    "Click the gear to connect a FileOutputSettings node."
-                ),
-                ui_options={"placeholder_text": DEFAULT_DIRECTORY},
-                # The engine treats any "{name" in a value as a workflow variable and unresolves the
-                # node before every run. This node resolves {outputs} and {###} itself.
-                allow_variable_substitution=False,
-                traits={
-                    Button(
-                        icon="cog",
-                        size="icon",
-                        variant="secondary",
-                        tooltip="Create and connect a FileOutputSettings node",
-                        on_click=self._on_configure_output_dir_clicked,
-                    ),
-                    FileSystemPicker(allow_files=False, allow_directories=True, multiple=False),
-                },
-            )
-            output_dir_param.on_incoming_connection_removed.append(self._on_output_dir_connection_removed)
-
             ParameterString(
                 name="file_prefix",
                 default_value=DEFAULT_OUTPUT_PREFIX,
@@ -193,6 +164,20 @@ class ExtractFrames(SuccessFailureNode):
             )
 
         self.add_node_element(output_settings_group)
+
+        # ProjectDirectoryParameter always adds at the node root, so it sits just above Output Settings.
+        self._directory_param = ProjectDirectoryParameter(self, "directory", default_dirname=DEFAULT_DIRECTORY_NAME)
+        self._directory_param.add_parameter()
+        directory_parameter = self.get_parameter_by_name("directory")
+        assert directory_parameter is not None
+        directory_parameter.tooltip = (
+            "Folder the frames are saved in. A plain name (e.g. 'frames') is versioned and placed by "
+            "the project's output directory setting; an absolute path is used as given. "
+            "Click the gear to connect a Directory Output Settings node."
+        )
+        directory_parameter.allow_variable_substitution = False
+        directory_parameter.add_converter(_migrate_old_default_directory)
+        self.move_element_to_position("directory", self.get_element_index("output_settings"))
 
         self.add_parameter(
             Parameter(
@@ -244,12 +229,6 @@ class ExtractFrames(SuccessFailureNode):
         match parameter.name:
             case "input_video":
                 self._update_video_fps(value)
-            case "directory":
-                if value and not str(value).startswith("{"):
-                    result = resolve_to_macro_path(str(value))
-                    if not result.is_external and result.resolved_path != str(value):
-                        self.set_parameter_value("directory", result.resolved_path)
-                        self.publish_update_to_parameter("directory", result.resolved_path)
             case "frame_selection_mode":
                 match value:
                     case FrameSelectionMode.LIST:
@@ -381,119 +360,6 @@ class ExtractFrames(SuccessFailureNode):
                 msg = f"Unknown frame_selection_mode: {mode!r}"
                 raise ValueError(msg)
 
-    # ── Output directory ────────────────────────────────────────────────────────
-
-    def _on_configure_output_dir_clicked(
-        self, _button: Button, button_details: ButtonDetailsMessagePayload
-    ) -> NodeMessageResult:
-        conn_result = GriptapeNodes.handle_request(ListConnectionsForNodeRequest(node_name=self.name))
-        if isinstance(conn_result, ListConnectionsForNodeResultSuccess):
-            if any(c.target_parameter_name == "directory" for c in conn_result.incoming_connections):
-                return NodeMessageResult(
-                    success=False,
-                    details="'directory' already has an incoming connection.",
-                    response=button_details,
-                    altered_workflow_state=False,
-                )
-
-        create_result = RetainedMode.create_node_relative_to(
-            reference_node_name=self.name,
-            new_node_type="FileOutputSettings",
-            offset_side="left",
-            offset_x=-750,
-            offset_y=0,
-            lock=False,
-        )
-        if not isinstance(create_result, str):
-            return NodeMessageResult(
-                success=False,
-                details="Failed to create a FileOutputSettings node.",
-                response=button_details,
-                altered_workflow_state=False,
-            )
-
-        configure_node_name = create_result
-        configure_node = GriptapeNodes.ObjectManager().attempt_get_object_by_name(configure_node_name)
-        if configure_node is not None:
-            configure_node.set_parameter_value("situation", "save_node_output")
-            configure_node.publish_update_to_parameter("situation", "save_node_output")
-            current_dir = self.get_parameter_value("directory") or ""
-            if current_dir:
-                configure_node.set_parameter_value("filename", current_dir)
-                configure_node.publish_update_to_parameter("filename", current_dir)
-
-        connection_result = RetainedMode.connect(
-            source=f"{configure_node_name}.file_destination",
-            destination=f"{self.name}.directory",
-        )
-        if not connection_result.succeeded():
-            return NodeMessageResult(
-                success=False,
-                details=f"Failed to connect {configure_node_name}.file_destination to 'directory'.",
-                response=button_details,
-                altered_workflow_state=True,
-            )
-        return NodeMessageResult(
-            success=True,
-            details=f"Created and connected {configure_node_name}",
-            response=button_details,
-            altered_workflow_state=True,
-        )
-
-    def _on_output_dir_connection_removed(self, *_: object) -> None:
-        self.set_parameter_value("directory", "")
-        self.publish_update_to_parameter("directory", "")
-
-    def _resolve_output_dir(self) -> pathlib.Path:
-        conn_result = GriptapeNodes.handle_request(ListConnectionsForNodeRequest(node_name=self.name))
-        if isinstance(conn_result, ListConnectionsForNodeResultSuccess):
-            for conn in conn_result.incoming_connections:
-                if conn.target_parameter_name == "directory":
-                    source = GriptapeNodes.ObjectManager().attempt_get_object_by_name(conn.source_node_name)
-                    if isinstance(source, FileDestinationProvider):
-                        fd = source.file_destination
-                        if fd is not None:
-                            return pathlib.Path(fd.resolve()).parent
-        value = (self.get_parameter_value("directory") or DEFAULT_DIRECTORY).strip().rstrip("/")
-        if not value:
-            value = DEFAULT_DIRECTORY
-        if _VERSION_TOKEN_RE.search(value):
-            return self._resolve_versioned_dir(value)
-        # Treat bare relative paths (no leading / or macro {) as relative to {outputs}
-        if not value.startswith(("/", "{")):
-            value = f"{{outputs}}/{value}"
-        return pathlib.Path(File(value).resolve())
-
-    def _resolve_versioned_dir(self, template: str) -> pathlib.Path:
-        m = _VERSION_TOKEN_RE.search(template)
-        if not m:
-            msg = f"No version token in template: {template!r}"
-            raise ValueError(msg)
-        num_digits = len(m.group(1))
-        prefix_template = template[: m.start()].rstrip("/")
-
-        # Resolve any macros in the prefix by substituting zeros as a stand-in
-        test_value = prefix_template + "0" * num_digits
-        if not test_value.startswith(("/", "{")):
-            test_value = f"{{outputs}}/{test_value}"
-        resolved_test = pathlib.Path(File(test_value).resolve())
-
-        parent = resolved_test.parent
-        name_prefix = resolved_test.name[:-num_digits]  # e.g. "frames_v"
-
-        next_version = 1
-        if parent.exists():
-            for entry in parent.iterdir():
-                if not entry.is_dir() or not entry.name.startswith(name_prefix):
-                    continue
-                version_str = entry.name[len(name_prefix) :]
-                try:
-                    next_version = max(next_version, int(version_str) + 1)
-                except ValueError:
-                    pass
-
-        return parent / f"{name_prefix}{next_version:0{num_digits}d}"
-
     # ── Extraction ──────────────────────────────────────────────────────────────
 
     def _extract_frames(
@@ -521,12 +387,13 @@ class ExtractFrames(SuccessFailureNode):
 
         cmd = [
             ffmpeg_path,
+            "-hide_banner",
             "-i",
             video_url,
             "-vf",
             f"select='{select_expr}'",
-            "-vsync",
-            "0",
+            "-fps_mode",
+            "passthrough",
             "-y",
             str(tmp_pattern),
         ]
@@ -537,7 +404,8 @@ class ExtractFrames(SuccessFailureNode):
             msg = "Timed out extracting frames. Try fewer frames or a shorter clip."
             raise RuntimeError(msg) from e
         except subprocess.CalledProcessError as e:
-            detail = (e.stderr or str(e)).strip()[:400]
+            # ffmpeg prints the failure reason last.
+            detail = (e.stderr or str(e)).strip()[-400:]
             msg = f"Could not extract frames. {detail}"
             raise RuntimeError(msg) from e
 
@@ -584,8 +452,17 @@ class ExtractFrames(SuccessFailureNode):
             self._fail(ValueError("No frames to extract with the current settings."))
             return
 
+        # Resolved before extraction so a settings failure goes through _fail like the checks above;
+        # an exception raised inside the yielded callable skips the except around the yield.
         try:
-            yield lambda: self._perform_extraction(video_url, frame_numbers)
+            reject_connected_file_destination(self)
+            output_dir = self._directory_param.build_directory().create().resolve()
+        except (NodeError, ValueError, FileLoadError, DirectoryError) as e:
+            self._fail(e)
+            return
+
+        try:
+            yield lambda: self._perform_extraction(video_url, frame_numbers, output_dir)
         except Exception as e:
             self._set_safe_defaults()
             self._set_status_results(was_successful=False, result_details=f"Frame extraction failed: {e}")
@@ -597,8 +474,7 @@ class ExtractFrames(SuccessFailureNode):
         self._set_status_results(was_successful=False, result_details=str(error))
         self._handle_failure_exception(error)
 
-    def _perform_extraction(self, video_url: str, frame_numbers: list[int]) -> None:
-        output_dir = self._resolve_output_dir()
+    def _perform_extraction(self, video_url: str, frame_numbers: list[int], output_dir: pathlib.Path) -> None:
         output_dir.mkdir(parents=True, exist_ok=True)
 
         prefix = self.get_parameter_value("file_prefix") or DEFAULT_OUTPUT_PREFIX

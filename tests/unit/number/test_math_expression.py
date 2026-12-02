@@ -61,10 +61,45 @@ class TestMathExpressionEvaluation:
             ("max(a, b, c) - min(a, b, c)", 2.0),
             ("pow(a, b) + abs(-c) + sqrt(c)", 14.0),
             ("radians(180)", round(math.pi, 6)),
+            ("atan2(1, 1)", round(math.atan2(1, 1), 6)),
+            ("log10(100)", 2.0),
+            ("log2(8)", 3.0),
+            ("pi", round(math.pi, 6)),
+            ("2*pi", round(math.tau, 6)),
+            ("sin(pi / 2) + log2(a)", 2.0),
+            ("2pi", round(math.tau, 6)),
+            ("2 pi", round(math.tau, 6)),
+            ("a pi", round(2 * math.pi, 6)),
+            ("pi a", round(2 * math.pi, 6)),
+            ("(a+b)pi", round(5 * math.pi, 6)),
+            ("pi(a+b)", round(5 * math.pi, 6)),
+            ("2pi**2", round(2 * math.pi**2, 6)),
+            ("3log(a)", round(3 * math.log(2), 6)),
+            ("a sin(pi / 2)", 2.0),
+            ("(a+b)log2(8)", 15.0),
+            ("2log10(100)", 4.0),
+            ("pi tau", round(math.pi * math.tau, 6)),
+            ("pi and a", 2.0),
+            ("a and pi", round(math.pi, 6)),
         ],
     )
     def test_math_expressions_evaluate(self, node: MathExpression, expression: str, expected: float) -> None:
         assert node._evaluate_expression(expression) == expected
+
+    def test_pi_is_not_split_into_variables(self, node: MathExpression) -> None:
+        node.parameter_values["num_variables"] = 26
+        node.parameter_values["p"] = 5.0
+        node.parameter_values["i"] = 7.0
+        assert node._evaluate_expression("pi") == round(math.pi, 6)
+        assert node._evaluate_expression("a pi") == round(node.parameter_values["a"] * math.pi, 6)
+
+    def test_variable_takes_precedence_over_constant(self, node: MathExpression) -> None:
+        node.parameter_values["num_variables"] = 5
+        node.parameter_values["e"] = 10.0
+        assert node._evaluate_expression("e") == 10.0  # noqa: PLR2004
+
+    def test_e_is_eulers_number_when_variable_is_inactive(self, node: MathExpression) -> None:
+        assert node._evaluate_expression("e") == round(math.e, 6)
 
     def test_rand_stays_within_range(self, node: MathExpression) -> None:
         result = node._evaluate_expression("rand(a, b)")

@@ -11,7 +11,11 @@ from typing import Any, NamedTuple
 import static_ffmpeg.run  # type: ignore[import-untyped]
 
 DEFAULT_FRAME_RATE = 24.0
-RATE_TOLERANCE = 0.1
+# NTSC rates are exactly 30000/1001 and 60000/1001; ffprobe may round them (e.g. 2997/100).
+# Kept well under the 0.03 gap to 30 and 60 so true 30/60 fps video is never treated as NTSC.
+NTSC_RATE_30FPS = 30000 / 1001
+NTSC_RATE_60FPS = 60000 / 1001
+NTSC_RATE_TOLERANCE = 0.005
 MIN_SEGMENT_DURATION_FOR_STREAM_COPY = 2.0  # seconds — below this stream copy is unreliable
 
 
@@ -201,7 +205,9 @@ def detect_video_properties(
     stream = data["streams"][0]
     frame_rate = _parse_fraction_string(stream.get("r_frame_rate", "24/1")) or DEFAULT_FRAME_RATE
 
-    drop_frame = abs(frame_rate - 29.97) < RATE_TOLERANCE or abs(frame_rate - 59.94) < RATE_TOLERANCE
+    drop_frame = any(
+        abs(frame_rate - ntsc_rate) < NTSC_RATE_TOLERANCE for ntsc_rate in (NTSC_RATE_30FPS, NTSC_RATE_60FPS)
+    )
 
     duration = 0.0
     if "format" in data and "duration" in data["format"]:
@@ -213,14 +219,18 @@ def detect_video_properties(
 
 
 def seconds_to_ts(sec: float) -> str:
-    """Return HH:MM:SS.mmm for ffmpeg."""
-    sec = max(sec, 0)
-    whole = int(sec)
-    ms = round((sec - whole) * 1000)
+    """Return HH:MM:SS.ffffff for ffmpeg.
+
+    Microsecond precision keeps a cut on a frame boundary even when frame times aren't
+    whole milliseconds (e.g. frame 2 at 30 fps is 0.0666…s). Rounded to the millisecond,
+    the cut can land past its frame and drop or add a frame at either end.
+    """
+    total_us = round(max(sec, 0) * 1_000_000)
+    whole, us = divmod(total_us, 1_000_000)
     h = whole // 3600
     m = (whole % 3600) // 60
     s = whole % 60
-    return f"{h:02d}:{m:02d}:{s:02d}.{ms:03d}"
+    return f"{h:02d}:{m:02d}:{s:02d}.{us:06d}"
 
 
 def _parse_fraction_string(fraction_str: str) -> float:
@@ -392,8 +402,12 @@ def extract_video_metadata_structured(video_path: str) -> VideoMetadata:
         msg = f"When attempting to extract video metadata, required field missing from ffprobe output: {e}"
         raise ValueError(msg) from e
 
-    aspect_ratio_decimal = width / height
     aspect_ratio_string = video_stream.get("display_aspect_ratio") or _calculate_aspect_ratio_string(width, height)
+    # ffprobe's display_aspect_ratio describes the stored frame, so it turns with the dimensions.
+    if is_quarter_turned(video_stream):
+        width, height = height, width
+        aspect_ratio_string = ":".join(reversed(aspect_ratio_string.split(":")))
+    aspect_ratio_decimal = width / height
 
     return VideoMetadata(
         file_details=_parse_file_details(video_stream, fmt),
@@ -491,3 +505,32 @@ def build_video_segment_cmd(
         + ["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-c:a", "aac", "-b:a", "192k"]
         + tail
     )
+
+
+_SIDEWAYS_ROTATIONS = (90, 270)
+
+
+def display_rotation(video_stream: dict[str, Any]) -> int:
+    """The rotation players apply to a stream, to the nearest quarter turn: 0, 90, 180, or 270.
+
+    Rounding absorbs the float noise a display matrix can carry. Older ffprobe builds report
+    the rotation as a `rotate` tag instead of side data.
+    """
+    rotations = [side_data.get("rotation") for side_data in video_stream.get("side_data_list") or []]
+    rotations.append((video_stream.get("tags") or {}).get("rotate"))
+    for raw_rotation in rotations:
+        try:
+            return round(float(raw_rotation) / 90) % 4 * 90
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return 0
+
+
+def is_quarter_turned(video_stream: dict[str, Any]) -> bool:
+    """Whether a display rotation turns the stream onto its side.
+
+    Phone footage is commonly stored landscape with a 90 or 270 degree rotation that
+    players apply, so the stored `width`/`height` describe a portrait video the wrong
+    way round. Only quarter turns swap the two; 180 leaves the orientation alone.
+    """
+    return display_rotation(video_stream) in _SIDEWAYS_ROTATIONS

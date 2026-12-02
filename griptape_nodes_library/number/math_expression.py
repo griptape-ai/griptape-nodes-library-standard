@@ -21,6 +21,10 @@ DEFAULT_NUM_VARIABLES = 2
 MIN_NUM_VARIABLES = 1
 MAX_NUM_VARIABLES = 26
 
+# Private Use Area code points stand in for function and constant names during preprocessing.
+# They are neither letters nor digits, so the implicit multiplication rules can't split them.
+PLACEHOLDER_BASE = 0xE000
+
 # Constants for precision limits
 DEFAULT_PRECISION = 6
 MIN_PRECISION = 0
@@ -237,14 +241,15 @@ class MathExpression(ControlNode):
         # expression cannot hang the engine.
         interpreter = Interpreter(symtable={}, minimal=True, use_numpy=False)
 
-        num_variables = self._get_num_variables()
-        self._add_variables_to_interpreter(interpreter, num_variables)
-
         helper_functions = self._create_helper_functions()
         math_functions = self._get_math_functions_and_constants()
 
         interpreter.symtable.update(helper_functions)
         interpreter.symtable.update(math_functions)
+
+        # Variables load last so a variable named like a constant (e) keeps the user's value.
+        num_variables = self._get_num_variables()
+        self._add_variables_to_interpreter(interpreter, num_variables)
 
         return interpreter
 
@@ -259,9 +264,26 @@ class MathExpression(ControlNode):
         - Number before variable: 2a -> 2*a
         - Variable before number: a2 -> a*2
         - Adjacent variables: ab -> a*b
+
+        Function and constant names longer than one letter (log2, atan2, pi) are left intact, and take
+        part in implicit multiplication: 2pi -> 2*pi, a pi -> a*pi, 3log(e) -> 3*log(e).
         """
         if not expression:
             return expression
+
+        # Swap known names for placeholders so the rules below can't split them, e.g. log2( -> log2*(
+        # or pi -> p*i. Longest first so log10 isn't matched as log.
+        known_values = {**self._create_helper_functions(), **self._get_math_functions_and_constants()}
+        known_names = sorted((name for name in known_values if len(name) > 1), key=len, reverse=True)
+        placeholders = {chr(PLACEHOLDER_BASE + i): name for i, name in enumerate(known_names)}
+        name_to_placeholder = {name: placeholder for placeholder, name in placeholders.items()}
+        # A digit may precede a name (2pi) but a letter may not (api stays a*p*i).
+        names_pattern = rf"(?<![A-Za-z_])({'|'.join(map(re.escape, known_names))})(?![A-Za-z_])"
+        expression = re.sub(names_pattern, lambda match: name_to_placeholder[match.group(1)], expression)
+        constant_placeholders = "".join(
+            placeholder for placeholder, name in placeholders.items() if not callable(known_values[name])
+        )
+        all_placeholders = "".join(placeholders)
 
         # Regex patterns - defined once for clarity
         # Matches numbers: 2, 2.5, -2, -2.5, .5, -.5
@@ -299,11 +321,28 @@ class MathExpression(ControlNode):
                 break
             expression = new_expr
 
-        # 7. Cleanup: normalize multiple asterisks and spaces
+        # 7. Protected names next to operands: 2pi -> 2*pi, (a+b)pi -> (a+b)*pi, pi a -> pi*a,
+        # a sin(b) -> a*sin(b). A constant can be followed by an operand; a function can't, so sin(b) stays.
+        # Only single letters count as variables, so keywords stay apart: pi and a.
+        if all_placeholders:
+            expression = re.sub(
+                rf"((?<![A-Za-z_])[a-z]|[\d.){constant_placeholders}])\s*(?=[{all_placeholders}])",
+                r"\1*",
+                expression,
+            )
+            if constant_placeholders:
+                expression = re.sub(
+                    rf"(?<=[{constant_placeholders}])\s*(?=[\d.({all_placeholders}]|[a-z](?![A-Za-z_]))",
+                    "*",
+                    expression,
+                )
+
+        # 8. Cleanup: normalize multiple asterisks and spaces
         expression = re.sub(r"\*\*\*+", "*", expression)  # Multiple * -> single *
         expression = re.sub(r"\s*\*\s*", "*", expression)  # Normalize spaces around *
 
-        return expression
+        # 9. Restore the protected names
+        return expression.translate({ord(placeholder): name for placeholder, name in placeholders.items()})
 
     def _evaluate_number(self, expression: str) -> float | None:  # noqa: PLR0911
         """Safely evaluate the mathematical expression using asteval.
