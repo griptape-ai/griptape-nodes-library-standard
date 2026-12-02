@@ -15,7 +15,7 @@ The viewer follows the type of what is connected. When the source only says it c
 
 | Value | Viewer |
 | ----- | ------ |
-| Image, video, audio, or 3D model | The same viewer as the matching Display node |
+| Image, video, audio, 3D model, or splat | The same viewer as the matching Display node |
 | Text or a dictionary | Multiline text |
 | Number or yes/no | The usual number or checkbox widget |
 | List | A grid of thumbnails and text cells |
@@ -67,3 +67,5 @@ The value as JSON. Shown only for types that have no viewer of their own, such a
 - **Nothing shows for a list**: The list may be empty. Connect a list with items, or check that the source ran.
 - **A nested list looks flat**: Flatten is on. Turn it off in the toolbar to see each inner list as one card.
 - **Images show as paths**: The List layout shows one line of text per item. Switch to Grid or Masonry.
+
+In a list, a 3D model or splat shows as a text cell with its file name. An image format that an engine artifact provider registers, such as EXR, shows as the provider's preview once the node runs.

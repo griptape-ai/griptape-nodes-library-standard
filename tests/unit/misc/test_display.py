@@ -16,7 +16,9 @@ from griptape_nodes_library.misc.display import (
     compute_media_node_size,
     compute_text_node_height,
 )
+from griptape_nodes_library.splat.splat_artifact import SplatUrlArtifact
 from griptape_nodes_library.three_d.three_d_artifact import ThreeDUrlArtifact
+from griptape_nodes_library.utils.preview_kind import PreviewKind, ProviderFormat, preview_kind
 
 
 def _resolve_to_localhost(self: object, path: str) -> str:  # noqa: ARG001
@@ -45,7 +47,8 @@ class TestDisplay:
     def test_image_value_shows_image_viewer(self) -> None:
         node = Display(name="d")
         node.set_parameter_value("value", ImageUrlArtifact("http://x/a.png"))
-        assert node.pass_thru_parameter.ui_options["display"] == "image"
+        assert node.preview_param.ui_options["display"] == "image"
+        assert node.preview_param.type == "ImageUrlArtifact"
         assert node.grid_param.hide is True
 
     def test_declared_video_type_shows_video_before_value(self) -> None:
@@ -188,15 +191,19 @@ class TestDisplay:
     def test_media_restored_on_workflow_load_gets_its_viewer(self) -> None:
         node = Display(name="d")
         node.set_parameter_value("value", ImageUrlArtifact("http://x/a.png"), initial_setup=True)
-        assert node.pass_thru_parameter.ui_options["display"] == "image"
+        assert node.preview_param.hide is False
+        assert node.preview_param.ui_options["display"] == "image"
 
     def test_all_typed_source_is_judged_by_its_value(self) -> None:
         # Get From List, Get Dict Value, Select From Grid and others declare "all".
         image = Display(name="d")
         image.pass_thru_parameter.type = "all"
         image.set_parameter_value("value", ImageUrlArtifact("http://x/a.png"))
-        assert image.pass_thru_parameter.ui_options["display"] == "image"
-        assert image.pass_thru_parameter.hide_property is False
+        # The wire keeps its type, so the viewer lives on the preview parameter and the value's own widget hides.
+        assert image.preview_param.ui_options["display"] == "image"
+        assert image.preview_param.hide is False
+        assert image.pass_thru_parameter.type == "all"
+        assert image.pass_thru_parameter.hide_property is True
         assert image.json_param.hide is True
 
         text = Display(name="d")
@@ -413,3 +420,121 @@ class TestDisplay:
             height = compute_text_node_height(text, 600, code=True)
             visible_lines = (height - 206) // 20
             assert visible_lines >= min(count, (900 - 206) // 20), count
+
+
+class TestPreviewKinds:
+    @pytest.mark.parametrize(
+        ("value", "type_name", "display"),
+        [
+            (ImageUrlArtifact("http://x/a.exr"), "ImageUrlArtifact", "image"),
+            (ThreeDUrlArtifact("http://x/a.glb"), "ThreeDUrlArtifact", "3d"),
+            (SplatUrlArtifact("http://x/a.spz"), "SplatUrlArtifact", None),
+            ({"type": "VideoUrlArtifact", "value": "http://x/a.mp4"}, "VideoUrlArtifact", "video"),
+            ({"type": "AudioUrlArtifact", "value": "http://x/a.wav"}, "AudioUrlArtifact", "audio"),
+        ],
+    )
+    def test_undeclared_wire_gets_a_preview_of_the_values_type(self, value, type_name, display) -> None:
+        node = Display(name="d")
+        node.pass_thru_parameter.type = "all"
+        node.set_parameter_value("value", value)
+        assert node.preview_param.hide is False
+        assert node.preview_param.type == type_name
+        assert node.preview_param.ui_options.get("display") == display
+        assert node.pass_thru_parameter.type == "all"
+
+    @pytest.mark.parametrize(
+        ("path", "kind"),
+        [
+            ("/a/model.glb", PreviewKind.THREE_D),
+            ("model.GLTF", PreviewKind.THREE_D),
+            ("world.spz", PreviewKind.SPLAT),
+            ("notes.txt", None),
+        ],
+    )
+    def test_path_extension_picks_the_kind(self, path, kind) -> None:
+        assert preview_kind(path) == kind
+
+    def test_plain_dict_and_text_get_no_preview(self) -> None:
+        for value in ({"a": 1}, "photo.png", None):
+            node = Display(name="d")
+            node.pass_thru_parameter.type = "all"
+            node.set_parameter_value("value", value)
+            assert node.preview_param.hide is True
+
+    def test_preview_hides_again_when_the_value_is_text(self) -> None:
+        node = Display(name="d")
+        node.pass_thru_parameter.type = "all"
+        node.set_parameter_value("value", ImageUrlArtifact("http://x/a.png"))
+        node.set_parameter_value("value", "plain")
+        assert node.preview_param.hide is True
+        assert node.pass_thru_parameter.hide_property is False
+
+    def test_splat_in_a_list_is_named_not_printed(self) -> None:
+        node = Display(name="d")
+        node.set_parameter_value("value", [SplatUrlArtifact("http://x/world.spz"), ThreeDUrlArtifact("http://x/m.glb")])
+        values = [item["value"] for item in node.get_parameter_value("grid")["items"]]
+        assert values == ["world.spz", "m.glb"]
+
+    def test_exr_in_a_list_is_text_until_a_provider_previews_it(self) -> None:
+        provider = ProviderFormat("EXR", PreviewKind.IMAGE)
+        with (
+            patch("griptape_nodes_library.lists.grid_items.provider_for_path", return_value=provider),
+            patch("griptape_nodes_library.utils.preview_kind.provider_for_path", return_value=provider),
+        ):
+            node = Display(name="d")
+            node.set_parameter_value("value", [ImageUrlArtifact("/tmp/a.exr")])
+            assert node.get_parameter_value("grid")["items"][0]["type"] == "text"
+            with patch.object(Display, "_resolve_preview_url_async", return_value="http://x/p.webp") as preview:
+                asyncio.run(node.aprocess())
+            assert preview.call_args.args[1] == "EXR"
+            assert node.get_parameter_value("grid")["items"][0]["type"] == "image"
+
+
+class TestPreviewFailures:
+    def test_unencodable_dict_still_passes_through(self) -> None:
+        node = Display(name="d")
+        value = {(1, 2): "value"}
+        node.set_parameter_value("value", value)
+        asyncio.run(node.aprocess())
+        assert node.parameter_output_values["value"] == value
+
+    def test_unencodable_dict_in_a_list_shows_in_the_grid(self) -> None:
+        node = Display(name="d")
+        node.set_parameter_value("value", [{(1, 2): "value"}])
+        assert node.get_parameter_value("grid")["items"][0]["type"] == "dict"
+
+    def test_unencodable_custom_type_still_shows(self) -> None:
+        node = Display(name="d")
+        node.pass_thru_parameter.type = "Agent"
+        node.set_parameter_value("value", {(1, 2): "value"})
+        assert node.get_parameter_value("json_view")
+
+    def test_preview_keeps_a_layout_chosen_while_it_loaded(self) -> None:
+        node = Display(name="d")
+        node.set_parameter_value("value", ["a.png"])
+        before = node.get_parameter_value("grid")
+
+        async def slow_preview(self_: object, items: list, widget_items: list, publish) -> None:  # noqa: ARG001
+            node.set_parameter_value("grid", {**before, "layout": "list"})
+            publish([{"type": "image", "url": "http://x/p.webp"}])
+
+        with patch.object(Display, "_resolve_media_items_async", slow_preview):
+            asyncio.run(node.aprocess())
+        grid = node.get_parameter_value("grid")
+        assert grid["layout"] == "list"
+        assert grid["items"][0]["url"] == "http://x/p.webp"
+
+    def test_preview_is_dropped_when_flatten_changed_while_it_loaded(self) -> None:
+        node = Display(name="d")
+        node.set_parameter_value("value", [["a.png"], "b"])
+        before = node.get_parameter_value("grid")
+
+        async def slow_preview(self_: object, items: list, widget_items: list, publish) -> None:  # noqa: ARG001
+            node.set_parameter_value("grid", {**before, "flatten": False})
+            publish([{"type": "image", "url": "stale"}])
+
+        with patch.object(Display, "_resolve_media_items_async", slow_preview):
+            asyncio.run(node.aprocess())
+        grid = node.get_parameter_value("grid")
+        assert grid["flatten"] is False
+        assert all(item.get("url") != "stale" for item in grid["items"])

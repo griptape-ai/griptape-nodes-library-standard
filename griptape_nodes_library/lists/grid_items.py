@@ -5,7 +5,6 @@ import pathlib
 from collections.abc import Callable
 from typing import Any
 
-from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
 from griptape_nodes.common.macro_parser import MacroSyntaxError, ParsedMacro
 from griptape_nodes.files.file import File
 from griptape_nodes.retained_mode.events.artifact_events import (
@@ -19,21 +18,26 @@ from griptape_nodes.retained_mode.events.static_file_events import (
 )
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 
-from griptape_nodes_library.utils.audio_utils import is_audio_url_artifact
 from griptape_nodes_library.utils.macro_path_utils import resolve_to_macro_path
-from griptape_nodes_library.utils.video_utils import is_video_url_artifact
+from griptape_nodes_library.utils.preview_kind import PreviewKind, preview_kind, provider_for_path
 
-# Used only when list items are plain strings — artifacts are detected by type, not extension.
-_IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"})
-_VIDEO_EXTENSIONS = frozenset({".mp4", ".webm", ".mov", ".avi", ".mkv"})
-_AUDIO_EXTENSIONS = frozenset({".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a"})
 _MEDIA_ITEM_TYPES = frozenset({"image", "video", "audio"})
+# The engine's own image provider. Its files can be served as they are when a preview can't be made.
+_IMAGE_PROVIDER = "Image"
 # Browser URLs name this machine's engine port and preview cache, so they are kept out of saved state.
 _URL_KEYS = frozenset({"url", "thumbnail", "full_url"})
 
 # Thumbnails are resolved in chunks so the browser receives incremental updates
 # rather than waiting for all items to be processed in one silent blocking pass.
 _RESOLVE_CHUNK_SIZE = 100
+
+
+def safe_json(value: Any, *, indent: int | None = None) -> str:
+    """Return `value` as JSON text, falling back to str() for anything JSON can't hold, such as tuple keys."""
+    try:
+        return json.dumps(value, indent=indent, default=str)
+    except (TypeError, ValueError):
+        return str(value)
 
 
 def compact_text(item: Any) -> str:
@@ -47,7 +51,7 @@ def compact_text(item: Any) -> str:
         value = getattr(node, "value", None)
         return value if isinstance(value, str) else node
 
-    return json.dumps(plain(item), default=str)
+    return safe_json(plain(item))
 
 
 class GridItemSerializer:
@@ -105,26 +109,39 @@ class GridItemSerializer:
                 publish(list(widget_items))
 
     @staticmethod
+    def _item_kind(item: Any) -> PreviewKind | None:
+        """The viewer for a list item, looking through the {"value", "label"} wrapper some lists use."""
+        kind = preview_kind(item)
+        if kind is None and isinstance(item, dict) and "value" in item:
+            return GridItemSerializer._item_kind(item["value"])
+        return kind
+
+    @staticmethod
     def _is_video_item(item: Any) -> bool:
         """Return True if the item will be rendered as a video cell."""
-        if isinstance(item, dict) and "value" in item:
-            return GridItemSerializer._is_video_item(item["value"])
-        if is_video_url_artifact(item):
-            return True
-        if isinstance(item, str):
-            return pathlib.Path(item).suffix.lower() in _VIDEO_EXTENSIONS
-        return False
+        return GridItemSerializer._item_kind(item) == PreviewKind.VIDEO
 
     @staticmethod
     def _is_image_item(item: Any) -> bool:
         """Return True if the item will be rendered as an image cell."""
+        return GridItemSerializer._item_kind(item) == PreviewKind.IMAGE
+
+    @staticmethod
+    def _item_path(item: Any) -> str:
+        """The path or URL an item points at, or empty string."""
         if isinstance(item, dict) and "value" in item:
-            return GridItemSerializer._is_image_item(item["value"])
-        if isinstance(item, (ImageUrlArtifact, ImageArtifact)):
-            return True
-        if isinstance(item, str):
-            return pathlib.Path(item).suffix.lower() in _IMAGE_EXTENSIONS
-        return False
+            item = item["value"]
+        path = item if isinstance(item, str) else getattr(item, "value", "")
+        return path if isinstance(path, str) else ""
+
+    @staticmethod
+    def _needs_provider_preview(item: Any) -> bool:
+        """True for an image whose format only an engine provider other than Image can show, such as EXR.
+
+        The browser can't load these as they are, so the cell stays text until the engine makes a preview.
+        """
+        found = provider_for_path(GridItemSerializer._item_path(item))
+        return found is not None and found.kind == PreviewKind.IMAGE and found.provider != _IMAGE_PROVIDER
 
     @staticmethod
     def _extract_media_label(item: Any) -> str:
@@ -147,32 +164,11 @@ class GridItemSerializer:
             if "label" in item:
                 result["label"] = str(item["label"])
             return result
-        if isinstance(item, (ImageUrlArtifact, ImageArtifact)):
-            label = self._extract_media_label(item)
-            return {"type": "image", "url": "", **({"label": label} if label else {})}
-        if is_video_url_artifact(item):
-            label = self._extract_media_label(item)
-            return {"type": "video", "url": "", **({"label": label} if label else {})}
-        if is_audio_url_artifact(item) or isinstance(item, AudioArtifact):
-            label = self._extract_media_label(item)
-            return {"type": "audio", "url": "", **({"label": label} if label else {})}
-        if isinstance(item, str):
-            lower = item.lower()
-            dot = lower.rfind(".")
-            ext = lower[dot:] if dot != -1 else ""
-            label = pathlib.Path(item).name if ext else ""
-            if ext in _IMAGE_EXTENSIONS:
-                return {"type": "image", "url": "", **({"label": label} if label else {})}
-            if ext in _VIDEO_EXTENSIONS:
-                return {"type": "video", "url": "", **({"label": label} if label else {})}
-            if ext in _AUDIO_EXTENSIONS:
-                return {"type": "audio", "url": "", **({"label": label} if label else {})}
-            return {"type": "text", "value": item}
-        if isinstance(item, dict):
-            return {"type": "dict", "value": ""}
-        if isinstance(item, list):
-            return {"type": "text", "value": compact_text(item)}
-        return {"type": "text", "value": str(item)}
+        kind = preview_kind(item)
+        label = self._extract_media_label(item)
+        if kind in (PreviewKind.IMAGE, PreviewKind.VIDEO, PreviewKind.AUDIO) and not self._needs_provider_preview(item):
+            return {"type": kind.value, "url": "", **({"label": label} if label else {})}
+        return self._serialize_item(item)
 
     def _serialize_item(self, item: Any) -> dict[str, Any]:
         """Convert a non-image item to a JSON-serializable dict for the grid widget.
@@ -185,33 +181,23 @@ class GridItemSerializer:
                 result["label"] = str(item["label"])
             return result
 
-        if is_video_url_artifact(item):
-            url = self._resolve_url_string(getattr(item, "value", ""))
-            label = self._extract_media_label(item)
-            return {"type": "video", "url": url, **({"label": label} if label else {})}
-
-        if is_audio_url_artifact(item) or isinstance(item, AudioArtifact):
-            url = self._resolve_url_string(getattr(item, "value", ""))
-            label = self._extract_media_label(item)
-            return {"type": "audio", "url": url, **({"label": label} if label else {})}
-
-        if isinstance(item, str):
-            lower = item.lower()
-            dot = lower.rfind(".")
-            ext = lower[dot:] if dot != -1 else ""
-            label = pathlib.Path(item).name if ext else ""
-            if ext in _VIDEO_EXTENSIONS:
-                return {"type": "video", "url": self._resolve_url_string(item), **({"label": label} if label else {})}
-            if ext in _AUDIO_EXTENSIONS:
-                return {"type": "audio", "url": self._resolve_url_string(item), **({"label": label} if label else {})}
-            if ext not in _IMAGE_EXTENSIONS:
-                return {"type": "text", "value": item}
+        kind = preview_kind(item)
+        label = self._extract_media_label(item)
+        if kind in (PreviewKind.VIDEO, PreviewKind.AUDIO):
+            url = self._resolve_url_string(self._item_path(item))
+            return {"type": kind.value, "url": url, **({"label": label} if label else {})}
+        if kind in (PreviewKind.THREE_D, PreviewKind.SPLAT) and label:
+            # The grid has no cell for these, so name the file instead of printing the artifact's repr.
+            return {"type": "text", "value": label}
 
         if isinstance(item, dict):
-            return {"type": "dict", "value": json.dumps(item, indent=2, default=str)}
+            return {"type": "dict", "value": safe_json(item, indent=2)}
 
         if isinstance(item, list):
             return {"type": "text", "value": compact_text(item)}
+
+        if isinstance(item, str):
+            return {"type": "text", "value": item}
 
         return {"type": "text", "value": str(item)}
 
@@ -225,17 +211,12 @@ class GridItemSerializer:
             if "label" in item:
                 result["label"] = str(item["label"])
             return result
-        if isinstance(item, (ImageUrlArtifact, ImageArtifact)):
-            path = getattr(item, "value", "")
-            url = self._resolve_url_string(str(path))
+        if preview_kind(item) == PreviewKind.IMAGE:
             label = self._extract_media_label(item)
+            if self._needs_provider_preview(item):
+                return {"type": "text", "value": label or self._item_path(item)}
+            url = self._resolve_url_string(self._item_path(item))
             return {"type": "image", "url": url, **({"label": label} if label else {})}
-        if isinstance(item, str):
-            ext = pathlib.Path(item).suffix.lower()
-            label = pathlib.Path(item).name if ext else ""
-            if ext in _IMAGE_EXTENSIONS:
-                url = self._resolve_url_string(item)
-                return {"type": "image", "url": url, **({"label": label} if label else {})}
         return self._serialize_item(item)
 
     async def _serialize_image_item_async(self, item: Any) -> dict[str, Any]:
@@ -246,10 +227,13 @@ class GridItemSerializer:
                 result["label"] = str(item["label"])
             return result
         label = self._extract_media_label(item)
-        path = item if isinstance(item, str) else getattr(item, "value", "")
-        url = await self._resolve_image_url_async(str(path))
+        path = self._item_path(item)
+        url = await self._resolve_image_url_async(path)
+        if not url:
+            # A format only another provider can show, and it made no preview. Show the name, not a broken image.
+            return {"type": "text", "value": label or path}
         # The grid shows the engine preview; the fullscreen viewer loads the original.
-        full_url = self._resolve_url_string(str(path))
+        full_url = self._resolve_url_string(path)
         return {
             "type": "image",
             "url": url,
@@ -265,15 +249,21 @@ class GridItemSerializer:
                 result["label"] = str(item["label"])
             return result
         label = self._extract_media_label(item)
-        path = item if isinstance(item, str) else getattr(item, "value", "")
-        url = self._resolve_url_string(str(path))
-        thumbnail = await self._resolve_preview_url_async(str(path), "Video")
+        path = self._item_path(item)
+        url = self._resolve_url_string(path)
+        thumbnail = await self._resolve_preview_url_async(path, self._provider_name(path, "Video"))
         return {
             "type": "video",
             "url": url,
             **({"thumbnail": thumbnail} if thumbnail else {}),
             **({"label": label} if label else {}),
         }
+
+    @staticmethod
+    def _provider_name(path: str, default: str) -> str:
+        """The engine provider registered for the file's format, or `default` when none claims it."""
+        found = provider_for_path(path)
+        return found.provider if found else default
 
     async def _resolve_preview_url_async(self, path: str, provider: str) -> str:
         """Ask the engine to generate (or load cached) preview for any artifact type, return a browser URL."""
@@ -330,8 +320,10 @@ class GridItemSerializer:
             return ""
         if path.startswith(("http://", "https://")):
             return path
-        url = await self._resolve_preview_url_async(path, "Image")
-        if url:
+        provider = self._provider_name(path, _IMAGE_PROVIDER)
+        url = await self._resolve_preview_url_async(path, provider)
+        if url or provider != _IMAGE_PROVIDER:
+            # Only the Image provider's files can be served as they are.
             return url
         # Fallback: serve the original file directly without preview generation
         try:

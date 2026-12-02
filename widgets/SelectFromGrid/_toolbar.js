@@ -86,14 +86,15 @@ export function createToolbar({
   labelsBtn.appendChild(document.createTextNode("Labels"));
 
   // ── Flatten checkbox ───────────────────────────────────────────────────────
-  // Only shown when the list holds nested lists. Stays enabled while the node is disabled:
-  // it changes the view, not the value.
+  // Only shown when the list holds nested lists. Disabled with the node, because the toggle
+  // is saved in the grid value and a locked node rejects that update.
 
   const flattenBtn = document.createElement("button");
   flattenBtn.type = "button";
   flattenBtn.className = "sfg-labels-btn sfg-flatten-btn" + (flatten ? " active" : "");
   flattenBtn.title = "Show the items of nested lists as their own cells";
   flattenBtn.style.display = canFlatten ? "" : "none";
+  flattenBtn.disabled = isDisabled;
 
   const flattenBox = document.createElement("span");
   flattenBox.className = "sfg-cb-box";
@@ -251,6 +252,7 @@ export function createToolbar({
     listBtn.disabled        = disabled;
     clearBtn.disabled       = disabled;
     labelsBtn.disabled      = disabled;
+    flattenBtn.disabled     = disabled;
     labelSizeSlider.disabled = disabled;
   }
 
