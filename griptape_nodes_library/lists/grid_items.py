@@ -166,7 +166,8 @@ class GridItemSerializer:
             return result
         kind = preview_kind(item)
         label = self._extract_media_label(item)
-        if kind in (PreviewKind.IMAGE, PreviewKind.VIDEO, PreviewKind.AUDIO) and not self._needs_provider_preview(item):
+        media = (PreviewKind.IMAGE, PreviewKind.VIDEO, PreviewKind.AUDIO)
+        if kind in media and kind is not None and not self._needs_provider_preview(item):
             return {"type": kind.value, "url": "", **({"label": label} if label else {})}
         return self._serialize_item(item)
 
@@ -183,7 +184,7 @@ class GridItemSerializer:
 
         kind = preview_kind(item)
         label = self._extract_media_label(item)
-        if kind in (PreviewKind.VIDEO, PreviewKind.AUDIO):
+        if kind is not None and kind in (PreviewKind.VIDEO, PreviewKind.AUDIO):
             url = self._resolve_url_string(self._item_path(item))
             return {"type": kind.value, "url": url, **({"label": label} if label else {})}
         if kind in (PreviewKind.THREE_D, PreviewKind.SPLAT) and label:
