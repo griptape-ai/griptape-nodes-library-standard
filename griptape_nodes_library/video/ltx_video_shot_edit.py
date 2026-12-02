@@ -68,6 +68,13 @@ def pair_keyframes(images: Any, times: Any) -> list[tuple[Any, float]]:
     return pairs
 
 
+_PAST_THE_END_WARNING = (
+    "A keyframe is past the end of the clip, as far as the node can tell, because the clip's length is only "
+    "estimated. LTX counts a time past the end as the last frame, and rejects two keyframes on one frame. "
+    "The run goes ahead."
+)
+
+
 def _nearest_frame(seconds: float, frame_rate: float, frames: int) -> int:
     """Return the index of the source frame a keyframe time maps to.
 
@@ -249,11 +256,13 @@ class LTXVideoShotEdit(ltx_video_vfx_base.LTXVideoVfxBase):
         """Check the keyframe times against each other and the clip.
 
         Two keyframes at the very same time are always an error. Two that fall on the same frame are an
-        error only when the clip's frame timing is certain. When the frame rate readings disagree (a dropped
-        frame, a variable frame rate) which frame a time falls on can't be told, so it is a warning.
+        error only when the answer is certain: the frame count is exact and the frame timing is constant.
+        When either is uncertain (an estimated count, a dropped frame, a variable frame rate) it is a warning.
 
         A time after the last frame is not an error: the API maps it to the last frame, so two such times
-        share a frame, and so does one time at the last frame and another after it.
+        share a frame, and so does one time at the last frame and another after it. Times are clamped
+        to the last frame whether the count is exact or estimated. A time past the end of an estimated
+        count is a warning, because the clip may be longer than the node thinks.
         """
         if len(set(times)) != len(times):
             msg = "Two keyframes have the same time. Each keyframe must be at a different time."
@@ -262,24 +271,36 @@ class LTXVideoShotEdit(ltx_video_vfx_base.LTXVideoVfxBase):
             return
 
         # The API maps each time to the nearest source frame (halves round up), and a time after the
-        # last frame to the last frame. It rejects two keyframes on one frame. The last frame is only known
-        # when the frame count is exact.
-        last_known_frames = probed.frames if probed.frames_exact else 0
-        frames = [_nearest_frame(seconds, probed.frame_rate, last_known_frames) for seconds in times]
+        # last frame to the last frame. It rejects two keyframes on one frame.
+        frames = [_nearest_frame(seconds, probed.frame_rate, probed.frames) for seconds in times]
+        timing_uncertain = probed.frame_timing_uncertain or probed.variable_frame_rate
         if len(set(frames)) == len(frames):
+            if not probed.frames_exact and any(self._is_past_the_end(seconds, probed) for seconds in times):
+                self._warn(_PAST_THE_END_WARNING)
             return
-        if probed.frame_timing_uncertain or probed.variable_frame_rate:
-            self._warn(
-                "Two keyframes may fall on the same frame of the source clip, and LTX rejects that. The clip's "
-                "frame timing is not constant, so this can't be told for sure. The run goes ahead. Space the "
-                "keyframe times further apart if LTX rejects it."
+        if probed.frames_exact and not timing_uncertain:
+            msg = (
+                f"Two keyframes fall on the same frame of the source clip ({probed.frame_rate:.2f} fps). "
+                "Space the keyframe times at least one frame apart."
             )
-            return
-        msg = (
-            f"Two keyframes fall on the same frame of the source clip ({probed.frame_rate:.2f} fps). "
-            "Space the keyframe times at least one frame apart."
+            raise core_types.NodeError(msg)
+        reason = (
+            "frame timing is not constant"
+            if timing_uncertain
+            else "length is only estimated, so a time past its end counts as the last frame"
         )
-        raise core_types.NodeError(msg)
+        self._warn(
+            "Two keyframes may fall on the same frame of the source clip, and LTX rejects that. The node can't "
+            f"tell for sure, because the clip's {reason}. The run goes ahead. Space the keyframe times "
+            "further apart if LTX rejects it."
+        )
+
+    @staticmethod
+    def _is_past_the_end(seconds: float, probed: ltx_video_vfx_base.VideoProbe) -> bool:
+        """Whether a keyframe time falls after the last frame, by the probe's (estimated) frame count."""
+        if probed.frames <= 0:
+            return False
+        return _nearest_frame(seconds, probed.frame_rate, 0) > probed.frames - 1
 
     def _keyframe_rows(self, name: str) -> list[Any]:
         """Return a list parameter's rows in order, keeping unset rows as blanks.

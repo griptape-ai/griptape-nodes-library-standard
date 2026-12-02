@@ -600,16 +600,96 @@ async def test_a_collision_is_still_rejected_when_the_timing_is_certain(
         await node._build_payload()
 
 
-def test_the_last_frame_is_not_assumed_when_the_frame_count_is_an_estimate(
+def test_times_past_the_end_are_clamped_to_an_estimated_last_frame_and_warned_about(
     node: ltx_video_shot_edit.LTXVideoShotEdit,
 ) -> None:
-    # With 241 frames only estimated, 10.0 s and 10.04 s are not known to share the last frame.
+    # With 241 frames only estimated, 10.0 s and 10.04 s may share the last frame, so it is a warning.
     probed = ltx_video_vfx_base.VideoProbe(1920, 1080, 241, 10.04, 24.0, frames_exact=False)
     node.status_component = mock.MagicMock()
 
     node._check_keyframe_times([10.0, 10.04], probed)
 
+    assert "may fall on the same frame" in "\n".join(node._run_warnings)
+
+
+def test_two_times_past_an_estimated_end_warn_instead_of_mapping_to_different_frames(
+    node: ltx_video_shot_edit.LTXVideoShotEdit,
+) -> None:
+    # A constant 24 fps, 5 s MKV with no frame count is an estimated 120 frames. Unclamped, 8 s and 10 s would
+    # be frames 192 and 240. LTX maps both to the last frame and rejects the run.
+    probed = ltx_video_vfx_base.VideoProbe(1280, 720, 120, 5.0, 24.0, frames_exact=False, duration_exact=False)
+    node.status_component = mock.MagicMock()
+
+    node._check_keyframe_times([8.0, 10.0], probed)
+
+    assert "may fall on the same frame" in "\n".join(node._run_warnings)
+    assert "length is only estimated" in "\n".join(node._run_warnings)
+
+
+def test_one_time_past_an_estimated_end_warns_that_it_counts_as_the_last_frame(
+    node: ltx_video_shot_edit.LTXVideoShotEdit,
+) -> None:
+    probed = ltx_video_vfx_base.VideoProbe(1280, 720, 120, 5.0, 24.0, frames_exact=False, duration_exact=False)
+    node.status_component = mock.MagicMock()
+
+    node._check_keyframe_times([1.0, 8.0], probed)
+
+    assert "past the end of the clip" in "\n".join(node._run_warnings)
+    assert "last frame" in "\n".join(node._run_warnings)
+
+
+def test_times_inside_an_estimated_clip_get_no_warning(node: ltx_video_shot_edit.LTXVideoShotEdit) -> None:
+    probed = ltx_video_vfx_base.VideoProbe(1280, 720, 120, 5.0, 24.0, frames_exact=False, duration_exact=False)
+    node.status_component = mock.MagicMock()
+
+    node._check_keyframe_times([1.0, 4.9], probed)
+
     assert node._run_warnings == []
+
+
+def test_times_past_an_exact_end_are_not_warned_about_when_they_do_not_collide(
+    node: ltx_video_shot_edit.LTXVideoShotEdit,
+) -> None:
+    probed = ltx_video_vfx_base.VideoProbe(1280, 720, 120, 5.0, 24.0)
+    node.status_component = mock.MagicMock()
+
+    node._check_keyframe_times([1.0, 8.0], probed)
+
+    assert node._run_warnings == []
+
+
+def test_two_times_past_an_exact_end_are_rejected(node: ltx_video_shot_edit.LTXVideoShotEdit) -> None:
+    probed = ltx_video_vfx_base.VideoProbe(1280, 720, 120, 5.0, 24.0)
+
+    with pytest.raises(core_types.NodeError, match="same frame"):
+        node._check_keyframe_times([8.0, 10.0], probed)
+
+
+def test_a_collision_with_uncertain_timing_still_warns_when_the_count_is_exact(
+    node: ltx_video_shot_edit.LTXVideoShotEdit,
+) -> None:
+    probed = ltx_video_vfx_base.VideoProbe(1280, 720, 120, 5.0, 24.0, frame_timing_uncertain=True)
+    node.status_component = mock.MagicMock()
+
+    node._check_keyframe_times([8.0, 10.0], probed)
+
+    assert "frame timing is not constant" in "\n".join(node._run_warnings)
+
+
+@pytest.mark.asyncio
+async def test_an_mkv_with_an_estimated_length_and_two_times_past_the_end_is_sent_with_a_warning(
+    node: ltx_video_shot_edit.LTXVideoShotEdit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed = _parsed({"avg_frame_rate": "24/1", "r_frame_rate": "24/1", "tags": {"DURATION": "00:00:05.000000000"}})
+    assert (probed.frames, probed.frames_exact) == (120, False)
+    monkeypatch.setattr(node, "_probe_video", lambda _url: probed)
+    node.status_component = mock.MagicMock()
+    _two_keyframes(node, 8.0, 10.0)
+
+    payload = await node._build_payload()
+
+    assert [frame["time"] for frame in payload["keyframes"]] == [8.0, 10.0]
+    assert "may fall on the same frame" in "\n".join(node._run_warnings)
 
 
 @pytest.mark.asyncio
