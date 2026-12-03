@@ -65,7 +65,10 @@ def upload_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> UploadEnv:
         self._parameter = artifact_url_parameter
         self._disclaimer_message = disclaimer_message
         self._request_timeout = request_timeout
+        self._base_url = "https://cloud.griptape.ai"
         self._storage_driver = env  # type: ignore[assignment] - fake stands in for GriptapeCloudStorageDriver
+        # The component reuses its driver only for the credential it was built with.
+        self._storage_driver_credential = self._credential()
 
     monkeypatch.setattr(PublicArtifactUrlParameter, "__init__", fake_init)
 
