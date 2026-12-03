@@ -41,6 +41,8 @@ from griptape_nodes_library.llm.testing import fake_model
 from griptape_nodes_library.tasks.mcp_task import MCPTaskNode
 from griptape_nodes_library.text.random_text import RandomText
 
+pytestmark = pytest.mark.usefixtures("open_workflow")
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 

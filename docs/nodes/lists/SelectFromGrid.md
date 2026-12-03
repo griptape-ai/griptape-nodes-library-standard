@@ -18,10 +18,17 @@ The selection comes out in the same form as the input items, so images stay imag
 | Audio artifact, or text ending in `.mp3`, `.wav`, `.ogg`, `.flac`, `.aac`, `.m4a` | Audio |
 | Other text | Text |
 | Dictionary | The dictionary as JSON |
+| List | One line of JSON, with images, video and audio shown as their paths |
 
 A dictionary with a `value` key is shown as that value. Add a `label` key to set the cell's label.
 
 Images show right away and are upgraded to engine previews when the node runs. Run the node once so the grid fills in.
+
+## Layouts and copying
+
+The toolbar switches between **Grid** (even squares), **Masonry** (cards at their own heights) and **List** (one line of text per item: the path for media, JSON for a dictionary, the text itself otherwise). The column slider doesn't apply to List.
+
+The copy button copies the items as text, one per line, or only the selected items when some are selected. In the List layout each row also has its own copy button when you hover it.
 
 ## Parameters
 
