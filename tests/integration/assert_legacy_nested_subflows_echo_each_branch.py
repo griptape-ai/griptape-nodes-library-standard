@@ -2,7 +2,7 @@
 # dependencies = []
 #
 # [tool.griptape-nodes]
-# name = "test_subflow_workflow_node_legacy"
+# name = "assert_legacy_nested_subflows_echo_each_branch"
 # schema_version = "0.20.0"
 # engine_version_created_with = "0.93.0"
 # node_libraries_referenced = [["Griptape Nodes Testing Library", "0.1.0"], ["Griptape Nodes Library", "0.82.0"]]
@@ -21,15 +21,10 @@ import asyncio
 import json
 import logging
 import pickle
-
-# --- ADDED FOR THE INTEGRATION TEST (not emitted by the serialiser) ---
-# Used by the referenced-workflow registration block inside build_workflow() below.
-from pathlib import Path
 from typing import Any
 
 from griptape_nodes.bootstrap.workflow_executors.local_workflow_executor import LocalWorkflowExecutor
 from griptape_nodes.bootstrap.workflow_executors.workflow_executor import WorkflowExecutor
-from griptape_nodes.node_library.workflow_registry import WorkflowRegistry
 from griptape_nodes.retained_mode.events.connection_events import CreateConnectionRequest
 from griptape_nodes.retained_mode.events.flow_events import (
     CreateFlowRequest,
@@ -39,50 +34,8 @@ from griptape_nodes.retained_mode.events.flow_events import (
 from griptape_nodes.retained_mode.events.library_events import RegisterLibraryFromFileRequest
 from griptape_nodes.retained_mode.events.node_events import CreateNodeRequest
 from griptape_nodes.retained_mode.events.parameter_events import AlterParameterDetailsRequest, SetParameterValueRequest
-from griptape_nodes.retained_mode.events.workflow_events import (
-    ImportWorkflowAsReferencedSubFlowRequest,
-    LoadWorkflowMetadata,
-    LoadWorkflowMetadataResultSuccess,
-)
+from griptape_nodes.retained_mode.events.workflow_events import ImportWorkflowAsReferencedSubFlowRequest
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
-
-# --- END ADDED IMPORTS ---
-
-
-# === ADDED FOR THE INTEGRATION TEST — NOT PART OF THE SERIALISED WORKFLOW ===
-# LEGACY-compatibility variant of test_subflow_workflow_node: the same nested stack (outer ->
-# subflow_middle_echo_legacy -> subflow_inner_echo x2) but serialised on a PRE-transient engine, so
-# every SubflowWorkflowNode carries a baked ImportWorkflowAsReferencedSubFlowRequest plus
-# ``subflow_name`` / ``_subflow_workflow`` metadata (no ``transient`` flag). It proves such workflows
-# still load and run under the transient scheme: on first execution each node adopts its baked
-# (possibly de-dup-renamed) subflow via _claim_legacy_serialised_flow and flags it transient rather
-# than importing a duplicate — no infinite recursion, and the per-branch asserts (a -> out_a,
-# b -> out_b) confirm no cross-binding.
-_REFERENCED_WORKFLOWS = ("subflow_inner_echo", "subflow_middle_echo_legacy")
-
-
-async def _ensure_referenced_workflows_registered() -> None:
-    """Register the co-located referenced workflows under their bare registry keys.
-
-    The serialised outer refers to ``subflow_middle_echo_legacy`` by its bare key, which in turn
-    refers to ``subflow_inner_echo`` by its bare key. At test time neither is in the engine workspace
-    (they live next to this file), so we register both here. Called from build_workflow() (so the
-    build-time import resolves) and again after the executor is entered (entry broadcasts
-    AppInitializationComplete -> refresh_workflow_registry -> clear_user_workflows(), which would
-    otherwise drop these registrations before the flow runs in the standalone __main__ path).
-    """
-    for key in _REFERENCED_WORKFLOWS:
-        if WorkflowRegistry.has_workflow_with_name(key):
-            continue
-        path = Path(__file__).parent / f"{key}.py"
-        meta = await GriptapeNodes.ahandle_request(LoadWorkflowMetadata(file_name=str(path)))
-        if not isinstance(meta, LoadWorkflowMetadataResultSuccess):
-            msg = f"Failed to load referenced workflow metadata from '{path}': {meta.result_details}"
-            raise RuntimeError(msg)
-        WorkflowRegistry.generate_new_workflow(registry_key=key, metadata=meta.metadata, file_path=str(path))
-
-
-# === END ADDED SECTION ===
 
 
 async def build_workflow() -> None:
@@ -97,10 +50,6 @@ async def build_workflow() -> None:
     context_manager = GriptapeNodes.ContextManager()
     if not context_manager.has_current_workflow():
         context_manager.push_workflow(file_path=__file__)
-    # === ADDED FOR THE INTEGRATION TEST — register the co-located referenced workflows before any
-    # node or ImportWorkflowAsReferencedSubFlowRequest that resolves them by bare key. ===
-    await _ensure_referenced_workflows_registered()
-    # === END ADDED SECTION ===
     # 1. We've collated all of the unique parameter values into a dictionary so that we do not have to duplicate them.
     #    This minimizes the size of the code, especially for large objects like serialized image files.
     # 2. We're using a prefix so that it's clear which Flow these values are associated with.
@@ -522,13 +471,6 @@ async def aexecute_workflow(
         kwargs.setdefault("pickle_control_flow_result", False)
         workflow_executor = LocalWorkflowExecutor(skip_library_loading=True, workflows_to_register=[__file__], **kwargs)
     async with workflow_executor as executor:
-        # === ADDED FOR THE INTEGRATION TEST — NOT PART OF THE SERIALISED WORKFLOW ===
-        # Entering the executor broadcasts AppInitializationComplete -> refresh_workflow_registry
-        # -> clear_user_workflows(), which drops the referenced workflows registered during
-        # build_workflow() above. Re-register them here so the Workflow node (and the nested import
-        # inside subflow_middle_echo_legacy) can resolve them when the flow runs.
-        await _ensure_referenced_workflows_registered()
-        # === END ADDED SECTION ===
         await executor.arun(flow_input=input, **kwargs)
     return executor.output
 

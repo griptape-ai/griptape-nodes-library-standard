@@ -2,7 +2,7 @@
 # dependencies = []
 #
 # [tool.griptape-nodes]
-# name = "test_subflow_workflow_node"
+# name = "assert_subflow_echoes_input"
 # schema_version = "0.20.0"
 # engine_version_created_with = "0.93.0"
 # node_libraries_referenced = [["Griptape Nodes Library", "0.82.0"], ["Griptape Nodes Testing Library", "0.1.0"]]
@@ -21,15 +21,10 @@ import asyncio
 import json
 import logging
 import pickle
-
-# --- ADDED FOR THE INTEGRATION TEST (not emitted by the serialiser) ---
-# Used by the inner-workflow registration block inside build_workflow() below.
-from pathlib import Path
 from typing import Any
 
 from griptape_nodes.bootstrap.workflow_executors.local_workflow_executor import LocalWorkflowExecutor
 from griptape_nodes.bootstrap.workflow_executors.workflow_executor import WorkflowExecutor
-from griptape_nodes.node_library.workflow_registry import WorkflowRegistry
 from griptape_nodes.retained_mode.events.connection_events import CreateConnectionRequest
 from griptape_nodes.retained_mode.events.flow_events import (
     CreateFlowRequest,
@@ -43,61 +38,8 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     AlterParameterGroupDetailsRequest,
     SetParameterValueRequest,
 )
-from griptape_nodes.retained_mode.events.workflow_events import (
-    ImportWorkflowAsReferencedSubFlowRequest,
-    LoadWorkflowMetadata,
-    LoadWorkflowMetadataResultSuccess,
-)
+from griptape_nodes.retained_mode.events.workflow_events import ImportWorkflowAsReferencedSubFlowRequest
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
-
-# --- END ADDED IMPORTS ---
-
-
-# === ADDED FOR THE INTEGRATION TEST — NOT PART OF THE SERIALISED WORKFLOW ===
-async def _ensure_inner_workflow_registered() -> None:
-    """Register the co-located inner echo workflow under its bare registry key.
-
-    When a parent workflow that ALSO contains its own Start Flow / End Flow is
-    run through a Workflow node, the imported sub-workflow's Start/End nodes are
-    renamed on the name collision (e.g. "Start Flow_1"). The Workflow node
-    routes inputs/outputs by the node names captured in the sub-workflow's saved
-    `workflow_shape` ("Start Flow" / "End Flow"), so the lookups miss and both
-    input injection and output collection are silently skipped -> `text_out`
-    comes back empty.
-
-    The serialised outer workflow refers to the inner workflow purely by its
-    bare registry key "subflow_inner_echo" (see the SubflowWorkflowNode metadata
-    and the ImportWorkflowAsReferencedSubFlowRequest). At test time that inner
-    workflow is NOT in the engine workspace — it lives next to this file — so we
-    register it here. We register the bare key and the absolute file path
-    separately (WorkflowRegistry.generate_new_workflow permits a key that is not
-    derived from the file path) so the committed test stays portable: the key is
-    the stable stem the serialisation expects, and the path is resolved from
-    __file__.
-
-    Called both from build_workflow() (so the build-time import resolves) and
-    again after the executor is entered in aexecute_workflow() (entering
-    broadcasts AppInitializationComplete -> refresh_workflow_registry ->
-    clear_user_workflows(), which would otherwise drop this registration before
-    the flow runs in the standalone __main__ path).
-    """
-    if WorkflowRegistry.has_workflow_with_name("subflow_inner_echo"):
-        return
-    inner_workflow_path = Path(__file__).parent / "subflow_inner_echo.py"
-    inner_metadata_result = await GriptapeNodes.ahandle_request(
-        LoadWorkflowMetadata(file_name=str(inner_workflow_path))
-    )
-    if not isinstance(inner_metadata_result, LoadWorkflowMetadataResultSuccess):
-        msg = f"Failed to load inner workflow metadata from '{inner_workflow_path}': {inner_metadata_result.result_details}"
-        raise RuntimeError(msg)
-    WorkflowRegistry.generate_new_workflow(
-        registry_key="subflow_inner_echo",
-        metadata=inner_metadata_result.metadata,
-        file_path=str(inner_workflow_path),
-    )
-
-
-# === END ADDED SECTION ===
 
 
 async def build_workflow() -> None:
@@ -112,12 +54,6 @@ async def build_workflow() -> None:
     context_manager = GriptapeNodes.ContextManager()
     if not context_manager.has_current_workflow():
         context_manager.push_workflow(file_path=__file__)
-    # === ADDED FOR THE INTEGRATION TEST — NOT PART OF THE SERIALISED WORKFLOW ===
-    # Register the co-located inner workflow before any node that references it is created
-    # (the SubflowWorkflowNode below and the ImportWorkflowAsReferencedSubFlowRequest both
-    # look it up by the bare key "subflow_inner_echo"). See _ensure_inner_workflow_registered.
-    await _ensure_inner_workflow_registered()
-    # === END ADDED SECTION ===
     # 1. We've collated all of the unique parameter values into a dictionary so that we do not have to duplicate them.
     #    This minimizes the size of the code, especially for large objects like serialized image files.
     # 2. We're using a prefix so that it's clear which Flow these values are associated with.
@@ -518,15 +454,6 @@ async def aexecute_workflow(
         kwargs.setdefault("pickle_control_flow_result", False)
         workflow_executor = LocalWorkflowExecutor(skip_library_loading=True, workflows_to_register=[__file__], **kwargs)
     async with workflow_executor as executor:
-        # === ADDED FOR THE INTEGRATION TEST — NOT PART OF THE SERIALISED WORKFLOW ===
-        # Entering the executor broadcasts AppInitializationComplete -> refresh_workflow_registry
-        # -> clear_user_workflows(), which drops the inner workflow registered during
-        # build_workflow() above. Re-register it here so the Workflow node can resolve it when
-        # the flow runs. (The CI path via test_integration_workflows.py runs build_workflow
-        # inside arun(), after entry, so it is unaffected; this keeps the standalone
-        # `python test_subflow_workflow_node.py` run working too.)
-        await _ensure_inner_workflow_registered()
-        # === END ADDED SECTION ===
         await executor.arun(flow_input=input, **kwargs)
     return executor.output
 

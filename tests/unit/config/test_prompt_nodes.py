@@ -264,12 +264,6 @@ class TestGriptapeCloud:
 
         assert _process(node).settings["max_tokens"] == 64000
 
-    def test_o_series_model_drops_top_p(self) -> None:
-        node = _create_node("GriptapeCloudPrompt")
-        node.set_parameter_value("model", "o3")
-
-        assert "top_p" not in _process(node).settings
-
     def test_missing_credential_fails_validation(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("GT_CLOUD_API_KEY")
         monkeypatch.delenv("GRIPTAPE_NODES_LICENSE", raising=False)

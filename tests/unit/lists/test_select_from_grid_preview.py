@@ -10,7 +10,7 @@ from griptape_nodes.retained_mode.events.artifact_events import (
 
 from griptape_nodes_library.lists.select_from_grid import SelectFromGrid
 
-_AHANDLE_TARGET = "griptape_nodes_library.lists.select_from_grid.GriptapeNodes.ahandle_request"
+_AHANDLE_TARGET = "griptape_nodes_library.lists.grid_items.GriptapeNodes.ahandle_request"
 
 
 @pytest.fixture
