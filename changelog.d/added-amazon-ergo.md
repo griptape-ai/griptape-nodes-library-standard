@@ -1,0 +1,1 @@
+- `Agent` and `Griptape Cloud Prompt` offer Amazon Ergo 1.0 through Griptape Cloud.
