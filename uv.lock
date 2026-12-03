@@ -673,7 +673,7 @@ loaders-pdf = [
 
 [[package]]
 name = "griptape-nodes-engine"
-version = "0.114.0"
+version = "0.114.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -709,9 +709,9 @@ dependencies = [
     { name = "websockets" },
     { name = "xdg-base-dirs" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4a/22/9fcaa5b730f20abd735ddf288baccdd85054c8870ac77f1e0bebcf0f9f7b/griptape_nodes_engine-0.114.0.tar.gz", hash = "sha256:bb1c3dd7bf8d91672d063e18c85dbcc327fd298916c8c53919563e112bb1e97d", size = 1827623, upload-time = "2026-12-03T14:19:10.341Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2c/73/bdccb3b28bd3fe912ce2ec242b2bc386668193bc58bca48608c2b8fa6cb2/griptape_nodes_engine-0.114.1.tar.gz", hash = "sha256:a86c26bc7029df2271e28fec92202000d281d7668992c593cfa82039a40c2e18", size = 1827641, upload-time = "2026-12-03T18:28:49.731Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/75/a8/1b7df6fd94b5a5ed3073a07512389ab3d6ba27c5ea71b025ec8bdad7c186/griptape_nodes_engine-0.114.0-py3-none-any.whl", hash = "sha256:e20f7d7bc25ff06931a337d3fc2f44a2b65699652c7d8fc7693ab1325ce90388", size = 2132565, upload-time = "2026-12-03T14:19:08.4Z" },
+    { url = "https://files.pythonhosted.org/packages/6b/9a/c827ea0cb367fa508d9fd5153282fadafd89c7ad31313e0e86dc0b4a9347/griptape_nodes_engine-0.114.1-py3-none-any.whl", hash = "sha256:210cbaeaf64cabf5a0a45bb71ac232355cd848c1e150692370ffa1dec32c34da", size = 2132646, upload-time = "2026-12-03T18:28:47.813Z" },
 ]
 
 [[package]]
@@ -774,7 +774,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "griptape-nodes-engine", specifier = ">=0.114.0" },
+    { name = "griptape-nodes-engine", specifier = ">=0.114.1" },
     { name = "lxml-stubs", specifier = ">=0.5.1" },
     { name = "pyright", specifier = ">=1.1.396" },
     { name = "pytest" },
