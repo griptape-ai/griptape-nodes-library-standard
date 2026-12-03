@@ -79,7 +79,10 @@ def _settings(config: ModelConfig) -> ModelSettings | None:
 
 
 def _anthropic_settings(config: ModelConfig) -> ModelSettings | None:
-    """Send `top_p` or `temperature`, not both, as griptape's Anthropic driver did. Anthropic rejects both together."""
+    """Send `top_p` or `temperature`, not both, as griptape's Anthropic driver did. Anthropic rejects both together.
+
+    Only API versions before 2026-10-21 accept either; pydantic-ai drops both for later ones.
+    """
     settings = _settings(config)
     if settings and settings.get("top_p") is not None and "temperature" in settings:
         settings = cast("ModelSettings", {k: v for k, v in settings.items() if k != "temperature"})
