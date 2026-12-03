@@ -1,0 +1,1 @@
+- The library now requires Griptape Nodes engine 0.114.0 or later.
