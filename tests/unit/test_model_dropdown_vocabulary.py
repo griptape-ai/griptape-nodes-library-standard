@@ -33,8 +33,8 @@ if TYPE_CHECKING:
 MANIFEST_PATH = Path(__file__).resolve().parents[2] / "griptape_nodes_library.json"
 
 # Node types that can't be constructed in the unit-test environment, so the
-# all-nodes sweep below skips them. Neither installs a model-access dropdown.
-_UNCONSTRUCTIBLE_NODE_TYPES = frozenset({"OpenAiPrompt", "SubflowWorkflowNode"})
+# all-nodes sweep below skips them. It installs no model-access dropdown.
+_UNCONSTRUCTIBLE_NODE_TYPES = frozenset({"SubflowWorkflowNode"})
 
 ENGINE_0_114_ERGO = (
     "Engine 0.114 offers ergo-1-0 in the Griptape Cloud chat dropdowns; #1166 declares it. Remove when it lands."
