@@ -38,7 +38,7 @@
   "metadata": {
     "author": "Griptape, Inc",
     "description": "Default nodes for Griptape Nodes",
-    "library_version": "0.91.1",
+    "library_version": "0.92.1",
     "engine_version": "0.108.0",
     "tags": [
       "Griptape",
@@ -1034,6 +1034,18 @@
                 "family": "LTX",
                 "provider_model_id": "ltx",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_ltx_compositing": {
+                "display_name": "LTX Video Compositing",
+                "family": "LTX",
+                "provider_model_id": "ltx",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_ltx_shot_edit": {
+                "display_name": "LTX Shot Edit",
+                "family": "LTX",
+                "provider_model_id": "ltx",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               }
             }
           },
@@ -1394,6 +1406,11 @@
       "description": "Interactive crop editor — drag to move/resize the crop rectangle, draw a new crop area, with rule-of-thirds guides and live coordinate readout."
     },
     {
+      "name": "BoundingBoxEditor",
+      "path": "widgets/BoundingBoxEditor/BoundingBoxEditor.js",
+      "description": "Interactive bounding box editor — drag to move/resize/draw a box on a fixed-size canvas, optionally over an image, with live coordinate readout."
+    },
+    {
       "name": "ImageProcessorPreview",
       "path": "widgets/ImageProcessorPreview/ImageProcessorPreview.js",
       "description": "Live preview for the image and video processor nodes, drawn on the image or on a frame of the video picked with a scrubber, on a canvas that scales with the node."
@@ -1715,6 +1732,15 @@
         "title": "Classification",
         "icon": "Scale",
         "description": "Text classification nodes"
+      }
+    },
+    {
+      "classification/questions": {
+        "color": "border-emerald-500",
+        "title": "Questions",
+        "icon": "Scale",
+        "description": "Ask several JEV questions about the same text and images in one call",
+        "group": "classification"
       }
     }
   ],
@@ -2833,7 +2859,7 @@
       "file_path": "griptape_nodes_library/video/omnihuman_subject_detection.py",
       "metadata": {
         "category": "image",
-        "description": "Detect and locate subjects in an image, returning masks and bounding boxes using OmniHuman 1.5",
+        "description": "Detect subjects in an image, returning a mask image for each, using OmniHuman 1.5",
         "display_name": "OmniHuman Subject Detection",
         "icon": "ScanFace",
         "group": "describe",
@@ -2860,7 +2886,7 @@
       "file_path": "griptape_nodes_library/video/omnihuman_video_generation.py",
       "metadata": {
         "category": "video",
-        "description": "Generate talking head videos from image and audio using OmniHuman 1.5",
+        "description": "Generate talking head videos from image and audio using OmniHuman",
         "display_name": "OmniHuman Video Generation",
         "icon": "UserCircle",
         "group": "create",
@@ -3226,6 +3252,63 @@
             "type": "model_usage",
             "model_ids": [
               "gtc_ltx_alpha_gen"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "class_name": "LTXVideoCompositing",
+      "file_path": "griptape_nodes_library/video/ltx_video_compositing.py",
+      "metadata": {
+        "category": "video",
+        "description": "Blend an element placed over background footage into the shot using LTX AI via Griptape Cloud model proxy, matching lighting, colour and edges and adding contact shadows and reflections.",
+        "display_name": "LTX Video Compositing",
+        "icon": "Sparkles",
+        "group": "edit",
+        "tags": [
+          "video",
+          "compositing",
+          "vfx",
+          "composite",
+          "ai",
+          "api",
+          "ltx"
+        ],
+        "declarations": [
+          {
+            "type": "model_usage",
+            "model_ids": [
+              "gtc_ltx_compositing"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "class_name": "LTXVideoShotEdit",
+      "file_path": "griptape_nodes_library/video/ltx_video_shot_edit.py",
+      "metadata": {
+        "category": "video",
+        "description": "Carry edits made to up to three edited still frames across a whole video using LTX AI via Griptape Cloud model proxy.",
+        "display_name": "LTX Shot Edit",
+        "icon": "Sparkles",
+        "group": "edit",
+        "tags": [
+          "video",
+          "shot edit",
+          "vfx",
+          "keyframe",
+          "edit",
+          "ai",
+          "api",
+          "ltx"
+        ],
+        "declarations": [
+          {
+            "type": "model_usage",
+            "model_ids": [
+              "gtc_ltx_shot_edit"
             ]
           }
         ]
@@ -4889,6 +4972,21 @@
       }
     },
     {
+      "class_name": "Display",
+      "file_path": "griptape_nodes_library/misc/display.py",
+      "metadata": {
+        "category": "misc",
+        "description": "Displays any input: image, video, audio, 3D, text, numbers, lists, or a dictionary",
+        "display_name": "Display",
+        "group": "display",
+        "tags": [
+          "display",
+          "any",
+          "preview"
+        ]
+      }
+    },
+    {
       "class_name": "DisplayImage",
       "file_path": "griptape_nodes_library/image/display_image.py",
       "metadata": {
@@ -5421,6 +5519,24 @@
       }
     },
     {
+      "class_name": "CreateBoundingBox",
+      "file_path": "griptape_nodes_library/image/create_bounding_box.py",
+      "metadata": {
+        "category": "image",
+        "description": "Draw a bounding box on a canvas and output it as an array and a dictionary, with configurable coordinate order. Optionally fit the canvas to an image.",
+        "display_name": "Create Bounding Box",
+        "icon": "square-dashed",
+        "group": "detection",
+        "tags": [
+          "image",
+          "bounding box",
+          "bbox",
+          "annotation",
+          "detection"
+        ]
+      }
+    },
+    {
       "class_name": "InvertMask",
       "file_path": "griptape_nodes_library/image/invert_mask.py",
       "metadata": {
@@ -5727,7 +5843,7 @@
       "file_path": "griptape_nodes_library/image/write_image_metadata.py",
       "metadata": {
         "category": "image",
-        "description": "Write custom key-value metadata to PNG images using PNG text chunks",
+        "description": "Write custom key-value metadata to images (PNG text chunks for PNG, EXIF UserComment for JPEG/TIFF/MPO/WEBP)",
         "display_name": "Write Image Metadata",
         "icon": "tag",
         "group": "Input/Output",
@@ -6778,6 +6894,23 @@
       }
     },
     {
+      "class_name": "Switch",
+      "file_path": "griptape_nodes_library/execution/switch.py",
+      "metadata": {
+        "category": "execution_flow",
+        "description": "Send the flow down the exit whose case matches a value, with wildcard matching and a path into structured data",
+        "display_name": "Switch",
+        "group": "comparison",
+        "tags": [
+          "workflow",
+          "execution",
+          "condition",
+          "branch",
+          "route"
+        ]
+      }
+    },
+    {
       "class_name": "CompareNumbers",
       "file_path": "griptape_nodes_library/execution/compare_numbers.py",
       "metadata": {
@@ -7730,6 +7863,59 @@
             ]
           }
         ]
+      }
+    },
+    {
+      "class_name": "JevAsk",
+      "file_path": "griptape_nodes_library/classification/jev_ask.py",
+      "metadata": {
+        "category": "classification/questions",
+        "description": "Ask several questions about the same text and images in one TypeSafe JEV call.",
+        "display_name": "Questions (JEV)",
+        "icon": "messages-square",
+        "group": "classification",
+        "declarations": [
+          {
+            "type": "model_usage",
+            "model_ids": [
+              "gtc_jev_latest",
+              "gtc_jev_preview"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "class_name": "JevYesNoQuestion",
+      "file_path": "griptape_nodes_library/classification/jev_yes_no_question.py",
+      "metadata": {
+        "category": "classification/questions",
+        "description": "Describe a yes/no question for the Questions (JEV) node.",
+        "display_name": "Yes/No Question (JEV)",
+        "icon": "check-circle",
+        "group": "classification"
+      }
+    },
+    {
+      "class_name": "JevPickOneQuestion",
+      "file_path": "griptape_nodes_library/classification/jev_pick_one_question.py",
+      "metadata": {
+        "category": "classification/questions",
+        "description": "Describe a pick-one question for the Questions (JEV) node.",
+        "display_name": "Pick One Question (JEV)",
+        "icon": "list-checks",
+        "group": "classification"
+      }
+    },
+    {
+      "class_name": "JevRateQuestion",
+      "file_path": "griptape_nodes_library/classification/jev_rate_question.py",
+      "metadata": {
+        "category": "classification/questions",
+        "description": "Describe a rating question for the Questions (JEV) node.",
+        "display_name": "Rate Question (JEV)",
+        "icon": "bar-chart-2",
+        "group": "classification"
       }
     }
   ],
