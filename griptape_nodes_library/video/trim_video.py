@@ -13,6 +13,7 @@ from griptape_nodes.files.file import File
 from griptape_nodes.retained_mode.griptape_nodes import logger
 from griptape_nodes.traits.options import Options
 
+from griptape_nodes_library.media import validate_url
 from griptape_nodes_library.utils.ffmpeg_utils import (
     build_video_segment_cmd,
     detect_video_properties,
@@ -24,7 +25,6 @@ from griptape_nodes_library.utils.video_utils import (
     VIDEO_DURATION_BUFFER,
     smpte_to_seconds,
     to_video_artifact,
-    validate_url,
 )
 
 
