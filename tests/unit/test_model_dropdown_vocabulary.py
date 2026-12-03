@@ -36,10 +36,6 @@ MANIFEST_PATH = Path(__file__).resolve().parents[2] / "griptape_nodes_library.js
 # all-nodes sweep below skips them. Neither installs a model-access dropdown.
 _UNCONSTRUCTIBLE_NODE_TYPES = frozenset({"OpenAiPrompt", "SubflowWorkflowNode"})
 
-ENGINE_0_114_ERGO = (
-    "Engine 0.114 offers ergo-1-0 in the Griptape Cloud chat dropdowns; #1166 declares it. Remove when it lands."
-)
-
 
 def _declared_provider_model_ids(node: BaseNode) -> set[str]:
     """The provider model ids of every catalog model this node's manifest entry declares."""
@@ -50,15 +46,7 @@ def _declared_provider_model_ids(node: BaseNode) -> set[str]:
     }
 
 
-@pytest.mark.parametrize(
-    "node_type",
-    [
-        pytest.param(node_type, marks=pytest.mark.xfail(strict=True, reason=ENGINE_0_114_ERGO))
-        if node_type in {"Agent", "GriptapeCloudPrompt"}
-        else node_type
-        for node_type in NODE_TYPES_WITH_MODEL_ACCESS
-    ],
-)
+@pytest.mark.parametrize("node_type", NODE_TYPES_WITH_MODEL_ACCESS)
 def test_every_offered_choice_is_a_declared_provider_model_id(node_type: str) -> None:
     node = _create_node(node_type)
     component = _model_access_component(node)
@@ -109,7 +97,6 @@ def _all_manifest_node_types() -> list[str]:
     )
 
 
-@pytest.mark.xfail(strict=True, reason=ENGINE_0_114_ERGO)
 def test_every_model_dropdown_offers_only_declared_models() -> None:
     """Sweep every node in the manifest, not just `NODE_TYPES_WITH_MODEL_ACCESS`.
 
