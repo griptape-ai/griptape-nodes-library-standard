@@ -152,11 +152,7 @@ def test_mcp_task_default_model_is_one_of_the_models_it_declares() -> None:
         ("GriptapeCloudImage", GRIPTAPE_CLOUD_IMAGE_MODEL_CHOICES),
         ("OpenAiImage", OPENAI_IMAGE_MODEL_CHOICES),
         ("GrokImage", GROK_IMAGE_MODEL_CHOICES),
-        pytest.param(
-            "DescribeImage",
-            DESCRIBE_IMAGE_MODEL_CHOICES,
-            marks=pytest.mark.xfail(strict=True, reason=ENGINE_0_114_CATALOG),
-        ),
+        ("DescribeImage", DESCRIBE_IMAGE_MODEL_CHOICES),
         ("AnthropicPrompt", ANTHROPIC_MODEL_CHOICES),
         ("GrokPrompt", GROK_PROMPT_MODEL_CHOICES),
         ("CoherePrompt", COHERE_PROMPT_MODEL_CHOICES),
