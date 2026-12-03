@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
+
 import pytest
 
 from griptape_nodes_library.video.crop_video import CROP_PARAMETERS, CropVideo
@@ -90,3 +93,27 @@ def test_the_defaults_are_unchanged() -> None:
     assert node.get_parameter_value("crop_size") == "Custom"
     assert node.get_parameter_value("custom_width") == 0
     assert node.get_parameter_value("custom_height") == 0
+
+
+def test_a_rotation_tagged_vertical_video_is_cropped_in_its_displayed_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Stored as 640x360 with a 90 degree rotation tag; ffmpeg decodes it as 360x640.
+    stream = {
+        "width": 640,
+        "height": 360,
+        "r_frame_rate": "30/1",
+        "duration": "2.0",
+        "side_data_list": [{"side_data_type": "Display Matrix", "rotation": 90}],
+    }
+    stdout = json.dumps({"streams": [stream]})
+    monkeypatch.setattr(
+        subprocess, "run", lambda cmd, **_kwargs: subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+    )
+    node = CropVideo(name="test_crop_video")
+    monkeypatch.setattr(node, "_get_ffmpeg_paths", lambda: ("ffmpeg", "ffprobe"))
+    monkeypatch.setattr(node, "_detect_audio_stream", lambda *_args: False)
+    node.set_parameter_value("custom_width", 640)
+    node.set_parameter_value("custom_height", 360)
+
+    cmd = node._build_ffmpeg_command("/tmp/vertical.mp4", "/tmp/out.mp4", 30.0)
+
+    assert "crop=360:360:0:140" in cmd[cmd.index("-vf") + 1]

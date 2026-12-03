@@ -46,6 +46,16 @@ MODEL_CHOICES = [
 # with `frame_count` and `frame_duration_ms`). No other model offers either.
 GPT_IMAGE_2_6_MODELS = frozenset({GPT_IMAGE_2_6_SUNBURST_MODEL_KEY, GPT_IMAGE_2_6_FLARE_MODEL_KEY})
 GIF_OUTPUT_FORMAT = "gif"
+# Only the GPT Image 2.5 and 2.6 models accept the `xhigh` and `max` quality levels; OpenAI rejects
+# them for GPT Image 1, 1.5 and 2.
+GPT_IMAGE_EXTENDED_QUALITY_MODELS = frozenset(
+    {
+        GPT_IMAGE_2_5_SUNBURST_MODEL_KEY,
+        GPT_IMAGE_2_5_FLARE_MODEL_KEY,
+        GPT_IMAGE_2_6_SUNBURST_MODEL_KEY,
+        GPT_IMAGE_2_6_FLARE_MODEL_KEY,
+    }
+)
 
 
 class OpenAiImageGeneration(GriptapeProxyNode):
@@ -80,6 +90,9 @@ class OpenAiImageGeneration(GriptapeProxyNode):
     GPT_IMAGE_2_DEFAULT_CUSTOM_WIDTH: ClassVar[int] = 1024
     GPT_IMAGE_2_DEFAULT_CUSTOM_HEIGHT: ClassVar[int] = 1024
     QUALITY_OPTIONS: ClassVar[list[str]] = ["low", "medium", "high"]
+    EXTENDED_QUALITY_OPTIONS: ClassVar[list[str]] = [*QUALITY_OPTIONS, "xhigh", "max"]
+    # What a quality the new model doesn't offer falls back to: the best level every model has.
+    FALLBACK_QUALITY: ClassVar[str] = "high"
     # Every offered model rejects background="transparent" at the API level.
     BACKGROUND_OPTIONS: ClassVar[list[str]] = ["auto", "opaque"]
     MODERATION_OPTIONS: ClassVar[list[str]] = ["auto", "low"]
@@ -218,9 +231,9 @@ class OpenAiImageGeneration(GriptapeProxyNode):
             ParameterString(
                 name="quality",
                 default_value="medium",
-                tooltip="Output quality",
+                tooltip="Output quality. xhigh and max are only available on the GPT Image 2.5 and 2.6 models.",
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
-                traits={Options(choices=self.QUALITY_OPTIONS)},
+                traits={Options(choices=self._quality_choices_for_model(self.DEFAULT_MODEL))},
             )
 
             ParameterString(
@@ -355,6 +368,12 @@ class OpenAiImageGeneration(GriptapeProxyNode):
             return list(cls.GIF_OUTPUT_FORMAT_OPTIONS)
         return list(cls.OUTPUT_FORMAT_OPTIONS)
 
+    @classmethod
+    def _quality_choices_for_model(cls, model_name: str) -> list[str]:
+        if model_name in GPT_IMAGE_EXTENDED_QUALITY_MODELS:
+            return list(cls.EXTENDED_QUALITY_OPTIONS)
+        return list(cls.QUALITY_OPTIONS)
+
     def _show_image_output_parameters(self, count: int) -> None:
         for i in range(1, self.MAX_IMAGES + 1):
             param_name = "image_url" if i == 1 else f"image_url_{i}"
@@ -362,6 +381,26 @@ class OpenAiImageGeneration(GriptapeProxyNode):
                 self.show_parameter_by_name(param_name)
             else:
                 self.hide_parameter_by_name(param_name)
+
+    def _sync_quality_options_for_model(self, model_name: str) -> None:
+        quality_param = self.get_parameter_by_name("quality")
+        if quality_param is None:
+            return
+
+        choices = self._quality_choices_for_model(model_name)
+
+        existing_traits = quality_param.find_elements_by_type(Options)
+        if existing_traits:
+            quality_param.remove_trait(trait_type=existing_traits[0])
+        quality_param.add_trait(Options(choices=choices))
+
+        current_quality = self.get_parameter_value("quality")
+        if current_quality in choices:
+            return
+
+        # Dropping `xhigh` or `max` to `low` (the first choice) would silently cut quality by a lot.
+        self.set_parameter_value("quality", self.FALLBACK_QUALITY)
+        self.publish_update_to_parameter("quality", self.FALLBACK_QUALITY)
 
     def _sync_output_format_options_for_model(self, model_name: str) -> None:
         output_format_param = self.get_parameter_by_name("output_format")
@@ -466,6 +505,7 @@ class OpenAiImageGeneration(GriptapeProxyNode):
 
     def _react_to_parameter_change(self, param_name: str, value: Any, *, sync_only: bool) -> None:
         if param_name == "model" and isinstance(value, str):
+            self._sync_quality_options_for_model(value)
             self._sync_output_format_options_for_model(value)
             self._sync_gif_settings_visibility(value, self.get_parameter_value("output_format"))
             self._sync_complexity_visibility(value)
