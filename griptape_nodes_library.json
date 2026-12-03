@@ -39,7 +39,7 @@
     "author": "Griptape, Inc",
     "description": "Default nodes for Griptape Nodes",
     "library_version": "0.92.1",
-    "engine_version": "0.114.0",
+    "engine_version": "0.114.1",
     "tags": [
       "Griptape",
       "AI"
@@ -4981,6 +4981,21 @@
               "gtc_o1"
             ]
           }
+        ]
+      }
+    },
+    {
+      "class_name": "Display",
+      "file_path": "griptape_nodes_library/misc/display.py",
+      "metadata": {
+        "category": "misc",
+        "description": "Displays any input: image, video, audio, 3D, text, numbers, lists, or a dictionary",
+        "display_name": "Display",
+        "group": "display",
+        "tags": [
+          "display",
+          "any",
+          "preview"
         ]
       }
     },
