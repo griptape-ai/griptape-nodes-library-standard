@@ -7612,7 +7612,7 @@
       "file_path": "griptape_nodes_library/files/move_files.py",
       "metadata": {
         "category": "files",
-        "description": "Move files and/or directories from source to destination. Implemented as copy + delete. Supports glob patterns and multiple sources.",
+        "description": "Move files and/or directories from source to destination. Each item is moved with a rename, so nothing is copied. Supports glob patterns and multiple sources.",
         "display_name": "Move Files",
         "icon": "ArrowRight",
         "tags": [
