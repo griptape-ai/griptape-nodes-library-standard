@@ -12,6 +12,8 @@ from griptape_nodes.exe_types.node_types import NodeResolutionState
 
 from griptape_nodes_library.video.extract_frames import ExtractFrames
 
+pytestmark = pytest.mark.usefixtures("open_workflow")
+
 
 def _resolved_node() -> ExtractFrames:
     node = ExtractFrames(name="test_extract_frames")

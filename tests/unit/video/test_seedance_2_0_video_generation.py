@@ -33,6 +33,8 @@ from griptape_nodes_library.video.seedance_2_0_video_generation import (
 )
 from griptape_nodes_library.video.seedance_common import normalize_audio_data_uri_subtype
 
+pytestmark = pytest.mark.usefixtures("open_workflow")
+
 
 def _set_parameter_list_values(node: Seedance20VideoGeneration, parameter_name: str, values: list[object]) -> None:
     parameter_list = next(

@@ -239,7 +239,7 @@ class TestGriptapeCloud:
 
     def test_o_series_model_drops_top_p(self) -> None:
         node = _create_node("GriptapeCloudPrompt")
-        node.set_parameter_value("model", "o3")
+        node.set_parameter_value("model", "o3-mini")
 
         assert "top_p" not in _process(node).settings
 
