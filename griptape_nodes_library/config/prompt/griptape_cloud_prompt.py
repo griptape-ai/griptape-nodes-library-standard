@@ -12,7 +12,6 @@ from typing import Any
 from griptape_nodes.drivers.cloud_models import (
     MODEL_CHOICES,
     MODEL_CHOICES_ARGS,
-    O_SERIES_MODELS,
 )
 from griptape_nodes.exe_types.core_types import Parameter
 
@@ -113,8 +112,6 @@ class GriptapeCloudPrompt(BasePrompt):
 
         provider_model_id = self._get_selected_model_id()
         settings = self._common_settings()
-        if provider_model_id in O_SERIES_MODELS:
-            settings.pop("top_p", None)
 
         model_args = next((model["args"] for model in MODEL_CHOICES_ARGS if model["name"] == provider_model_id), {})
         for arg, value in model_args.items():

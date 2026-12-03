@@ -19,6 +19,9 @@ def _publish_workflow_request_handler(request: RequestPayload) -> ResultPayload:
     if not isinstance(request, PublishWorkflowRequest):
         msg = f"Expected PublishWorkflowRequest, got {type(request).__name__}"
         raise TypeError(msg)
+    if request.workflow_name is None:
+        msg = "PublishWorkflowRequest reached the local publisher without a workflow_name"
+        raise ValueError(msg)
     from griptape_nodes_library.publish_workflow.local_publisher import LocalPublisher
 
     publisher = LocalPublisher(
