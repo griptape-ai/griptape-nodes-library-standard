@@ -22,6 +22,8 @@ from griptape_nodes_library.llm.models import override_model
 from griptape_nodes_library.llm.testing import fake_model, text_model
 from griptape_nodes_library.tasks.mcp_task import MCPTaskNode
 
+pytestmark = pytest.mark.usefixtures("open_workflow")
+
 if TYPE_CHECKING:
     from griptape_nodes.exe_types.node_types import BaseNode
     from pydantic_ai.models.function import AgentInfo

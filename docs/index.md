@@ -9,6 +9,7 @@ Every node has a page. It says when to use the node, what it needs to run, and h
 ## Where to start
 
 - **Ask an AI something inside a workflow.** Use [Agent](nodes/agents/Agent.md). Give it rules with [Ruleset](nodes/rules/Ruleset.md), or make it return structured data with [Create Agent Schema](nodes/agents/create_agent_schema.md).
+- **Look at anything.** [Display](nodes/misc/Display.md) shows whatever you connect, with a viewer that fits it, and passes it on unchanged.
 - **Look at an image.** [Load Image](nodes/image/LoadImage.md), then [Display Image](nodes/image/DisplayImage.md). [Compare Images](nodes/image/CompareImages.md) checks two images against each other.
 - **Generate an image.** [Generate Image](nodes/image/GenerateImage.md) makes an image from a prompt with an OpenAI GPT Image model through Griptape Cloud. [OpenAI Image Generation](nodes/image/OpenAiImageGeneration.md) and [Seedream Image Generation](nodes/image/SeedreamImageGeneration.md) are two of the model-specific nodes.
 - **Work with video.** [Load Video](nodes/video/LoadVideo.md), [Trim Video](nodes/video/TrimVideo.md), [Resize Video](nodes/video/ResizeVideo.md), then [Save Video](nodes/video/SaveVideo.md).

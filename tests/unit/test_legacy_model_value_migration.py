@@ -278,7 +278,21 @@ def test_every_legacy_value_migrates_to_an_offered_choice(node_type: str) -> Non
         )
 
 
-@pytest.mark.parametrize("node_type", sorted(EXPLICIT_LEGACY_VALUES))
+@pytest.mark.parametrize(
+    "node_type",
+    [
+        pytest.param(
+            node_type,
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="Engine 0.114.1 stopped offering o1 and o3-mini; #1134 retires them. Remove when it lands.",
+            ),
+        )
+        if node_type == "GriptapeCloudPrompt"
+        else node_type
+        for node_type in sorted(EXPLICIT_LEGACY_VALUES)
+    ],
+)
 def test_specific_historical_values_migrate(node_type: str) -> None:
     """Guards the exact set of legacy values this audit found dropped during migration.
 

@@ -4947,6 +4947,21 @@
       }
     },
     {
+      "class_name": "Display",
+      "file_path": "griptape_nodes_library/misc/display.py",
+      "metadata": {
+        "category": "misc",
+        "description": "Displays any input: image, video, audio, 3D, text, numbers, lists, or a dictionary",
+        "display_name": "Display",
+        "group": "display",
+        "tags": [
+          "display",
+          "any",
+          "preview"
+        ]
+      }
+    },
+    {
       "class_name": "DisplayImage",
       "file_path": "griptape_nodes_library/image/display_image.py",
       "metadata": {
