@@ -16,13 +16,13 @@ from griptape_nodes.drivers.cloud_models import (
 )
 from griptape_nodes.exe_types.core_types import Parameter
 
-from griptape_nodes_library.config.prompt.base_prompt import BasePrompt
+from griptape_nodes_library.config.prompt.base_prompt import TOP_P_TOOLTIP, BasePrompt
 from griptape_nodes_library.llm.model_config import ModelProvider
 from griptape_nodes_library.utils.cloud_credential_utils import (
     missing_credential_message,
     resolve_cloud_api_key,
 )
-from griptape_nodes_library.utils.cloud_legacy_models import CLOUD_LEGACY_MODEL_VALUES
+from griptape_nodes_library.utils.cloud_legacy_models import cloud_legacy_values_for
 
 # --- Constants ---
 
@@ -64,7 +64,9 @@ class GriptapeCloudPrompt(BasePrompt):
 
         # Offer Griptape Cloud's models as a license-filtered dropdown.
         self._install_model_access(
-            model_choices=MODEL_CHOICES, default_model=DEFAULT_MODEL, deprecated_values=CLOUD_LEGACY_MODEL_VALUES
+            model_choices=MODEL_CHOICES,
+            default_model=DEFAULT_MODEL,
+            deprecated_values=cloud_legacy_values_for(MODEL_CHOICES),
         )
 
         self.remove_parameter_element_by_name("seed")
@@ -73,7 +75,9 @@ class GriptapeCloudPrompt(BasePrompt):
         self.remove_parameter_element_by_name("top_k")
 
         # Replace `min_p` with `top_p` for Griptape Cloud.
-        self._replace_param_by_name(param_name="min_p", new_param_name="top_p", default_value=0.9)
+        self._replace_param_by_name(
+            param_name="min_p", new_param_name="top_p", tooltip=TOP_P_TOOLTIP, default_value=0.9
+        )
 
     def after_value_set(self, parameter: Parameter, value: Any) -> None:
         if parameter.name == "model":
