@@ -39,7 +39,7 @@
     "author": "Griptape, Inc",
     "description": "Default nodes for Griptape Nodes",
     "library_version": "0.92.1",
-    "engine_version": "0.114.0",
+    "engine_version": "0.114.1",
     "tags": [
       "Griptape",
       "AI"
@@ -365,18 +365,6 @@
                 "display_name": "o4 mini",
                 "family": "o-series",
                 "provider_model_id": "o4-mini",
-                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
-              },
-              "gtc_o3_mini": {
-                "display_name": "o3 mini",
-                "family": "o-series",
-                "provider_model_id": "o3-mini",
-                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
-              },
-              "gtc_o1": {
-                "display_name": "o1",
-                "family": "o-series",
-                "provider_model_id": "o1",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               },
               "gtc_gpt_image_1": {
@@ -2280,8 +2268,6 @@
               "gtc_gpt_4_1_nano",
               "gtc_gpt_4o",
               "gtc_o4_mini",
-              "gtc_o3_mini",
-              "gtc_o1",
               "gtc_deepseek_v3",
               "gtc_deepseek_r1",
               "gtc_llama_3_3_70b",
@@ -4768,8 +4754,6 @@
               "gtc_gpt_4_1_nano",
               "gtc_gpt_4o",
               "gtc_o4_mini",
-              "gtc_o3_mini",
-              "gtc_o1",
               "gtc_deepseek_v3",
               "gtc_deepseek_r1",
               "gtc_llama_3_3_70b",
@@ -4956,9 +4940,7 @@
               "gtc_gpt_4_1",
               "gtc_gpt_4_1_mini",
               "gtc_gpt_4_1_nano",
-              "gtc_gpt_4o",
-              "gtc_o3_mini",
-              "gtc_o1"
+              "gtc_gpt_4o"
             ]
           }
         ]
