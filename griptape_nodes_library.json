@@ -133,6 +133,17 @@
               }
             }
           },
+          "amazon": {
+            "display_name": "Amazon",
+            "models": {
+              "gtc_ergo_1_0": {
+                "display_name": "Amazon Ergo 1.0",
+                "family": "Ergo",
+                "provider_model_id": "ergo-1-0",
+                "key_support": "REQUIRES_GRIPTAPE_KEY"
+              }
+            }
+          },
           "deepseek": {
             "display_name": "DeepSeek",
             "models": {
@@ -2268,6 +2279,7 @@
               "gtc_gpt_4_1_nano",
               "gtc_gpt_4o",
               "gtc_o4_mini",
+              "gtc_ergo_1_0",
               "gtc_deepseek_v3",
               "gtc_deepseek_r1",
               "gtc_llama_3_3_70b",
@@ -4754,6 +4766,7 @@
               "gtc_gpt_4_1_nano",
               "gtc_gpt_4o",
               "gtc_o4_mini",
+              "gtc_ergo_1_0",
               "gtc_deepseek_v3",
               "gtc_deepseek_r1",
               "gtc_llama_3_3_70b",
