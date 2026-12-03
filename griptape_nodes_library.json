@@ -39,7 +39,7 @@
     "author": "Griptape, Inc",
     "description": "Default nodes for Griptape Nodes",
     "library_version": "0.92.1",
-    "engine_version": "0.108.0",
+    "engine_version": "0.114.1",
     "tags": [
       "Griptape",
       "AI"
@@ -130,6 +130,17 @@
                 "family": "Claude 5",
                 "provider_model_id": "claude-sonnet-5",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              }
+            }
+          },
+          "amazon": {
+            "display_name": "Amazon",
+            "models": {
+              "gtc_ergo_1_0": {
+                "display_name": "Amazon Ergo 1.0",
+                "family": "Ergo",
+                "provider_model_id": "ergo-1-0",
+                "key_support": "REQUIRES_GRIPTAPE_KEY"
               }
             }
           },
@@ -2289,6 +2300,7 @@
               "gtc_o3",
               "gtc_o3_mini",
               "gtc_o1",
+              "gtc_ergo_1_0",
               "gtc_deepseek_v3",
               "gtc_deepseek_r1",
               "gtc_llama_3_3_70b",
@@ -4775,6 +4787,7 @@
               "gtc_o3",
               "gtc_o3_mini",
               "gtc_o1",
+              "gtc_ergo_1_0",
               "gtc_deepseek_v3",
               "gtc_deepseek_r1",
               "gtc_llama_3_3_70b",
@@ -4968,6 +4981,21 @@
               "gtc_o1"
             ]
           }
+        ]
+      }
+    },
+    {
+      "class_name": "Display",
+      "file_path": "griptape_nodes_library/misc/display.py",
+      "metadata": {
+        "category": "misc",
+        "description": "Displays any input: image, video, audio, 3D, text, numbers, lists, or a dictionary",
+        "display_name": "Display",
+        "group": "display",
+        "tags": [
+          "display",
+          "any",
+          "preview"
         ]
       }
     },
@@ -7627,7 +7655,7 @@
       "file_path": "griptape_nodes_library/files/move_files.py",
       "metadata": {
         "category": "files",
-        "description": "Move files and/or directories from source to destination. Implemented as copy + delete. Supports glob patterns and multiple sources.",
+        "description": "Move files and/or directories from source to destination. Each item is moved with a rename, so nothing is copied. Supports glob patterns and multiple sources.",
         "display_name": "Move Files",
         "icon": "ArrowRight",
         "tags": [

@@ -21,7 +21,7 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCalls, FunctionModel
 
 from griptape_nodes_library.llm import models
 from griptape_nodes_library.llm.agent_state import AgentState, messages_from_runs, runs_from_messages
-from griptape_nodes_library.llm.history import history_token_budget, prune_history
+from griptape_nodes_library.llm.history import _estimate_tokens, history_token_budget, prune_history
 from griptape_nodes_library.llm.model_config import (
     USE_NATIVE_TOOLS_OPTION,
     ModelConfig,
@@ -151,8 +151,8 @@ class TestHistoryPruning:
         assert prune_history(messages, budget=10_000) == messages
 
     def test_drops_oldest_runs_first(self) -> None:
-        messages = self._runs(4, 4000)
-        pruned = prune_history(messages, budget=3000)
+        messages = self._runs(4, 400)
+        pruned = prune_history(messages, budget=_estimate_tokens(self._runs(2, 400)))
         assert [run["input"] for run in runs_from_messages(pruned)] == ["q2", "q3"]
 
     def test_keeps_latest_run_over_budget(self) -> None:

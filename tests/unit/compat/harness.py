@@ -36,6 +36,7 @@ from griptape_nodes.retained_mode.events.workflow_events import (
     WorkflowStatus,
 )
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
+from griptape_nodes.retained_mode.runtime.binding import bound_workflow
 from griptape_nodes.serialization.values import decode_value
 from pydantic_ai.messages import (
     BinaryContent,
@@ -294,6 +295,10 @@ async def load(path: Path) -> list[str]:
         logger.removeHandler(handler)
     assert isinstance(result, RunWorkflowFromScratchResultSuccess), result.result_details
     assert result.status == WorkflowStatus.GOOD, result.result_details
+    assert result.workflow_id is not None, result.result_details
+    # The engine runs later requests against the bound workflow. Each test runs in its own task, so
+    # the binding ends with the test.
+    bound_workflow.set(GriptapeNodes().open_workflows.get(result.workflow_id))
     return [r.getMessage() for r in handler.records]
 
 
