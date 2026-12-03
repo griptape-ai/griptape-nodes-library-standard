@@ -6,11 +6,13 @@ import pytest
 from griptape_nodes.retained_mode.events.artifact_events import (
     GetPreviewForArtifactRequest,
     GetPreviewForArtifactResultFailure,
+    GetPreviewForArtifactResultSuccess,
 )
 
 from griptape_nodes_library.lists.select_from_grid import SelectFromGrid
 
 _AHANDLE_TARGET = "griptape_nodes_library.lists.grid_items.GriptapeNodes.ahandle_request"
+_BROWSER_URL_TARGET = "griptape_nodes_library.lists.grid_items.browser_url"
 
 
 @pytest.fixture
@@ -61,6 +63,19 @@ class TestResolvePreviewUrl:
 
         assert url == ""
         ahandle.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_unservable_preview_returns_empty(self, node: SelectFromGrid) -> None:
+        """A preview the static server won't serve gives "", so the caller falls back to the original file."""
+        preview = GetPreviewForArtifactResultSuccess(paths_to_preview="/previews/photo.webp", result_details="ok")
+        with (
+            patch(_AHANDLE_TARGET, new=AsyncMock(return_value=preview)),
+            patch(_BROWSER_URL_TARGET, return_value="") as browser_url,
+        ):
+            url = await node._resolve_preview_url_async("{inputs}/images/photo.png", "Image")
+
+        assert url == ""
+        browser_url.assert_called_once_with("/previews/photo.webp", fallback="")
 
 
 class TestImageItemFullUrl:

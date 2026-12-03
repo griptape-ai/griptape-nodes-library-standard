@@ -12,10 +12,6 @@ from griptape_nodes.retained_mode.events.artifact_events import (
     GetPreviewForArtifactResultSuccess,
 )
 from griptape_nodes.retained_mode.events.project_events import MacroPath
-from griptape_nodes.retained_mode.events.static_file_events import (
-    CreateStaticFileDownloadUrlFromPathRequest,
-    CreateStaticFileDownloadUrlFromPathResultSuccess,
-)
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 
 from griptape_nodes_library.media import browser_url
@@ -308,11 +304,7 @@ class GridItemSerializer:
                     if isinstance(result.paths_to_preview, str)
                     else next(iter(result.paths_to_preview.values()))
                 )
-                url_result = GriptapeNodes.handle_request(
-                    CreateStaticFileDownloadUrlFromPathRequest(file_path=preview_path)
-                )
-                if isinstance(url_result, CreateStaticFileDownloadUrlFromPathResultSuccess):
-                    return url_result.url
+                return browser_url(preview_path, fallback="")
         except Exception:
             pass
         return ""

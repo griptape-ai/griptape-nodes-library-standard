@@ -10,15 +10,12 @@ from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
 from griptape_nodes.exe_types.param_types.parameter_image import ParameterImage
 from griptape_nodes.exe_types.param_types.parameter_int import ParameterInt
 from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
-from griptape_nodes.retained_mode.events.static_file_events import (
-    CreateStaticFileDownloadUrlFromPathRequest,
-    CreateStaticFileDownloadUrlFromPathResultSuccess,
-)
-from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes, logger
+from griptape_nodes.retained_mode.griptape_nodes import logger
 from griptape_nodes.traits.options import Options
 from griptape_nodes.traits.slider import Slider
 from griptape_nodes.traits.widget import Widget
 
+from griptape_nodes_library.media import browser_url
 from griptape_nodes_library.utils.image_utils import extract_image_url, load_pil_from_url
 
 DEFAULT_CANVAS_SIZE = 1000
@@ -369,19 +366,7 @@ class CreateBoundingBox(DataNode):
 
     def _resolve_image_url(self, path: str) -> str:
         """Return a browser-accessible URL for an image path."""
-        if path.startswith(("http://", "https://", "data:")):
-            return path
-
-        try:
-            result = GriptapeNodes.handle_request(CreateStaticFileDownloadUrlFromPathRequest(file_path=path))
-        except Exception as e:
-            logger.warning("%s: could not create a static file URL for %r: %s", self.name, path, e)
-            return path
-        if not isinstance(result, CreateStaticFileDownloadUrlFromPathResultSuccess):
-            logger.warning("%s: could not create a static file URL for %r: %s", self.name, path, result.result_details)
-            return path
-
-        return result.url
+        return browser_url(path)
 
     def _image_info(self) -> ImageInfo | None:
         """Size and widget URL of the connected image. Loaded once, until input_image changes."""

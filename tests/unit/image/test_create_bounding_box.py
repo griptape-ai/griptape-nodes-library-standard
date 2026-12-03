@@ -6,11 +6,6 @@ from unittest.mock import MagicMock
 
 import pytest
 from griptape_nodes.exe_types.core_types import ParameterMode
-from griptape_nodes.retained_mode.events.static_file_events import (
-    CreateStaticFileDownloadUrlFromPathRequest,
-    CreateStaticFileDownloadUrlFromPathResultSuccess,
-    CreateStaticFileDownloadUrlResultFailure,
-)
 
 from griptape_nodes_library.image.create_bounding_box import (
     ARRAY_ORDER_PRESETS,
@@ -539,42 +534,19 @@ class TestImageLoading:
 
 
 class TestResolveImageUrl:
-    @pytest.fixture
-    def requests(self, monkeypatch: pytest.MonkeyPatch) -> list[CreateStaticFileDownloadUrlFromPathRequest]:
-        sent: list[CreateStaticFileDownloadUrlFromPathRequest] = []
-
-        def fake_handle_request(request: CreateStaticFileDownloadUrlFromPathRequest) -> object:
-            sent.append(request)
-            if request.file_path.startswith("missing"):
-                return CreateStaticFileDownloadUrlResultFailure(error="not found", result_details="not found")
-            return CreateStaticFileDownloadUrlFromPathResultSuccess(
-                url=f"http://localhost/static/{request.file_path}", result_details="ok"
-            )
-
-        monkeypatch.setattr(
-            "griptape_nodes_library.image.create_bounding_box.GriptapeNodes.handle_request", fake_handle_request
-        )
-        return sent
-
-    @pytest.mark.parametrize(
-        "url", ["http://example.com/a.png", "https://example.com/a.png", "data:image/png;base64,AA"]
-    )
-    def test_urls_are_returned_without_asking_the_engine(
-        self, node: CreateBoundingBox, requests: list[CreateStaticFileDownloadUrlFromPathRequest], url: str
+    def test_path_goes_through_the_shared_browser_url_helper(
+        self, node: CreateBoundingBox, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        assert node._resolve_image_url(url) == url
-        assert requests == []
+        calls: list[str] = []
 
-    def test_path_is_handed_to_the_engine_as_given(
-        self, node: CreateBoundingBox, requests: list[CreateStaticFileDownloadUrlFromPathRequest]
-    ) -> None:
+        def fake_browser_url(location: str) -> str:
+            calls.append(location)
+            return f"http://localhost/static/{location}"
+
+        monkeypatch.setattr("griptape_nodes_library.image.create_bounding_box.browser_url", fake_browser_url)
+
         assert node._resolve_image_url("{outputs}/a.png") == "http://localhost/static/{outputs}/a.png"
-        assert [request.file_path for request in requests] == ["{outputs}/a.png"]
-
-    def test_failure_falls_back_to_the_path(
-        self, node: CreateBoundingBox, requests: list[CreateStaticFileDownloadUrlFromPathRequest]
-    ) -> None:
-        assert node._resolve_image_url("missing.png") == "missing.png"
+        assert calls == ["{outputs}/a.png"]
 
 
 class TestValidation:
