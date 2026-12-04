@@ -10,7 +10,7 @@ from griptape_nodes.exe_types.param_components.artifact_url.public_artifact_url_
     PublicArtifactUrlParameter,
 )
 
-from griptape_nodes_library.media import coerce_media_url_or_data_uri, is_public_https_domain_url
+from griptape_nodes_library.media import MediaKind, coerce_media_url_or_data_uri, is_public_https_domain_url
 from griptape_nodes_library.media.public_urls import adelete_uploaded_artifacts
 
 if TYPE_CHECKING:
@@ -106,28 +106,37 @@ class PublicVideoUrlMixin:
     async def _upload_video_to_public_url(self, video_input: Any) -> str | None:
         """Upload the video to Griptape Cloud and return a public URL, or None to fall back.
 
+        See `_upload_media_to_public_url`.
+        """
+        return await self._upload_media_to_public_url(video_input, kind="video")
+
+    async def _upload_media_to_public_url(self, media_input: Any, *, kind: MediaKind) -> str | None:
+        """Upload a video or image to Griptape Cloud and return a public URL, or None to fall back.
+
         Already-public remote https URLs pass through unchanged (LTX fetches them directly).
         Local paths, ``data:`` URIs, and localhost URLs are uploaded via a transient
-        ``PublicArtifactUrlParameter``. Returns None (and logs a warning) if the upload can't
-        be performed so the caller falls back to base64.
+        ``PublicArtifactUrlParameter`` of the matching artifact type. The upload is tracked in
+        ``_pending_video_uploads``, whatever its kind, so ``_cleanup_video_uploads`` deletes it. Returns
+        None (and logs a warning) if the upload can't be performed so the caller falls back to base64.
         """
-        video_value = coerce_media_url_or_data_uri(video_input, kind="video")
-        if not video_value:
+        media_value = coerce_media_url_or_data_uri(media_input, kind=kind)
+        if not media_value:
             return None
-        if is_public_https_domain_url(video_value):
-            return video_value
+        if is_public_https_domain_url(media_value):
+            return media_value
 
         # The scratch parameter is a transient, worker-local helper that only exists to feed the
         # upload (PublicArtifactUrlParameter reads its value locally). Its name is unique per
         # call and it is removed in _cleanup_video_uploads before the run ends.
-        scratch_name = f"_video_upload_{uuid4().hex}"
+        scratch_name = f"_{kind}_upload_{uuid4().hex}"
+        artifact_type = f"{kind.capitalize()}UrlArtifact"
         try:
             helper = PublicArtifactUrlParameter(
                 node=self,  # type: ignore[arg-type]
                 artifact_url_parameter=Parameter(
                     name=scratch_name,
-                    input_types=["VideoUrlArtifact"],
-                    type="VideoUrlArtifact",
+                    input_types=[artifact_type],
+                    type=artifact_type,
                     default_value="",
                     tooltip="",
                     allowed_modes={ParameterMode.PROPERTY},
@@ -137,12 +146,13 @@ class PublicVideoUrlMixin:
             )
             helper.add_input_parameters()
             self._pending_video_uploads.append((helper, scratch_name))
-            self.set_parameter_value(scratch_name, video_value)  # type: ignore[attr-defined]
+            self.set_parameter_value(scratch_name, media_value)  # type: ignore[attr-defined]
             return await helper.aget_public_url_for_parameter()
         except Exception as e:  # noqa: BLE001 - any upload failure should degrade to base64
             logger.warning(
-                "%s: public-URL upload failed, falling back to base64: %s",
+                "%s: public-URL %s upload failed, falling back to base64: %s",
                 self.name,  # type: ignore[attr-defined]
+                kind,
                 e,
             )
             return None

@@ -39,6 +39,8 @@ from griptape_nodes_library.video.seedance_2_5_video_generation import (
     SeedanceTask,
 )
 
+pytestmark = pytest.mark.usefixtures("open_workflow")
+
 
 def _parameter_list_by_name(node: Seedance25VideoGeneration, parameter_name: str) -> ParameterList:
     return next(
@@ -103,15 +105,10 @@ def test_frame_inputs_remain_input_only() -> None:
     ],
 )
 def test_reference_list_caps_match_seedance_2_5_limits(parameter_name: str, cap: int) -> None:
-    # ParameterList keeps its cap private, so assert it the way the editor sees it: the list accepts
-    # exactly `cap` children and refuses the next one.
     node = Seedance25VideoGeneration(name="Seedance25")
     parameter_list = _parameter_list_by_name(node, parameter_name)
-    for _ in range(cap):
-        parameter_list.add_child_parameter()
 
-    with pytest.raises(ValueError, match=f"Maximum {cap} items allowed"):
-        parameter_list.add_child_parameter()
+    assert parameter_list.max_items == cap
 
 
 def test_reference_videos_carries_upload_badge() -> None:

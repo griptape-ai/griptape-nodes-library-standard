@@ -10,6 +10,270 @@ the `library_version` in `griptape_nodes_library.json`.
 
 <!-- Entries go in changelog.d/, one file each. See changelog.d/README.md. -->
 
+## [0.92.1] - 2026-12-02
+
+### Added
+
+- `Create Bounding Box` lets you draw and adjust a box on a canvas, using a connected image as the
+  background and optionally matching the canvas to its size. The coordinates update as you edit and
+  are ready to use in prompts or `Add Bounding Boxes`. The box turns red when its coordinates are
+  invalid for the current canvas, and connected outputs keep their last valid values until the box
+  is valid again.
+- `Questions (JEV)` asks several questions about the same text and images in one JEV call, so the
+  context is billed once. Add questions with `+ Yes/No`, `+ Pick One` or `+ Rate`, or connect
+  `Yes/No Question (JEV)`, `Pick One Question (JEV)` or `Rate Question (JEV)` nodes. `answers` holds
+  each answer under the question's `Name`; `details` adds probabilities and confidence.
+  [#743](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/743)
+- The JEV question nodes accept JSON in their question text, `Yes means` and `No means`, Pick One
+  option descriptions and Rate levels. A JSON object or array reaches JEV as a structured value, so a
+  Pick One option can carry a rubric such as `Lighting: {"what": ..., "not_for": ...}` that sharpens
+  the line between options. Plain text and invalid JSON are sent as text, as before.
+  [#1026](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1026)
+- `Kling Text to Video`, `Kling Image to Video` and `Kling Omni Video` offer `4k` for Kling 4.0,
+  and a **dynamic_range** option for HDR at 1080p and 4k, for an extra per-second fee. Kling 4.0
+  Flash stays 720p.
+  [#996](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/996)
+- `LTX Video Compositing` and `LTX Shot Edit` run LTX's new VFX endpoints. Compositing blends an
+  element placed over background footage into the shot, and Shot Edit carries the edits from up to
+  three edited still frames across a clip.
+  [#1147](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1147)
+- OpenAI Image Generation offers `xhigh` and `max` for `quality` on the GPT Image 2.5 and 2.6
+  models. GPT Image 1, 1.5 and 2 still offer `low`, `medium` and `high`, and switching to one of
+  them from `xhigh` or `max` sets `quality` to `high`.
+  [#1017](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1017)
+
+### Changed
+
+- **Breaking:** `Json Replace` and `Yaml Replace` fail with an error naming the path when it runs
+  into a value that is not a mapping, list or null, such as `a.b` on `a: 1`, or when a part has
+  more than one list index, such as `a[0][1]`. They used to pass the input through unchanged, or
+  write to a key named `a[0]`. Fix the path, or the input, to match the data.
+  [#1033](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1033)
+
+### Fixed
+
+- **Breaking:** Crop Video fails before the run when the crop size is 0, including at its default
+  settings, instead of re-encoding the full frame. A `crop_size` that isn't a preset or a
+  `WIDTHxHEIGHT` size above 0 fails the same way. A saved workflow that relied on the full frame
+  now stops at this node: set `custom_width` and `custom_height` above 0, drag a crop area in the
+  editor, or choose a `crop_size` preset.
+  [#1041](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1041)
+- **Breaking:** Extend Canvas `upscale_factor` scales the image and the custom margins along with
+  the canvas, so the image fills the same share of the result at every factor. Saved workflows with
+  a factor other than 1 give a different image: the image is larger above 1 and smaller below 1. To
+  keep the image at its original size, set the factor to 1, choose `custom`, and set the margins to
+  the space you want around the image. `upscale_factor` must be greater than 0, and the
+  `canvas_mask` tooltip says the extended area is white, or transparent on a transparent background.
+  [#1065](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1065)
+- **Breaking:** `Image Blend Compositor` saves in its `output_format` instead of always PNG. The
+  default `auto` keeps the base image's format, or PNG when that format can't be written, so a JPEG
+  base image now gives a JPEG output with transparency flattened onto white. Set `output_format` to
+  `PNG` to keep the old output.
+  [#1060](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1060)
+- **Breaking:** To JSON and JSON Input output the parsed object, list or value instead of JSON text,
+  and fail with an error when the input text isn't JSON instead of outputting an empty string. Blank
+  text gives an empty value. Display JSON outputs an object for malformed JSON it repairs, shows
+  plain text as YAML, and fails with an error when the text is neither. A workflow that passed the
+  text output on as text needs a To Text node after it.
+  [#1071](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1071)
+- **Breaking:** Math Expression with five or more variables reads `e` as the `e` variable, not
+  Euler's number. A saved workflow that uses `e` for Euler's number with five or more variables
+  now gets the variable's value; write `exp(1)` instead.
+  [#1080](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1080)
+- **Breaking:** `Qwen Image Edit` refuses to run with more than three images connected to
+  `Images to Edit`, the most `qwen-image-3.0` accepts. A saved workflow with four to six images
+  stops before the run; disconnect the extras to run it again.
+  [#1052](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1052)
+- **Breaking:** `Random Text` with empty `input_text` and `selection_type` set to `character` or
+  `word` follows `seed`, so the same seed gives the same result. Workflows that relied on a new value
+  each run should turn on `randomize_seed`.
+  [#1074](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1074)
+- **Breaking:** `Rodin 3D Generation` fails before the run when **Bounding Box** isn't three whole
+  numbers from 1 to 2048. Before, decimals were rounded down and other input was dropped without a
+  message. A saved workflow with a decimal or malformed box now stops with an error: enter three
+  whole numbers such as `100,200,300`.
+  [#1049](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1049)
+- **Breaking:** `Rodin 3D Generation` fails before the run when more than 5 **Input Images** are
+  connected. Before, it sent the first 5 and dropped the rest without a message. A saved workflow
+  with 6 or more images now stops with an error: remove images until 5 remain.
+  [#966](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/966)
+- **Breaking:** `Search Replace Text` inserts `replacement_text` exactly as typed when `use_regex`
+  is off, so Windows paths and other backslashes come through unchanged. A workflow that relied on
+  `\n` becoming a newline in plain mode now gets a literal `\n`; turn on `use_regex` for escapes.
+  With `use_regex` on, an invalid pattern or group reference fails the node with an error instead of
+  returning the input unchanged.
+  [#1072](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1072)
+- Add Overlay keeps the base video's audio. The result was silent before, even when the base had
+  sound.
+  [#1063](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1063)
+- Add To List no longer shows `skip_empty_values` as an output. The toggle stays on the node and
+  can still be connected as an input. A saved workflow that connected from that output loses the
+  connection when it loads.
+  [#1077](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1077)
+- Agent and Griptape Cloud Prompt load again on an engine that no longer offers `o3`, `o4-mini`,
+  `gpt-5.2-chat` or `gemini-3.5-flash`.
+- `Aspect Ratio` labels its `5:7`, `12:13`, `13:14`, `14:15` and `15:16` presets portrait, matching
+  the shape they produce, and drops five presets that repeated another ratio (`10:16`, `12:16`,
+  `16:12`, `18:9`, `9:18`). Saved workflows using an old name load with the preset of the same ratio.
+  [#1048](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1048)
+- `Audio Details` reads audio with the FFmpeg bundled with the library, so it works without FFmpeg
+  installed. When the audio can't be read, the node fails with the reason instead of reporting 0
+  and `UNKNOWN` as if the clip were empty.
+  [#1058](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1058)
+- `Change Speed` keeps the audio in sync with the picture when `speed` is above 2.0 or below 0.5.
+  The audio was sped up 4x or slowed to 0.25x at every speed outside that range.
+  [#1061](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1061)
+- `Compare Numbers` defaults `evaluate` to `A == B`, so a new node compares A and B without opening
+  the dropdown first.
+  [#1038](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1038)
+- Concatenate Videos saves the joined video instead of failing after ffmpeg finishes. It has an
+  `output_file` setting (default `concatenated.mp4`) whose extension follows `output_format`.
+  [#1059](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1059)
+- `remove_blank` and `remove_duplicates` on Create List, Create Image List and the other typed
+  create list nodes work on items that aren't text. `remove_blank` drops missing items and blank
+  text, and `remove_duplicates` keeps the first copy of each item in its original order. Images
+  count as duplicates when they share a URL.
+  [#1032](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1032)
+- Evaluate Text Result keeps `score` between 0 and 1 when the model scores outside 0 to 10, and the
+  `Examples` tooltip describes the preset picker.
+  [#1073](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1073)
+- `Extract Audio` and `Extract Last Frame` fill `was_successful` and `result_details` after a run,
+  and a failure such as a missing file or a video with no audio goes to a connected failure output
+  instead of stopping the workflow.
+  [#1068](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1068)
+- `Extract Frames` and `Extract Last Frame` work with newer ffmpeg releases that dropped the
+  `-vsync` option, and an `Extract Frames` failure shows ffmpeg's error instead of its version
+  banner.
+  [#1130](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1130)
+- `Flux 3 Video Edit` and `Flux 3 Video Upscale` stop before the run when the input video's base64-encoded
+  data URI is over the 50 MiB request limit (about 37.5 MiB of MP4), instead of sending it.
+  https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1052
+- Gemini Omni Flash Generation fails before submitting when a reference image or the deprecated
+  `image` can't be loaded, instead of dropping it and sending a different, still-billed request.
+  [#1036](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1036)
+- `Get Index of Item` returns `-1` when `item` is not in the list instead of failing.
+  `Remove From List` outputs the list unchanged when `item` is not in it, and reports that `index`
+  or `item` must be set when the one in use is empty.
+  [#1069](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1069)
+- Image Bash raises an error naming the unknown `canvas_size` value, such as a stale saved one, and
+  listing the valid ones, instead of failing with `KeyError: 'HD'`.
+  [#1067](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1067)
+- `Image Blend Compositor`'s `logical_and`, `logical_or` and `logical_xor` modes threshold both
+  images to black and white at mid-gray and combine them, instead of failing or returning the blend
+  image. `exclusion` is a true exclusion blend instead of failing.
+  [#1060](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1060)
+- `Image Blend Compositor` modes other than `normal` cover the whole base image when the blend
+  image is centered. Before, the resized result was offset by the original blend image's centering,
+  so part of the base showed through unblended and the rest was cropped.
+  [#1060](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1060)
+- `quality` sets the JPEG and WEBP compression in `Resize Image`, `Flip Image`, `Rotate Image`,
+  `Adjust Image EQ`, `Adjust Image Levels`, `Bloom Effect`, `Gaussian Blur Image`,
+  `Grayscale Image`, and `Add Bounding Boxes`. Its default of 95 now applies, so JPEG and WEBP
+  outputs left at the default come out larger than before. `Crop Image` writes WEBP lossy at its
+  `output_quality`; pick PNG for lossless output.
+  [#1064](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1064)
+- `Get Index of Item`, `Get List Contains Item` and `Replace In List` treat `0`, empty text and
+  `False` as real values, so searching a list for `0` finds it and replacing with `0` works.
+  [#1070](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1070)
+- `List to Dict Keys` keeps values typed into `KeyValuePairs` when `keys` contains blanks or repeats
+  and `optional_values` is partly filled. With `maintain_duplicates` off, a repeated key keeps its
+  provided value instead of being reset to empty by a later occurrence.
+  [#1046](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1046)
+- `Load GLTF` accepts an empty `gltf` value, a path, or a GLTF artifact without raising an error.
+  Setting `gltf` to a value without a snapshot clears `image`.
+  [#1037](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1037)
+- Math Expression evaluates `atan2`, `log10`, `log2`, and `pi` instead of returning `0`, including
+  with implicit multiplication such as `2pi`, `a pi`, and `3log(a)`.
+  [#1080](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1080)
+- `MiniMax Hailuo Video Generation`: choosing a model now selects its default **resolution** when
+  the current one isn't offered, so picking Hailuo 2.3 Fast no longer fails on the first run. A
+  duration the model doesn't offer, such as 10 s on Hailuo 2.3 Fast, is no longer sent to MiniMax, and
+  unsupported durations and resolutions are reported before the run starts.
+  [#1042](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1042)
+- Tooltips describe what the parameters do: `midtones` on Adjust Image Levels (values above 1.0
+  lighten), `top_p` and `p` on the prompt model nodes, `input_image` and `channel` on Apply Mask,
+  `output` on Describe Image, `agent`, `prompt`, `enhance_prompt` and `output` on Generate Image,
+  `instruction` on Askulator, and `direction` on Flip Video, which also offers `both`.
+  [#1078](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1078)
+- Ollama Prompt keeps a real model name in `model` when the Ollama server isn't running, and the
+  run stops with an error saying the server can't be reached. The model list no longer offers a
+  "Refresh Models..." entry; use the refresh button next to `model`.
+  [#1034](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1034)
+- OmniHuman Video Generation leaves `prompt`, `seed`, and `fast_mode` out of the request on
+  OmniHuman 1.0, where they are hidden, and no longer sends a seed of `-1` on OmniHuman 1.5.
+  [#1050](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1050)
+- OmniHuman Subject Detection reads the detection result whether or not the provider response is
+  wrapped, no longer fails with a `TypeError` when the response carries no `resp_data`, and fails
+  the node, naming the provider status, when detection did not finish or reported no status. A
+  `provider_response` that can't be parsed fails the node with the parse error.
+  [#1035](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1035)
+- OpenAI Image Generation shows `style` for DALL-E 3, the only model that uses it, and hides it
+  for GPT Image 1 and DALL-E 2.
+  [#1075](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1075)
+- `Qwen Image Edit` generates one edited image per run however many images are connected to
+  `Images to Edit`, rather than one per input image when only one could be output and the rest
+  were billed and discarded.
+  [#1052](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1052)
+- Random Number keeps results within a range whose maximum is 0, such as -10 to 0, instead of
+  treating that maximum as 100. The `maximum` tooltip now says it is inclusive in both modes.
+  [#1039](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1039)
+- `Json Replace` and `Yaml Replace` write the value when the path ends in a list index, such as
+  `items[0]`, and when a list index past the end is followed by a key, such as `items[2].title`.
+  The list is padded with nulls up to the index.
+  [#1033](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1033)
+  [#1081](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1081)
+- `Rescale Image` keeps every side at least 1 pixel in percentage, width, and height modes, so a
+  small image or scale no longer fails with `height and width must be > 0`.
+  [#1066](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1066)
+- Resolve Macro Path and Resolve Macro Paths return URLs and filenames with braces unchanged, so a
+  URL is no longer turned into a bogus local path and a filename like `notes {draft}.txt` no longer
+  fails the run.
+  [#1043](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1043)
+- Add RGB Shift runs with the tear effect on and an output frame rate other than `auto`.
+  [#1062](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1062)
+- `Seedance Video Generation` sends resolution, ratio, duration, and camera-fixed only as request
+  settings, so the prompt the model sees is the text you typed, without flags appended.
+  [#1052](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1052)
+- Sort List sorts text holding a malformed JSON list, such as `[3, 1, 2` or `[3,1,2,`, instead of
+  returning an empty list.
+  [#1045](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1045)
+- `Scrape Web`, `Search Web`, `Date and Time`, `Summarize Text`, `Askulator`, `Evaluate Text Result`
+  and `Random Text` (when it writes a sentence or paragraph) stop before the run when neither a
+  Griptape Nodes license nor `GT_CLOUD_API_KEY` is set, instead of failing during the model call.
+  [#1076](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1076)
+- Temp Filename fails when `directory` doesn't exist or isn't a folder, or the name can't be
+  generated, instead of putting the error text in `filename`. The `suffix` tooltip now says the
+  suffix comes before the extension.
+  [#1047](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1047)
+- Trim Video and Split Video cut at the requested frame on 30 and 60 fps videos. They were treated
+  as drop-frame NTSC, so timecode cuts landed up to two frames off. Frame-range cuts no longer drop
+  or add a frame at either end, and a time whose seconds end in .9995 or more no longer cuts almost
+  a second early.
+  [#1028](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1028)
+  [#1021](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1021)
+- `Tripo Text to 3D` and `Tripo Image to 3D` show the missing-secret message when
+  `api_key_provider` is switched to your own key and no Tripo key is set, as `Tripo Multiview to 3D`
+  already did. The `pbr` tooltip on all three Tripo nodes no longer claims it forces `texture` on.
+  [#1051](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1051)
+- Veo 3 Video Generation refuses to run when `resolution` is 1080p or `reference images` are
+  connected and `duration_seconds` is not 8, or when `reference images` are connected with Veo 3.1
+  Fast. The 1080p case used to send the request anyway; the reference-image cases failed partway
+  through the run instead of before it.
+  [#1052](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1052)
+- Crop Video, Add Overlay, Add Film Grain, Concatenate Videos, and Combine Masks Video size
+  rotation-tagged vertical videos by their displayed frame, so crops, overlays, and joins on phone
+  clips land where expected. Get Video Metadata reports the displayed width, height, and aspect ratio.
+  [#1145](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1145)
+- WAN Reference to Video Generation shows Reference Video 2 once Reference Video 1 is connected or set, and
+  Reference Video 3 once Reference Video 2 is, so a second and third reference video can be used.
+  [#1040](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1040)
+- The Workflow Node now says why its workflow could not be loaded, such as the workflow nesting
+  itself deeper than `max_workflow_recursion_depth`, instead of only "Failed to load subflow".
+  [#5665](https://github.com/griptape-ai/griptape-nodes-engine/issues/5665)
+- Write Image Metadata's unsupported-format error lists every supported format, WEBP included, and
+  its description covers JPEG, TIFF, MPO and WEBP as well as PNG.
+  [#1044](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1044)
+
 ## [0.92.0] - 2026-11-24
 
 ### Added
@@ -273,7 +537,8 @@ the `library_version` in `griptape_nodes_library.json`.
   old look.
   [#888](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/888)
 
-[Unreleased]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.92.0...HEAD
+[Unreleased]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.92.1...HEAD
+[0.92.1]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.92.0...v0.92.1
 [0.92.0]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.91.1...v0.92.0
 [0.91.1]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.91.0...v0.91.1
 [0.91.0]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.90.3...v0.91.0

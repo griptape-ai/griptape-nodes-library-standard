@@ -101,7 +101,7 @@ def _node_metadata_result(owner: SubflowWorkflowNode, request: Any) -> Any:
         return GetNodeMetadataResultSuccess(metadata=owner.metadata, result_details="stubbed")
     if isinstance(request, SetNodeMetadataRequest):
         owner.metadata.update(request.metadata)
-        return SetNodeMetadataResultSuccess(result_details="stubbed")
+        return SetNodeMetadataResultSuccess(result_details="stubbed", altered_workflow_state=True)
     return None
 
 
@@ -525,7 +525,7 @@ def _install_legacy_env(
             flow = flows.get(request.flow_name) if request.flow_name is not None else None
             if flow is not None:
                 flow.metadata.update(request.metadata)
-            return SetFlowMetadataResultSuccess(result_details="stubbed")
+            return SetFlowMetadataResultSuccess(result_details="stubbed", altered_workflow_state=True)
         return None
 
     monkeypatch.setattr(GriptapeNodes, "handle_request", _handle)
