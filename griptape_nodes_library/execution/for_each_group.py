@@ -37,8 +37,8 @@ class ForEachGroupNode(BaseIterativeNodeGroup):
     'run_in_order' property, and can execute locally, in a private subprocess,
     or via cloud services depending on the 'execution_environment' setting.
 
-    Note: skip_iteration and break_loop are only available in sequential mode
-    (Run Group Items One at a Time). They are hidden in parallel mode.
+    Note: skip_iteration is available in both modes. break_loop is only available in sequential
+    mode (Run Group Items One at a Time) and is hidden in parallel mode.
     """
 
     def __init__(
