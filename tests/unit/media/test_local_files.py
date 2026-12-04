@@ -1,3 +1,4 @@
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -37,8 +38,48 @@ def test_lookup_error_is_logged_not_raised(monkeypatch: pytest.MonkeyPatch, capl
         raise RuntimeError(msg)
 
     monkeypatch.setattr(local_files.File, "resolve", boom)
-    assert browser_url("{outputs}/clip.wav") == "{outputs}/clip.wav"
+    with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
+        assert browser_url("clip.wav", node_name="Trim Audio") == "clip.wav"
     assert "no project" in caplog.text
+    assert "Trim Audio: " in caplog.text
+
+
+def test_warn_false_logs_at_debug(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setattr(local_files.GriptapeNodes, "handle_request", lambda *_: SimpleNamespace(result_details="no"))
+    with caplog.at_level(logging.DEBUG, logger="griptape_nodes"):
+        assert browser_url("{outputs}/clip.wav", fallback="", warn=False) == ""
+    assert [record.levelno for record in caplog.records] == [logging.DEBUG]
+
+
+def _capture_requests(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    sent: list[str] = []
+
+    def fake_handle_request(request: object) -> object:
+        sent.append(request.file_path)  # type: ignore[attr-defined]
+        return SimpleNamespace(result_details="no")
+
+    monkeypatch.setattr(local_files.GriptapeNodes, "handle_request", fake_handle_request)
+    return sent
+
+
+@pytest.mark.usefixtures("resolve_to_abs")
+def test_macro_path_is_handed_to_the_engine_as_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = _capture_requests(monkeypatch)
+    browser_url("{outputs}/clip.wav")
+    assert sent == ["{outputs}/clip.wav"]
+
+
+@pytest.mark.usefixtures("resolve_to_abs")
+@pytest.mark.parametrize("location", ["clip.wav", "photo{1.wav"])
+def test_plain_path_is_resolved_before_the_engine_sees_it(monkeypatch: pytest.MonkeyPatch, location: str) -> None:
+    sent = _capture_requests(monkeypatch)
+    browser_url(location)
+    assert sent == ["/abs/clip.wav"]
+
+
+@pytest.mark.parametrize(("fallback", "expected"), [(None, ""), ("x", "x")])
+def test_non_string_location_returns_the_fallback(fallback: str | None, expected: str) -> None:
+    assert browser_url(b"bytes", fallback=fallback) == expected
 
 
 @pytest.mark.parametrize(

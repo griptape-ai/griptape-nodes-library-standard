@@ -366,7 +366,7 @@ class CreateBoundingBox(DataNode):
 
     def _resolve_image_url(self, path: str) -> str:
         """Return a browser-accessible URL for an image path."""
-        return browser_url(path)
+        return browser_url(path, node_name=self.name)
 
     def _image_info(self) -> ImageInfo | None:
         """Size and widget URL of the connected image. Loaded once, until input_image changes."""

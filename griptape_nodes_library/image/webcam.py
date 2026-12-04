@@ -250,7 +250,7 @@ class Webcam(DataNode):
         return [ImageUrlArtifact(item["_path"]) for item in items if item.get("_path")]
 
     def _resolve_url(self, path: str) -> str:
-        return browser_url(path)
+        return browser_url(path, node_name=self.name)
 
     # ── Run ───────────────────────────────────────────────────────────────────
 

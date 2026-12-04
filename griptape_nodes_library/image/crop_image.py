@@ -202,7 +202,7 @@ class CropImage(ControlNode):
     def _resolve_image_url(self, artifact: Any) -> str:
         """Return a browser-accessible URL for an image artifact."""
         raw = artifact if isinstance(artifact, str) else (getattr(artifact, "value", "") or "")
-        return browser_url(raw)
+        return browser_url(raw, node_name=self.name)
 
     # ── Widget ─────────────────────────────────────────────────────────────────
 

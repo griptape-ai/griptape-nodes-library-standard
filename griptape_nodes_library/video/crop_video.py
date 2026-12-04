@@ -185,7 +185,7 @@ class CropVideo(BaseVideoProcessor):
     # ── Widget sync ────────────────────────────────────────────────────────────
 
     def _resolve_video_url(self, artifact: Any) -> str:
-        return browser_url(getattr(artifact, "value", "") or "")
+        return browser_url(getattr(artifact, "value", "") or "", node_name=self.name)
 
     def _push_video_to_widget(self) -> None:
         """Give the editor widget the video and its size. The crop settings reach it from their own parameters."""
@@ -277,7 +277,7 @@ class CropVideo(BaseVideoProcessor):
             vw = existing.get("video_width") or 0
             vh = existing.get("video_height") or 0
             total_frames = existing.get("total_frames") or 0
-        url = browser_url(path, fallback="")
+        url = browser_url(path, fallback="", node_name=self.name)
         new_dict = {
             **existing,
             "video_url": url,

@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 from urllib.parse import urlparse
 
+from griptape_nodes.common.macro_parser import MacroSyntaxError, ParsedMacro
 from griptape_nodes.files.file import File
 from griptape_nodes.retained_mode.events.static_file_events import (
     CreateStaticFileDownloadUrlFromPathRequest,
@@ -13,7 +14,7 @@ from griptape_nodes.retained_mode.events.static_file_events import (
 )
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 
-__all__ = ["browser_url", "validate_url"]
+__all__ = ["BROWSER_URL_PREFIXES", "browser_url", "validate_url"]
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -35,24 +36,49 @@ def validate_url(url: str) -> bool:
         return False
 
 
-def browser_url(location: str, *, fallback: str | None = None) -> str:
+def browser_url(
+    location: object,
+    *,
+    fallback: str | None = None,
+    node_name: str | None = None,
+    warn: bool = True,
+) -> str:
     """Return a URL a widget in the browser can load for a file path, macro path, or URL.
 
-    http, https, and data URLs pass through unchanged. Anything else is resolved and handed to the
-    static server. When the static server gives no URL, returns `fallback`, or `location` itself
-    when no fallback is given, and logs a warning rather than raising.
+    http, https, and data URLs pass through unchanged. A macro path goes to the static server as it
+    is, so the engine resolves it for the request's workflow; any other path is resolved first.
+    When the static server gives no URL, returns `fallback`, or `location` itself when no fallback
+    is given, and logs rather than raising. `node_name` names the node in the log message; pass
+    `warn=False` to log at debug level, for callers that look up many files at once.
+
+    A location that is not a string has no URL, so it returns `fallback`, or "" when none is given.
     """
+    if not isinstance(location, str):
+        return "" if fallback is None else fallback
     if not location or location.startswith(BROWSER_URL_PREFIXES):
         return location
     default = location if fallback is None else fallback
+    log = logger.warning if warn else logger.debug
+    prefix = f"{node_name}: " if node_name else ""
     try:
         result = GriptapeNodes.handle_request(
-            CreateStaticFileDownloadUrlFromPathRequest(file_path=File(location).resolve())
+            CreateStaticFileDownloadUrlFromPathRequest(file_path=_static_server_path(location))
         )
     except Exception as e:
-        logger.warning("Could not build a browser URL for %r: %s", location, e)
+        log("%sCould not build a browser URL for %r: %s", prefix, location, e)
         return default
     if isinstance(result, CreateStaticFileDownloadUrlFromPathResultSuccess):
         return result.url
-    logger.warning("The static server would not serve %r: %s", location, result.result_details)
+    log("%sThe static server would not serve %r: %s", prefix, location, result.result_details)
     return default
+
+
+def _static_server_path(location: str) -> str:
+    """Return the path to hand the static server: a macro path as it is, anything else resolved."""
+    try:
+        if ParsedMacro(location).get_variables():
+            return location
+    except MacroSyntaxError:
+        # A legal filename can carry an unbalanced brace ("photo{1.png"); treat it as a plain path.
+        pass
+    return File(location).resolve()

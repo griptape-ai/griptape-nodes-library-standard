@@ -75,7 +75,7 @@ class TestResolvePreviewUrl:
             url = await node._resolve_preview_url_async("{inputs}/images/photo.png", "Image")
 
         assert url == ""
-        browser_url.assert_called_once_with("/previews/photo.webp", fallback="")
+        browser_url.assert_called_once_with("/previews/photo.webp", fallback="", warn=False)
 
 
 class TestImageItemFullUrl:

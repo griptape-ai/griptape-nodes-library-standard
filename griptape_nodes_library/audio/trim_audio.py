@@ -170,7 +170,7 @@ class TrimAudio(SuccessFailureNode):
 
     def _resolve_audio_url(self, raw: str) -> str:
         """Return a URL the browser can play, or "" when there is no playable audio."""
-        return browser_url(raw, fallback="")
+        return browser_url(raw, fallback="", node_name=self.name)
 
     def after_value_set(self, parameter: Parameter, value: Any) -> None:
         if parameter.name == "audio":

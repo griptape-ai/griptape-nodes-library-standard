@@ -539,7 +539,7 @@ class TestResolveImageUrl:
     ) -> None:
         calls: list[str] = []
 
-        def fake_browser_url(location: str) -> str:
+        def fake_browser_url(location: str, **_kwargs: object) -> str:
             calls.append(location)
             return f"http://localhost/static/{location}"
 

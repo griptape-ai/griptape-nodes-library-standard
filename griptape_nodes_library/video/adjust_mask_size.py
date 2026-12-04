@@ -16,7 +16,7 @@ from griptape_nodes.files.file import File
 from griptape_nodes.traits.slider import Slider
 from griptape_nodes.traits.widget import Widget
 
-from griptape_nodes_library.media import browser_url
+from griptape_nodes_library.media import browser_url, validate_url
 
 
 class AdjustMaskSize(DataNode):
@@ -171,7 +171,7 @@ class AdjustMaskSize(DataNode):
         if not value:
             return ""
 
-        return browser_url(str(value), fallback="")
+        return browser_url(str(value), fallback="", node_name=self.name)
 
     def _update_preview(self) -> None:
         """Update preview widget with current video URLs, preserving widget-owned state.
@@ -332,8 +332,6 @@ class AdjustMaskSize(DataNode):
 
     def _validate_url_safety(self, url: str) -> None:
         """Validate that the URL is safe for ffmpeg processing."""
-        from griptape_nodes_library.media import validate_url
-
         if not validate_url(url):
             msg = f"The mask video URL is invalid or unsafe: {url}"
             raise ValueError(msg)

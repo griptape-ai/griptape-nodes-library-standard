@@ -151,7 +151,7 @@ class ImagePreviewMixin(BaseNode):
 
     def _static_url(self, path: str) -> str:
         """Return the static server's URL for a file, or the path itself when there is no server to ask."""
-        return browser_url(path)
+        return browser_url(path, node_name=self.name)
 
     def _image_mode(self, parameter_name: str) -> str:
         """The Pillow mode of an image parameter's image, or "" when it can't be read.

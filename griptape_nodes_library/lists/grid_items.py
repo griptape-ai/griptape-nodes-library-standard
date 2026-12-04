@@ -14,8 +14,7 @@ from griptape_nodes.retained_mode.events.artifact_events import (
 from griptape_nodes.retained_mode.events.project_events import MacroPath
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 
-from griptape_nodes_library.media import browser_url
-from griptape_nodes_library.media.local_files import BROWSER_URL_PREFIXES
+from griptape_nodes_library.media import BROWSER_URL_PREFIXES, browser_url
 from griptape_nodes_library.utils.macro_path_utils import resolve_to_macro_path
 from griptape_nodes_library.utils.preview_kind import PreviewKind, preview_kind, provider_for_path
 
@@ -304,7 +303,7 @@ class GridItemSerializer:
                     if isinstance(result.paths_to_preview, str)
                     else next(iter(result.paths_to_preview.values()))
                 )
-                return browser_url(preview_path, fallback="")
+                return browser_url(preview_path, fallback="", warn=False)
         except Exception:
             pass
         return ""
@@ -321,8 +320,8 @@ class GridItemSerializer:
             # Only the Image provider's files can be served as they are.
             return url
         # Fallback: serve the original file directly without preview generation
-        return browser_url(path)
+        return browser_url(path, warn=False)
 
     def _resolve_url_string(self, path: str) -> str:
         """Resolve a file path or macro:// URL to a browser-accessible HTTP URL."""
-        return browser_url(path)
+        return browser_url(path, warn=False)
