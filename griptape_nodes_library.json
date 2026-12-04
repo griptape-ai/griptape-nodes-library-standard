@@ -253,12 +253,6 @@
                 "provider_model_id": "gemini-3.6-flash",
                 "key_support": "REQUIRES_GRIPTAPE_KEY"
               },
-              "gtc_gemini_3_5_flash": {
-                "display_name": "Gemini 3.5 Flash",
-                "family": "Gemini",
-                "provider_model_id": "gemini-3.5-flash",
-                "key_support": "REQUIRES_GRIPTAPE_KEY"
-              },
               "gtc_gemini_3_5_flash_lite": {
                 "display_name": "Gemini 3.5 Flash-Lite",
                 "family": "Gemini",
@@ -318,12 +312,6 @@
                 "provider_model_id": "gpt-5.2",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               },
-              "gtc_gpt_5_2_chat": {
-                "display_name": "GPT-5.2 Chat",
-                "family": "GPT",
-                "provider_model_id": "gpt-5.2-chat",
-                "key_support": "REQUIRES_GRIPTAPE_KEY"
-              },
               "gtc_gpt_5_1": {
                 "display_name": "GPT-5.1",
                 "family": "GPT",
@@ -370,12 +358,6 @@
                 "display_name": "GPT-4o",
                 "family": "GPT",
                 "provider_model_id": "gpt-4o",
-                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
-              },
-              "gtc_o4_mini": {
-                "display_name": "o4 mini",
-                "family": "o-series",
-                "provider_model_id": "o4-mini",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               },
               "gtc_gpt_image_1": {
@@ -2253,7 +2235,6 @@
               "gtc_claude_haiku_5_5",
               "gtc_claude_haiku_4_5",
               "gtc_gemini_3_6_flash",
-              "gtc_gemini_3_5_flash",
               "gtc_gemini_3_5_flash_lite",
               "gtc_gemini_3_1_pro",
               "gtc_gemini_3_1_flash_lite",
@@ -2269,7 +2250,6 @@
               "gtc_gpt_5_5",
               "gtc_gpt_5_4",
               "gtc_gpt_5_2",
-              "gtc_gpt_5_2_chat",
               "gtc_gpt_5_1",
               "gtc_gpt_5",
               "gtc_gpt_5_mini",
@@ -2278,7 +2258,6 @@
               "gtc_gpt_4_1_mini",
               "gtc_gpt_4_1_nano",
               "gtc_gpt_4o",
-              "gtc_o4_mini",
               "gtc_ergo_1_0",
               "gtc_deepseek_v3",
               "gtc_deepseek_r1",
@@ -4740,7 +4719,6 @@
               "gtc_claude_haiku_5_5",
               "gtc_claude_haiku_4_5",
               "gtc_gemini_3_6_flash",
-              "gtc_gemini_3_5_flash",
               "gtc_gemini_3_5_flash_lite",
               "gtc_gemini_3_1_pro",
               "gtc_gemini_3_1_flash_lite",
@@ -4756,7 +4734,6 @@
               "gtc_gpt_5_5",
               "gtc_gpt_5_4",
               "gtc_gpt_5_2",
-              "gtc_gpt_5_2_chat",
               "gtc_gpt_5_1",
               "gtc_gpt_5",
               "gtc_gpt_5_mini",
@@ -4765,7 +4742,6 @@
               "gtc_gpt_4_1_mini",
               "gtc_gpt_4_1_nano",
               "gtc_gpt_4o",
-              "gtc_o4_mini",
               "gtc_ergo_1_0",
               "gtc_deepseek_v3",
               "gtc_deepseek_r1",
@@ -5027,7 +5003,6 @@
               "gtc_claude_opus_5",
               "gtc_claude_haiku_5_5",
               "gtc_gemini_3_6_flash",
-              "gtc_gemini_3_5_flash",
               "gtc_gemini_3_5_flash_lite",
               "gtc_gemini_3_1_pro",
               "gtc_gemini_3_1_flash_lite",
@@ -5049,8 +5024,7 @@
               "gtc_gpt_4_1",
               "gtc_gpt_4_1_mini",
               "gtc_gpt_4_1_nano",
-              "gtc_gpt_4o",
-              "gtc_o4_mini"
+              "gtc_gpt_4o"
             ]
           }
         ]
@@ -6736,7 +6710,6 @@
               "gtc_gpt_5_5",
               "gtc_gpt_5_4",
               "gtc_gpt_5_2",
-              "gtc_gpt_5_2_chat",
               "gtc_gpt_5_1",
               "gtc_gpt_5",
               "gtc_gpt_5_mini",
