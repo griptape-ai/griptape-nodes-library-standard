@@ -1,8 +1,11 @@
 import asyncio
+import json
 import time
 from collections.abc import AsyncIterator
 from typing import Any
 
+import anthropic
+import httpx2
 import pytest
 from cohere import (
     AssistantMessageResponse,
@@ -46,6 +49,59 @@ class TestAnthropicSampling:
         monkeypatch.setattr(models, "_require_key", lambda config: "key")
         config = ModelConfig(provider=ModelProvider.ANTHROPIC, model="claude-sonnet-4-6", settings={"temperature": 0.1})
         assert models.build_model(config).settings == {"temperature": 0.1}
+
+    @pytest.mark.parametrize("model", ["claude-sonnet-4-6", "claude-haiku-4-5"])
+    def test_api_version_without_sampling_gets_none(self, monkeypatch: pytest.MonkeyPatch, model: str) -> None:
+        """The default Anthropic API version rejects every sampling setting with a 400."""
+        sent: list[httpx2.Request] = []
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            sent.append(request)
+            message = {
+                "id": "m",
+                "type": "message",
+                "role": "assistant",
+                "model": model,
+                "content": [],
+                "stop_reason": None,
+                "usage": {"input_tokens": 1, "output_tokens": 0},
+            }
+            events = [
+                ("message_start", {"type": "message_start", "message": message}),
+                (
+                    "content_block_start",
+                    {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                ),
+                (
+                    "content_block_delta",
+                    {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ok"}},
+                ),
+                ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+                (
+                    "message_delta",
+                    {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}},
+                ),
+                ("message_stop", {"type": "message_stop"}),
+            ]
+            sse = "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events)
+            return httpx2.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+        real_client = anthropic.AsyncAnthropic
+        monkeypatch.setattr(
+            anthropic,
+            "AsyncAnthropic",
+            lambda **kwargs: real_client(
+                **kwargs, http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+            ),
+        )
+        config = ModelConfig(
+            provider=ModelProvider.ANTHROPIC, model=model, api_key="key", settings={"temperature": 0.1, "top_p": 0.9}
+        )
+        with pytest.warns(UserWarning, match="Sampling parameters"):
+            run_agent(build_agent(config), "hi")
+
+        body = json.loads(sent[0].content)
+        assert not {"temperature", "top_p", "top_k"} & body.keys()
 
 
 class TestRetries:
