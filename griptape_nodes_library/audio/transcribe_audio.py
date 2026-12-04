@@ -22,9 +22,10 @@ from griptape_nodes.traits.slider import Slider
 
 from griptape_nodes_library.llm.agent_node_support import default_cloud_model_config
 from griptape_nodes_library.llm.agent_state import AgentState, messages_from_runs
+from griptape_nodes_library.media import validate_url
 from griptape_nodes_library.proxy import GriptapeProxyNode
 from griptape_nodes_library.utils.ffmpeg_utils import get_ffmpeg_path, run_ffmpeg_cmd
-from griptape_nodes_library.utils.video_utils import is_video_url_artifact, validate_url
+from griptape_nodes_library.utils.video_utils import is_video_url_artifact
 
 logger = logging.getLogger(__name__)
 
