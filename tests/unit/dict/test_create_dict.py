@@ -19,14 +19,14 @@ class TestDictionaryKeysInput:
         assert keys is not None
         assert keys.is_incoming_type_allowed(source_type)
 
-    def test_keys_accepts_split_text_output(self, node: Dictionary, griptape_nodes: GriptapeNodes) -> None:  # noqa: ARG002
+    def test_keys_accepts_split_text_output(self, node: Dictionary) -> None:
         output = SplitText(name="test_split_text").get_parameter_by_name("output")
         keys = node.get_parameter_by_name("keys")
         assert output is not None
         assert keys is not None
         assert keys.is_incoming_type_allowed(output.output_type)
 
-    def test_keys_accepts_create_list_output(self, node: Dictionary, griptape_nodes: GriptapeNodes) -> None:  # noqa: ARG002
+    def test_keys_accepts_create_list_output(self, node: Dictionary) -> None:
         output = CreateList(name="test_create_list").get_parameter_by_name("output")
         keys = node.get_parameter_by_name("keys")
         assert output is not None
