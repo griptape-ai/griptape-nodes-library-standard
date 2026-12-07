@@ -28,7 +28,6 @@ TEXT_PROMPT_CONFIGS = [
     ("LTXTextToVideoGeneration", "prompt", "video_url", "A ball bouncing", "ltx_text_to_video_generation"),
     ("WanTextToVideoGeneration", "prompt", "video_url", "A ball bouncing", "wan_text_to_video_generation"),
     ("MinimaxHailuoVideoGeneration", "prompt", "video_url", "A ball bouncing", "minimax_hailuo_video_generation"),
-    ("SeedanceVideoGeneration", "prompt", "video_url", "A ball bouncing", "seedance_video_generation"),
     ("GeminiOmniFlashGeneration", "prompt", "video_url", "A ball bouncing", "gemini_omni_flash_generation"),
     ("KlingOmniVideoGeneration", "prompt", "video_url", "A ball bouncing", "kling_omni_video_generation"),
     # 3D generation

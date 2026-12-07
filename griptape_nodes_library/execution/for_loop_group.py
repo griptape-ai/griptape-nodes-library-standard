@@ -34,8 +34,8 @@ class ForLoopGroupNode(BaseIterativeNodeGroup):
         break_loop (control input, right): Break out of loop immediately
         results (output, right): Collected results from all iterations
 
-    Supports both sequential and parallel execution modes. skip_iteration and
-    break_loop are only available in sequential mode.
+    Supports both sequential and parallel execution modes. skip_iteration is available in both.
+    break_loop is only available in sequential mode.
     """
 
     def __init__(
