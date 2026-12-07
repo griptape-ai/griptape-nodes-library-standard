@@ -12,29 +12,6 @@ This directory contains integration tests for the Seedance video generation node
 
 ## Test Files
 
-### `test_seedance_video_generation.py`
-
-Basic integration test for all Seedance models.
-
-**Usage:**
-
-```bash
-# Test default model (Seedance 2.0 Fast)
-python tests/integration/test_seedance_video_generation.py
-
-# Test with custom prompt
-python tests/integration/test_seedance_video_generation.py --prompt "A cat walking"
-
-# Test a specific model
-python tests/integration/test_seedance_video_generation.py --model "Seedance 2.0"
-
-# Test all models
-python tests/integration/test_seedance_video_generation.py --test-all
-
-# Test with GTC storage backend
-python tests/integration/test_seedance_video_generation.py --storage-backend gtc
-```
-
 ### `test_seedance_2_0_features.py`
 
 Comprehensive tests for Seedance 2.0 specific features.
