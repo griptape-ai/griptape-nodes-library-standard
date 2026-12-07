@@ -402,18 +402,6 @@
                 "provider_model_id": "gpt-image-1",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               },
-              "gtc_gpt_image_1_mini": {
-                "display_name": "GPT Image 1 Mini",
-                "family": "GPT Image",
-                "provider_model_id": "gpt-image-1-mini",
-                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
-              },
-              "gtc_gpt_image_1_5": {
-                "display_name": "GPT Image 1.5",
-                "family": "GPT Image",
-                "provider_model_id": "gpt-image-1.5",
-                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
-              },
               "gtc_gpt_image_2": {
                 "display_name": "GPT Image 2",
                 "family": "GPT Image",
@@ -4563,8 +4551,7 @@
           {
             "type": "model_usage",
             "model_ids": [
-              "gtc_gpt_image_1_mini",
-              "gtc_gpt_image_1_5"
+              "gtc_gpt_image_2"
             ]
           }
         ]
@@ -5129,8 +5116,7 @@
           {
             "type": "model_usage",
             "model_ids": [
-              "gtc_gpt_image_1_mini",
-              "gtc_gpt_image_1_5",
+              "gtc_gpt_image_2",
               "gtc_gpt_4o"
             ]
           }
@@ -6079,16 +6065,12 @@
           "api",
           "openai",
           "gpt-image",
-          "gpt-image-2",
-          "gpt-image-1",
-          "gpt-image-1.5"
+          "gpt-image-2"
         ],
         "declarations": [
           {
             "type": "model_usage",
             "model_ids": [
-              "gtc_gpt_image_1",
-              "gtc_gpt_image_1_5",
               "gtc_gpt_image_2",
               "gtc_gpt_image_2_5_sunburst",
               "gtc_gpt_image_2_5_flare",
