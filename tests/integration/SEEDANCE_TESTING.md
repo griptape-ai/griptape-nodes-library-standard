@@ -12,32 +12,6 @@ This directory contains integration tests for the Seedance video generation node
 
 ## Test Files
 
-### `test_seedance_2_0_features.py`
-
-Comprehensive tests for Seedance 2.0 specific features.
-
-**Usage:**
-
-```bash
-# Run all 2.0 feature tests
-python tests/integration/test_seedance_2_0_features.py --test all
-
-# Test basic text-to-video
-python tests/integration/test_seedance_2_0_features.py --test text-to-video
-
-# Test Seedance 2.0 Fast
-python tests/integration/test_seedance_2_0_features.py --test fast
-
-# Test audio generation
-python tests/integration/test_seedance_2_0_features.py --test audio
-
-# Test smart duration (-1)
-python tests/integration/test_seedance_2_0_features.py --test smart-duration
-
-# Test with GTC storage backend
-python tests/integration/test_seedance_2_0_features.py --storage-backend gtc --test all
-```
-
 ### `test_seedance_2_5.py`
 
 Text-to-video test for the dedicated `Seedance25VideoGeneration` node. Seedance 2.5 has a single
@@ -186,7 +160,7 @@ make up
 sleep 10
 
 # Run tests
-python tests/integration/test_seedance_2_0_features.py --test all --storage-backend local
+python tests/integration/test_seedance_2_0.py --storage-backend local
 
 # Cleanup
 make down
