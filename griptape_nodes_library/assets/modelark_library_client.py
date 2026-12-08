@@ -31,6 +31,7 @@ __all__ = [
     "MODELARK_FETCH_TIMEOUT_SECONDS",
     "disambiguate_labels",
     "fetch_modelark_groups",
+    "fetch_modelark_library",
     "find_label_by_id",
 ]
 
@@ -80,6 +81,43 @@ def fetch_modelark_groups(*, group_type: str | None = None) -> tuple[list[dict[s
 
     items = data.get("items") if isinstance(data, dict) else None
     return items or [], None
+
+
+def fetch_modelark_library(
+    *,
+    group_type: str,
+    group_id: str | None = None,
+    status: str | None = None,
+    name: str | None = None,
+    page: int = 1,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """GET proxy/v2/assets/library in the customer's ModelArk account; never raises.
+
+    Returns ``(response_body, None)`` on success or ``(None, message)`` on any failure.
+    ``response_body`` is the parsed ``{"items", "total", "page", "page_size"}`` payload.
+    """
+    resolved = _modelark_headers()
+    if isinstance(resolved, str):
+        return None, resolved
+    headers, auth_info = resolved
+    headers["X-GTC-PROXY-AUTH-INFO"] = auth_info
+
+    url = urljoin(resolve_proxy_base(), "assets/library")
+    params: dict[str, str | int] = {"group_type": group_type, "page": page}
+    if group_id:
+        params["group_id"] = group_id
+    if status:
+        params["status"] = status
+    if name:
+        params["name"] = name
+    try:
+        response = httpx.get(url, headers=headers, params=params, timeout=MODELARK_FETCH_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        data = response.json()
+    except Exception as e:  # noqa: BLE001 - surfaced as a badge, not raised
+        return None, f"Could not list ModelArk assets: {e}"
+
+    return (data if isinstance(data, dict) else {}), None
 
 
 def disambiguate_labels(
