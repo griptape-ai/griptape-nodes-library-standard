@@ -532,3 +532,66 @@ class TestGallery:
 
         assert _gallery(node)["columns"] == 2
         assert _gallery(node)["layout"] == "masonry"
+
+
+def _click(node: ModelArkAssetLibrary, indices: list[int]) -> None:
+    """What the SelectFromGrid widget sends when a thumbnail is clicked."""
+    node.set_parameter_value("gallery", {**_gallery(node), "selected_indices": indices})
+
+
+class TestGallerySelection:
+    def test_clicking_a_thumbnail_selects_that_asset(self, credentials: None, stub_fetches: dict[str, int]) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        node._apply_fetched_library(_library_payload([_item("a1", "Alice"), _item("v1", "Clip", asset_type="Video")]))
+
+        _click(node, [1])
+
+        assert node.get_parameter_value("asset").startswith("Clip")
+        assert node.get_parameter_value("asset_id") == "v1"
+        ref, asset_id = node._build_outputs()
+        assert asset_id == "v1"
+        assert get_provider_asset_kind(ref) == "Video"
+        assert _gallery(node)["selected_indices"] == [1]
+
+    def test_clicking_a_thumbnail_disarms_delete(self, credentials: None, stub_fetches: dict[str, int]) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        _fetch_and_pick(node, [_item("a1", "Alice"), _item("a2", "Bob")], "Alice")
+        node._on_delete_clicked(None, None)  # type: ignore[arg-type]
+        assert node._delete_armed is True
+
+        _click(node, [1])
+
+        assert node._delete_armed is False
+        assert node.get_parameter_value("asset_id") == "a2"
+        assert stub_fetches["delete"] == 0
+
+    def test_clicking_the_selected_thumbnail_keeps_the_selection(
+        self, credentials: None, stub_fetches: dict[str, int]
+    ) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        _fetch_and_pick(node, [_item("a1", "Alice"), _item("a2", "Bob")], "Bob")
+
+        _click(node, [])
+
+        assert node.get_parameter_value("asset_id") == "a2"
+        assert _gallery(node)["selected_indices"] == [1]
+
+    def test_clicking_skips_unrecognized_types_when_indexing(
+        self, credentials: None, stub_fetches: dict[str, int]
+    ) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        weird = _item("w1", "Weird", asset_type="Model3D")
+        node._apply_fetched_library(_library_payload([weird, _item("a1", "Alice")]))
+
+        _click(node, [0])
+
+        assert node.get_parameter_value("asset_id") == "a1"
+
+    def test_clicking_never_fetches(self, credentials: None, stub_fetches: dict[str, int]) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        node._apply_fetched_library(_library_payload([_item("a1", "Alice")]))
+        stub_fetches["library"] = 0
+
+        _click(node, [0])
+
+        assert stub_fetches["library"] == 0

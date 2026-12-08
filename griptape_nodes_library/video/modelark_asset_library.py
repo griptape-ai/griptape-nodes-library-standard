@@ -280,9 +280,9 @@ class ModelArkAssetLibrary(DataNode):
                     "selected_indices": [],
                     "columns": _GALLERY_COLUMNS,
                     "layout": "grid",
-                    "settings": {"selectable": False},
+                    "settings": {"multi_select": False},
                 },
-                tooltip="The assets on the current page. Choose one in the Asset dropdown below.",
+                tooltip="The assets on the current page. Click one to select it.",
                 allowed_modes={ParameterMode.PROPERTY},
                 ui_options={"display_name": "Assets"},
                 traits={Widget(name="SelectFromGrid", library="Griptape Nodes Library")},
@@ -432,6 +432,8 @@ class ModelArkAssetLibrary(DataNode):
             self._refresh_library()
         elif parameter.name == "asset":
             self._select_asset(value)
+        elif parameter.name == "gallery":
+            self._select_from_gallery(value)
 
         return super().after_value_set(parameter, value)
 
@@ -708,14 +710,44 @@ class ModelArkAssetLibrary(DataNode):
             return {"type": "text", "value": f"{item['asset_type']} · no preview", "label": label}
         return {"type": _KIND_TO_GALLERY_TYPE[item["asset_type"]], "url": preview_url, "label": label}
 
+    def _gallery_assets(self) -> list[dict[str, Any]]:
+        """The fetched assets in gallery order: the same ones the Asset dropdown lists."""
+        return [item for item in self._last_items if item.get("asset_type") in ASSET_KINDS]
+
+    def _select_from_gallery(self, value: Any) -> None:
+        """Route a thumbnail click through the Asset dropdown, so every selection takes one path."""
+        indices = value.get("selected_indices") if isinstance(value, dict) else None
+        assets = self._gallery_assets()
+        if not indices or not 0 <= indices[0] < len(assets):
+            # A click on the selected cell clears the widget's highlight; there is no "no asset"
+            # pick here, so the dropdown's selection is shown again instead.
+            if self._gallery_shows_other_selection(value):
+                self._update_gallery()
+            return
+        asset_id = str(assets[indices[0]].get("asset_id") or "")
+        if asset_id == (self.get_parameter_value("asset_id") or ""):
+            return
+        label = find_label_by_id(self._asset_lookup, asset_id)
+        if label is not None:
+            self.set_parameter_value("asset", label)
+
+    def _gallery_shows_other_selection(self, value: Any) -> bool:
+        shown = value.get("selected_indices") if isinstance(value, dict) else None
+        return (shown or []) != self._gallery_selected_indices(self._gallery_assets())
+
+    def _gallery_selected_indices(self, assets: list[dict[str, Any]]) -> list[int]:
+        asset_id = self.get_parameter_value("asset_id") or ""
+        if not asset_id:
+            return []
+        return [i for i, item in enumerate(assets) if str(item.get("asset_id") or "") == asset_id]
+
     def _update_gallery(self) -> None:
         """Show one cell per listed asset on the current page, highlighting the selected one.
 
         Lists the same assets as the Asset dropdown: an unrecognized type is left out of both.
         """
-        recognized = [item for item in self._last_items if item.get("asset_type") in ASSET_KINDS]
-        asset_id = self.get_parameter_value("asset_id") or ""
-        selected = [i for i, item in enumerate(recognized) if asset_id and str(item.get("asset_id") or "") == asset_id]
+        recognized = self._gallery_assets()
+        selected = self._gallery_selected_indices(recognized)
         current = self.get_parameter_value("gallery") or {}
         self.set_parameter_value(
             "gallery",
