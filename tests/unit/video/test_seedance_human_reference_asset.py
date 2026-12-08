@@ -92,6 +92,57 @@ def no_group_fetch(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     return calls
 
 
+@pytest.fixture
+def denied(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Stub the access probe to DENIED and count how many times it is called."""
+    calls = {"n": 0}
+
+    def _probe() -> ProviderAssetAccess:
+        calls["n"] += 1
+        return ProviderAssetAccess(outcome=ProviderAssetAccessOutcome.DENIED, detail="request access from Foundry")
+
+    monkeypatch.setattr(asset_module, "check_provider_asset_access", _probe)
+    return calls
+
+
+class TestByokAccessProbe:
+    """Under BYOK the provider-asset access probe never runs, blocks, or badges."""
+
+    def test_validate_before_run_neither_probes_nor_blocks_under_byok(
+        self, denied: dict[str, int], no_group_fetch: dict[str, int]
+    ) -> None:
+        node = SeedanceHumanReferenceAsset(name="HRA")
+        node.set_parameter_value("api_key_provider", value=True)
+
+        assert node.validate_before_node_run() is None
+        assert denied["n"] == 0
+
+    def test_toggling_byok_on_clears_a_denied_badge(
+        self, denied: dict[str, int], no_group_fetch: dict[str, int]
+    ) -> None:
+        node = SeedanceHumanReferenceAsset(name="HRA")
+        node.set_parameter_value("asset_kind", "Image")
+        kind_param = node.get_parameter_by_name("asset_kind")
+        assert kind_param is not None
+        assert kind_param.get_badge() is not None
+
+        node.set_parameter_value("api_key_provider", value=True)
+
+        assert kind_param.get_badge() is None
+        assert denied["n"] == 1
+
+    def test_toggling_byok_off_restores_the_denial(
+        self, denied: dict[str, int], no_group_fetch: dict[str, int]
+    ) -> None:
+        node = SeedanceHumanReferenceAsset(name="HRA")
+        node.set_parameter_value("api_key_provider", value=True)
+        node.set_parameter_value("api_key_provider", value=False)
+
+        exceptions = node.validate_before_node_run()
+        assert exceptions
+        assert "request access from Foundry" in str(exceptions[0])
+
+
 class TestByokToggleOff:
     """With the toggle off, the node's params and behaviour must be unchanged from before BYOK."""
 

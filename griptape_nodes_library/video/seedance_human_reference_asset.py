@@ -344,6 +344,8 @@ class SeedanceHumanReferenceAsset(DataNode):
 
     def _ensure_access_probed(self) -> ProviderAssetAccess:
         """Probe access once (lazily) and cache it; refresh the badge from the cached result."""
+        if self._byok.is_user_auth_enabled():
+            return self._byok_access_result()
         if not self._access_probed:
             return self._refresh_access()
         self._apply_access_badge(self._access)
@@ -356,6 +358,8 @@ class SeedanceHumanReferenceAsset(DataNode):
         than propagating. Only a confirmed denial (403) shows the error/Foundry badge; an
         indeterminate probe shows a non-blocking warning.
         """
+        if self._byok.is_user_auth_enabled():
+            return self._byok_access_result()
         access = ProviderAssetAccess(
             outcome=ProviderAssetAccessOutcome.INDETERMINATE,
             detail="Provider-asset access could not be determined.",
@@ -364,6 +368,15 @@ class SeedanceHumanReferenceAsset(DataNode):
             access = check_provider_asset_access()
         self._access = access
         self._access_probed = True
+        self._apply_access_badge(access)
+        return access
+
+    def _byok_access_result(self) -> ProviderAssetAccess:
+        """Grant access without probing: the cloud doesn't gate BYOK on the provider-asset flag.
+
+        Leaves the cached probe untouched so turning BYOK off restores the Griptape-account result.
+        """
+        access = ProviderAssetAccess(outcome=ProviderAssetAccessOutcome.GRANTED, detail="")
         self._apply_access_badge(access)
         return access
 
