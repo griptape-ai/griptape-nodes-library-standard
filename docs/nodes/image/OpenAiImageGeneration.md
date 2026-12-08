@@ -5,7 +5,7 @@ when_to_use: Use it when you want OpenAI image results, including edits from ref
 
 ## When to use it
 
-You want an image from OpenAI's GPT Image models, from a prompt alone or built from up to 16 reference images. Pick it for exact sizes, a transparent background or a short animated GIF. Several settings depend on the model.
+You want an image from OpenAI's GPT Image models, from a prompt alone or built from up to 16 reference images. Pick it for exact sizes or a short animated GIF. Several settings depend on the model.
 
 ## What it needs
 
@@ -18,18 +18,18 @@ You want an image from OpenAI's GPT Image models, from a prompt alone or built f
 
 ### model
 
-The default is `gpt-image-2.5-flare`. Other choices are `gpt-image-2`, `gpt-image-2.5-sunburst`, `gpt-image-2.6-sunburst` and `gpt-image-2.6-flare`. Workflows saved with `gpt-image-1` or `gpt-image-1.5`, which Griptape Cloud no longer serves, load as `gpt-image-2`.
+The default is `gpt-image-2.5-flare`. Other choices are `gpt-image-2`, `gpt-image-2.5-sunburst`, `gpt-image-2.6-sunburst` and `gpt-image-2.6-flare`. Workflows saved with `gpt-image-1` or `gpt-image-1.5` load as `gpt-image-2`.
 
 | Setting | gpt-image-2 and 2.5 | gpt-image-2.6 |
 | --- | --- | --- |
 | `complexity` | No | Yes |
 | GIF output | No | Yes |
 
-Switching model changes the choices for `output_format`. A value the new model doesn't support is reset.
+Switching model changes the choices for `quality` and `output_format`. A value the new model doesn't support is reset.
 
 ### size
 
-Presets up to `3840x2160`, or `custom`.
+Presets from `1024x1024` up to `3840x2160`, or `custom`.
 
 ### custom_width and custom_height
 
@@ -37,7 +37,7 @@ Each snaps to the nearest multiple of 16, up to 3840. For still images the aspec
 
 ### background
 
-`auto` or `opaque`. No offered model supports a transparent background; a workflow saved with `transparent` loads as `auto`.
+`auto` (default) or `opaque`. Workflows saved with `transparent` load as `auto`.
 
 ### moderation
 

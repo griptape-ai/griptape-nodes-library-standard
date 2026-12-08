@@ -47,7 +47,7 @@
     "dependencies": {
       "pip_dependencies": [
         "griptape[loaders-image,loaders-pdf]>=1.11.0",
-        "pydantic-ai-slim[anthropic,bedrock,cohere,mcp,openai]>=2.48.0",
+        "pydantic-ai-slim[anthropic,bedrock,cohere,mcp,openai]>=2.77.0",
         "ddgs>=9.0.0",
         "exa-py>=2.0.0",
         "trafilatura>=2.0",
@@ -364,18 +364,6 @@
                 "display_name": "GPT Image 1",
                 "family": "GPT Image",
                 "provider_model_id": "gpt-image-1",
-                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
-              },
-              "gtc_gpt_image_1_mini": {
-                "display_name": "GPT Image 1 Mini",
-                "family": "GPT Image",
-                "provider_model_id": "gpt-image-1-mini",
-                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
-              },
-              "gtc_gpt_image_1_5": {
-                "display_name": "GPT Image 1.5",
-                "family": "GPT Image",
-                "provider_model_id": "gpt-image-1.5",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               },
               "gtc_gpt_image_2": {
@@ -4524,8 +4512,7 @@
           {
             "type": "model_usage",
             "model_ids": [
-              "gtc_gpt_image_1_mini",
-              "gtc_gpt_image_1_5"
+              "gtc_gpt_image_2"
             ]
           }
         ]
@@ -5077,8 +5064,7 @@
           {
             "type": "model_usage",
             "model_ids": [
-              "gtc_gpt_image_1_mini",
-              "gtc_gpt_image_1_5",
+              "gtc_gpt_image_2",
               "gtc_gpt_4o"
             ]
           }
@@ -6698,6 +6684,7 @@
           {
             "type": "model_usage",
             "model_ids": [
+              "gtc_claude_haiku_5_5",
               "gtc_claude_sonnet_5",
               "gtc_claude_opus_5",
               "gtc_claude_haiku_4_5",

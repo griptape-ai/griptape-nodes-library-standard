@@ -240,6 +240,15 @@ def test_saved_gpt_image_1_workflow_keeps_its_size(node: OpenAiImageGeneration) 
     assert node.get_parameter_value("size") == "1536x1024"
 
 
+def test_switching_to_gpt_image_2_preserves_valid_custom_size(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+    node.parameter_values["size"] = "2048x1152"
+
+    node.set_parameter_value("model", "GPT Image 2")
+
+    assert node.get_parameter_value("size") == "2048x1152"
+
+
 @pytest.mark.parametrize("model_name", OFFERED_MODELS)
 @pytest.mark.parametrize("size", OpenAiImageGeneration.GPT_IMAGE_2_SIZE_OPTIONS)
 def test_validate_accepts_all_listed_gpt_image_2_aspect_ratios(
@@ -532,14 +541,6 @@ def test_background_options_are_the_same_for_every_model(
 
 def test_default_model_omits_transparent_background(node: OpenAiImageGeneration) -> None:
     assert "transparent" not in _background_choices(node)
-
-
-def test_saved_transparent_background_loads_as_auto(node: OpenAiImageGeneration) -> None:
-    node.set_parameter_value("model", "GPT Image 1")
-    node.set_parameter_value("background", "transparent")
-
-    assert node.get_parameter_value("model") == GPT_IMAGE_2_MODEL_KEY
-    assert node.get_parameter_value("background") == "auto"
 
 
 def test_default_model_uses_catalog_key(node: OpenAiImageGeneration) -> None:
@@ -1164,3 +1165,20 @@ async def test_build_payload_sends_extended_quality(node: OpenAiImageGeneration,
     payload = await node._build_payload()
 
     assert payload["quality"] == quality
+
+
+@pytest.mark.parametrize(
+    "saved_model",
+    ["gpt-image-1", "gpt-image-1.5", "GPT Image 1", "GPT Image 1.5", "gtc_gpt_image_1", "gtc_gpt_image_1_5"],
+)
+def test_retired_model_migrates_to_gpt_image_2(node: OpenAiImageGeneration, saved_model: str) -> None:
+    node.set_parameter_value("model", saved_model)
+
+    assert node.get_parameter_value("model") == GPT_IMAGE_2_MODEL_KEY
+
+
+def test_saved_transparent_background_loads_as_auto(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", "gpt-image-1", initial_setup=True)
+    node.set_parameter_value("background", "transparent", initial_setup=True)
+
+    assert node.get_parameter_value("background") == "auto"

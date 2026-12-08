@@ -149,7 +149,19 @@ EXPLICIT_LEGACY_VALUES: dict[str, dict[str, str]] = {
         "gtc_o3_mini": "gpt-5-mini",
     },
     "GriptapeCloudImage": {
-        "dall-e-3": "gpt-image-1-mini",
+        "dall-e-3": "gpt-image-2",
+        "gpt-image-1-mini": "gpt-image-2",
+        "gpt-image-1.5": "gpt-image-2",
+        "gtc_gpt_image_1_mini": "gpt-image-2",
+        "gtc_gpt_image_1_5": "gpt-image-2",
+    },
+    "GenerateImage": {
+        "dall-e-3": "gpt-image-2",
+        "gpt-image-1": "gpt-image-2",
+        "gpt-image-1-mini": "gpt-image-2",
+        "gpt-image-1.5": "gpt-image-2",
+        "gtc_gpt_image_1_mini": "gpt-image-2",
+        "gtc_gpt_image_1_5": "gpt-image-2",
     },
     "GrokImageGeneration": {
         "Grok 2 Image": "grok-imagine-image",

@@ -536,9 +536,9 @@ LOOP_ENTRY_POINTS = frozenset(
 SYNC_ENTRY_POINTS_THAT_BLOCK = {
     "agents/agent.py:479 (process)": "build_agent_from_state -> build_model",
     "agents/memory/summarize_agent_memory.py:46 (process)": "prompt_model -> build_model",
-    "image/create_image.py:200 (process)": "prompt_model -> build_model; generate_image -> _generate_griptape_cloud",
+    "image/create_image.py:202 (process)": "prompt_model -> build_model; generate_image -> _generate_griptape_cloud",
     "image/describe_image.py:404 (process)": "build_agent_from_state -> build_model",
-    "tasks/mcp_task.py:295 (process)": "build_agent -> build_model",
+    "tasks/mcp_task.py:296 (process)": "build_agent -> build_model",
     "text/random_text.py:323 (after_value_set)": "_get_random_selection -> prompt_model -> build_model",
     "text/random_text.py:345 (process)": "_get_random_selection -> prompt_model -> build_model",
 }

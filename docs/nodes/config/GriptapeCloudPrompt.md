@@ -25,7 +25,7 @@ An Agent summarizes dailies notes and should give the same answer each time.
 
 ### model
 
-The default is `gpt-4.1-mini`. The list is the Griptape Cloud catalog and includes Claude, Gemini, GPT, DeepSeek and Llama models. Models your license does not permit are flagged, and the run fails if one is selected. Workflows saved with older model names load as the current equivalent.
+The default is `claude-haiku-5-5`. The list is the Griptape Cloud catalog and includes Claude, Gemini, GPT, DeepSeek and Llama models. Models your license does not permit are flagged, and the run fails if one is selected. Workflows saved with older model names load as the current equivalent.
 
 ### temperature
 

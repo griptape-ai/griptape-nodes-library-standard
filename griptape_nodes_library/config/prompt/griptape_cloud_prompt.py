@@ -28,7 +28,7 @@ from griptape_nodes_library.utils.cloud_legacy_models import cloud_legacy_values
 SERVICE = "Griptape"
 BASE_URL = "https://cloud.griptape.ai"
 API_KEY_URL = f"{BASE_URL}/configuration/api-keys"
-DEFAULT_MODEL = "gpt-4.1-mini"
+DEFAULT_MODEL = "claude-haiku-5-5"
 
 API_KEY_ENV_VAR = "GT_CLOUD_API_KEY"
 

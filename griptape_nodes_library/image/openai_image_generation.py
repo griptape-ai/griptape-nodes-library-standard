@@ -47,7 +47,7 @@ MODEL_CHOICES = [
 GPT_IMAGE_2_6_MODELS = frozenset({GPT_IMAGE_2_6_SUNBURST_MODEL_KEY, GPT_IMAGE_2_6_FLARE_MODEL_KEY})
 GIF_OUTPUT_FORMAT = "gif"
 # Only the GPT Image 2.5 and 2.6 models accept the `xhigh` and `max` quality levels; OpenAI rejects
-# them for GPT Image 1, 1.5 and 2.
+# them for GPT Image 2.
 GPT_IMAGE_EXTENDED_QUALITY_MODELS = frozenset(
     {
         GPT_IMAGE_2_5_SUNBURST_MODEL_KEY,
@@ -68,11 +68,11 @@ class OpenAiImageGeneration(GriptapeProxyNode):
         "GPT Image 1": GPT_IMAGE_2_MODEL_KEY,
         "GPT Image 1.5": GPT_IMAGE_2_MODEL_KEY,
         "GPT Image 2": GPT_IMAGE_2_MODEL_KEY,
-        "gpt-image-1": GPT_IMAGE_2_MODEL_KEY,
-        "gpt-image-1.5": GPT_IMAGE_2_MODEL_KEY,
         "gtc_gpt_image_1": GPT_IMAGE_2_MODEL_KEY,
         "gtc_gpt_image_1_5": GPT_IMAGE_2_MODEL_KEY,
         "gtc_gpt_image_2": GPT_IMAGE_2_MODEL_KEY,
+        "gpt-image-1": GPT_IMAGE_2_MODEL_KEY,
+        "gpt-image-1.5": GPT_IMAGE_2_MODEL_KEY,
     }
     GPT_IMAGE_2_CUSTOM_SIZE: ClassVar[str] = "custom"
     GPT_IMAGE_2_SIZE_OPTIONS: ClassVar[list[str]] = [

@@ -42,6 +42,7 @@ from griptape_nodes_library.utils.provider_selection_component import ProviderSe
 # model works reliably with tool-calling, so this list is narrower than the full
 # MODEL_CHOICES_ARGS the Agent node offers.
 MCP_TASK_MODEL_CHOICES = [
+    "claude-haiku-5-5",
     "claude-sonnet-5",
     "claude-opus-5",
     "claude-haiku-4-5",
