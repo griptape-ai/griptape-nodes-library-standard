@@ -30,16 +30,12 @@ logger = logging.getLogger("griptape_nodes")
 
 __all__ = ["OpenAiImageGeneration"]
 
-GPT_IMAGE_1_MODEL_KEY = "gpt-image-1"
-GPT_IMAGE_1_5_MODEL_KEY = "gpt-image-1.5"
 GPT_IMAGE_2_MODEL_KEY = "gpt-image-2"
 GPT_IMAGE_2_5_SUNBURST_MODEL_KEY = "gpt-image-2.5-sunburst"
 GPT_IMAGE_2_5_FLARE_MODEL_KEY = "gpt-image-2.5-flare"
 GPT_IMAGE_2_6_SUNBURST_MODEL_KEY = "gpt-image-2.6-sunburst"
 GPT_IMAGE_2_6_FLARE_MODEL_KEY = "gpt-image-2.6-flare"
 MODEL_CHOICES = [
-    GPT_IMAGE_1_MODEL_KEY,
-    GPT_IMAGE_1_5_MODEL_KEY,
     GPT_IMAGE_2_MODEL_KEY,
     GPT_IMAGE_2_5_SUNBURST_MODEL_KEY,
     GPT_IMAGE_2_5_FLARE_MODEL_KEY,
@@ -62,7 +58,7 @@ GPT_IMAGE_2_FAMILY = frozenset(
 GPT_IMAGE_2_6_MODELS = frozenset({GPT_IMAGE_2_6_SUNBURST_MODEL_KEY, GPT_IMAGE_2_6_FLARE_MODEL_KEY})
 GIF_OUTPUT_FORMAT = "gif"
 # Only the GPT Image 2.5 and 2.6 models accept the `xhigh` and `max` quality levels; OpenAI rejects
-# them for GPT Image 1, 1.5 and 2.
+# them for GPT Image 2.
 GPT_IMAGE_EXTENDED_QUALITY_MODELS = frozenset(
     {
         GPT_IMAGE_2_5_SUNBURST_MODEL_KEY,
@@ -79,14 +75,17 @@ class OpenAiImageGeneration(GriptapeProxyNode):
     """Generate images using OpenAI GPT Image models via Griptape model proxy."""
 
     # Migrates values saved before this dropdown stored the provider's own model id
-    # (friendly labels and catalog keys alike).
+    # (friendly labels and catalog keys alike). GPT Image 1 and 1.5 are retired, so saved
+    # workflows that used them land on GPT Image 2.
     LEGACY_MODEL_VALUES: ClassVar[dict[str, str]] = {
-        "GPT Image 1": GPT_IMAGE_1_MODEL_KEY,
-        "GPT Image 1.5": GPT_IMAGE_1_5_MODEL_KEY,
+        "GPT Image 1": GPT_IMAGE_2_MODEL_KEY,
+        "GPT Image 1.5": GPT_IMAGE_2_MODEL_KEY,
         "GPT Image 2": GPT_IMAGE_2_MODEL_KEY,
-        "gtc_gpt_image_1": GPT_IMAGE_1_MODEL_KEY,
-        "gtc_gpt_image_1_5": GPT_IMAGE_1_5_MODEL_KEY,
+        "gtc_gpt_image_1": GPT_IMAGE_2_MODEL_KEY,
+        "gtc_gpt_image_1_5": GPT_IMAGE_2_MODEL_KEY,
         "gtc_gpt_image_2": GPT_IMAGE_2_MODEL_KEY,
+        "gpt-image-1": GPT_IMAGE_2_MODEL_KEY,
+        "gpt-image-1.5": GPT_IMAGE_2_MODEL_KEY,
     }
     GPT_IMAGE_SIZE_OPTIONS: ClassVar[list[str]] = ["1024x1024", "1024x1536", "1536x1024"]
     GPT_IMAGE_2_CUSTOM_SIZE: ClassVar[str] = "custom"
@@ -108,12 +107,9 @@ class OpenAiImageGeneration(GriptapeProxyNode):
     EXTENDED_QUALITY_OPTIONS: ClassVar[list[str]] = [*QUALITY_OPTIONS, "xhigh", "max"]
     # What a quality the new model doesn't offer falls back to: the best level every model has.
     FALLBACK_QUALITY: ClassVar[str] = "high"
-    BACKGROUND_OPTIONS: ClassVar[list[str]] = ["auto", "opaque", "transparent"]
-    # Only gpt-image-1 supports transparent backgrounds; gpt-image-1.5 and the gpt-image-2 family
-    # reject background="transparent" at the API level.
+    # The gpt-image-2 family rejects background="transparent" at the API level.
+    BACKGROUND_OPTIONS: ClassVar[list[str]] = ["auto", "opaque"]
     BACKGROUND_OPTIONS_BY_MODEL: ClassVar[dict[str, list[str]]] = {
-        GPT_IMAGE_1_MODEL_KEY: ["auto", "opaque", "transparent"],
-        GPT_IMAGE_1_5_MODEL_KEY: ["auto", "opaque"],
         **{model_key: ["auto", "opaque"] for model_key in _GPT_IMAGE_2_FAMILY_ORDERED},
     }
     MODERATION_OPTIONS: ClassVar[list[str]] = ["auto", "low"]
@@ -129,8 +125,6 @@ class OpenAiImageGeneration(GriptapeProxyNode):
     DEFAULT_COMPLEXITY: ClassVar[str] = "high"
     MAX_REFERENCE_IMAGES: ClassVar[int] = 16
     MAX_REFERENCE_IMAGES_BY_MODEL: ClassVar[dict[str, int]] = {
-        GPT_IMAGE_1_MODEL_KEY: MAX_REFERENCE_IMAGES,
-        GPT_IMAGE_1_5_MODEL_KEY: MAX_REFERENCE_IMAGES,
         **dict.fromkeys(_GPT_IMAGE_2_FAMILY_ORDERED, MAX_REFERENCE_IMAGES),
     }
     MIN_IMAGES: ClassVar[int] = 1
@@ -280,10 +274,7 @@ class OpenAiImageGeneration(GriptapeProxyNode):
             ParameterString(
                 name="background",
                 default_value=initial_background_choices[0],
-                tooltip=(
-                    "Background handling. Transparent backgrounds are only supported on GPT Image 1 "
-                    "and require PNG or WEBP output."
-                ),
+                tooltip="Background handling.",
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 traits={Options(choices=initial_background_choices)},
             )
@@ -645,10 +636,6 @@ class OpenAiImageGeneration(GriptapeProxyNode):
         size = self._resolve_effective_size()
         if not size:
             exceptions.append(ValueError("'Size' is empty. Choose an image size."))
-        elif model_name in {GPT_IMAGE_1_MODEL_KEY, GPT_IMAGE_1_5_MODEL_KEY} and size not in self.GPT_IMAGE_SIZE_OPTIONS:
-            valid_sizes = ", ".join(self.GPT_IMAGE_SIZE_OPTIONS)
-            display_name = "GPT Image 1" if model_name == GPT_IMAGE_1_MODEL_KEY else "GPT Image 1.5"
-            exceptions.append(ValueError(f"{display_name} size must be one of: {valid_sizes}."))
         elif model_name in GPT_IMAGE_2_6_MODELS and output_format == GIF_OUTPUT_FORMAT:
             exceptions.extend(self._validate_gif_frame_size(size, model_name))
         elif model_name in GPT_IMAGE_2_FAMILY:
@@ -666,10 +653,6 @@ class OpenAiImageGeneration(GriptapeProxyNode):
         n_value = self.get_parameter_value("n")
         if n_value is None or not self.MIN_IMAGES <= int(n_value) <= self.MAX_IMAGES:
             exceptions.append(ValueError(f"'n' must be between {self.MIN_IMAGES} and {self.MAX_IMAGES}."))
-
-        background = self.get_parameter_value("background") or "auto"
-        if background == "transparent" and output_format not in {"png", "webp"}:
-            exceptions.append(ValueError("Transparent backgrounds require output_format to be png or webp."))
 
         if output_format == GIF_OUTPUT_FORMAT:
             if model_name not in GPT_IMAGE_2_6_MODELS:

@@ -58,7 +58,7 @@ NODE_MODEL_CASES: list[tuple[str, str, str]] = [
     ("GrokPrompt", "xai_grok_3_mini_beta", "grok-3-mini-beta"),
     ("GroqPrompt", "groq_llama_3_3_70b_versatile", "llama-3.3-70b-versatile"),
     ("NimPrompt", "nim_gpt_oss_20b", "openai/gpt-oss-20b"),
-    ("GriptapeCloudImage", "gtc_gpt_image_1_5", "gpt-image-1.5"),
+    ("GriptapeCloudImage", "gtc_gpt_image_2", "gpt-image-2"),
     ("GrokImage", "xai_grok_2_image_1212", "grok-2-image-1212"),  # GrokImage's only declared model
     ("OpenAiImage", "openai_dall_e_3", "dall-e-3"),
 ]
