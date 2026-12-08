@@ -6736,6 +6736,7 @@
           {
             "type": "model_usage",
             "model_ids": [
+              "gtc_claude_haiku_5_5",
               "gtc_claude_sonnet_5",
               "gtc_claude_opus_5",
               "gtc_claude_haiku_4_5",
