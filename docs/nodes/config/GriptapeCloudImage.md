@@ -16,7 +16,7 @@ Generate Image already has its own `model` and `image_size` settings that use Gr
 
 ## Example
 
-1. Add **Griptape Cloud Image** and set `model` to `gpt-image-1.5`.
+1. Add **Griptape Cloud Image**.
 1. Set `image_size` to `1536x1024` for a wide frame and `quality` to `high`.
 1. Add **Generate Image** and connect `image_model_config` to its `model` input.
 1. Run with a prompt such as "matte painting of a canyon at golden hour".
@@ -25,7 +25,7 @@ Generate Image already has its own `model` and `image_size` settings that use Gr
 
 ### model
 
-`gpt-image-1-mini` (default) or `gpt-image-1.5`. Workflows saved with `dall-e-3` load as `gpt-image-1-mini`.
+`gpt-image-2`. Workflows saved with `dall-e-3`, `gpt-image-1-mini` or `gpt-image-1.5` load as `gpt-image-2`.
 
 ### image_size
 

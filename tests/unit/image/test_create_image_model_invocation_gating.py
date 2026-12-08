@@ -59,7 +59,7 @@ def _stub_secret(monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
 def generate_image_node(monkeypatch: pytest.MonkeyPatch) -> GenerateImage:
     _stub_secret(monkeypatch, "gt-cloud-key")
     node = cast(GenerateImage, _create_node("GenerateImage"))
-    node.set_parameter_value("model", "gpt-image-1-mini")
+    node.set_parameter_value("model", "gpt-image-2")
     node.set_parameter_value("prompt", "a cat wearing a hat")
     # Leave enhance_prompt off (default) so process() reaches the image generation
     # declaration on the first yield without an extra prompt-model call.
@@ -81,7 +81,7 @@ def test_declares_invocation_with_selected_model_before_running(
     gen = generate_image_node.process()
     runner = next(gen)
 
-    assert captured["api_model_id"] == "gpt-image-1-mini"
+    assert captured["api_model_id"] == "gpt-image-2"
     assert captured["node"] is generate_image_node
     assert callable(runner)
 

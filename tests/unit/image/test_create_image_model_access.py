@@ -32,7 +32,7 @@ def _stub_secret(monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
 def generate_image_node(monkeypatch: pytest.MonkeyPatch) -> GenerateImage:
     _stub_secret(monkeypatch, "gt-cloud-key")
     node = GenerateImage(name="GenerateImage")
-    node.set_parameter_value("model", "gpt-image-1-mini")
+    node.set_parameter_value("model", "gpt-image-2")
     node.set_parameter_value("prompt", "a cat wearing a hat")
     return node
 
