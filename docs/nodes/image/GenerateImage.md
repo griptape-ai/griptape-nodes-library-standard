@@ -25,7 +25,7 @@ Connect an [Agent](../agents/Agent.md) to `agent` to give the image model the ag
 
 ### model
 
-Shown as `image model` in the editor. The choices are `gpt-image-1-mini` (the default) and `gpt-image-1.5`. Workflows saved with `dall-e-3` or `gpt-image-1` load as `gpt-image-1-mini`. You can also connect an Image Generation Driver node here. When one is connected, its settings replace this dropdown and `image_size` is hidden.
+Shown as `image model` in the editor. The choice is `gpt-image-2`. Workflows saved with `dall-e-3`, `gpt-image-1`, `gpt-image-1-mini` or `gpt-image-1.5` load as `gpt-image-2`. You can also connect an Image Generation Driver node here. When one is connected, its settings replace this dropdown and `image_size` is hidden.
 
 ### prompt
 

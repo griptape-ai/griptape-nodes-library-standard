@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 
@@ -7,6 +8,9 @@ import pytest
 from griptape.artifacts import ImageUrlArtifact
 from griptape.artifacts.video_url_artifact import VideoUrlArtifact
 from griptape_nodes.exe_types.core_types import ParameterList, ParameterMode
+from griptape_nodes.exe_types.param_components.artifact_url.public_artifact_url_parameter import (
+    PublicArtifactUrlParameter,
+)
 from griptape_nodes.traits.options import Options
 from PIL import Image
 
@@ -1167,3 +1171,225 @@ async def test_connected_final_mode_and_task_id(monkeypatch: pytest.MonkeyPatch)
     assert (await node._build_payload())["content"] == [
         {"type": "draft_task", "draft_task": {"id": "connected-provider-id"}}
     ]
+
+
+# --- Reference uploads after a Draft -----------------------------------------------------------
+
+
+class _UploadRun:
+    """A faked run that uploads references, recording which uploads cleanup deleted."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path, **outcome: object) -> None:
+        self.node = Seedance25VideoGeneration(name="Seedance25")
+        self.scratch_names: list[str] = []
+        self.registration_helpers: list[PublicArtifactUrlParameter] = []
+        self.deleted: list[PublicArtifactUrlParameter] = []
+        local_clip = tmp_path / "local-clip.mp4"
+        local_clip.write_bytes(b"clip bytes")
+        portrait = tmp_path / "portrait.png"
+        portrait.write_bytes(b"portrait bytes")
+        run = self
+
+        async def process_generation(self: Seedance25VideoGeneration) -> None:
+            # A payload reference, then a private-asset registration whose URL never reaches it.
+            await self._resolve_public_url_for_media(
+                VideoUrlArtifact(str(local_clip)), artifact_type="VideoUrlArtifact"
+            )
+            if outcome.get("register_private_asset"):
+                await self._resolve_public_url_for_asset(
+                    create_provider_asset_reference(value=str(portrait), asset_kind=ASSET_KIND_IMAGE),
+                    asset_kind=ASSET_KIND_IMAGE,
+                )
+                run.registration_helpers.extend(self._registration_only_uploads)
+            run.scratch_names.extend(name for _, name in self._pending_asset_uploads)
+            if outcome.get("submitted_draft"):
+                self._submitted_draft_generation_id = "generation-id"
+            self.parameter_output_values["generation_status"] = outcome.get("status", "")
+            self.parameter_output_values["draft_task_id_output"] = outcome.get("draft_task_id", "")
+            self._draft_result_lacked_task_id = bool(outcome.get("result_lacked_task_id"))
+            if outcome.get("cancelled_by_user"):
+                # The base class's own cancel request, against a faked proxy, then the unwind.
+                await self._cancel_generation_best_effort("generation-id", {})
+                raise asyncio.CancelledError
+
+        async def adelete_uploaded_artifact(helper: PublicArtifactUrlParameter) -> None:
+            run.deleted.append(helper)
+
+        monkeypatch.setattr(GriptapeProxyNode, "_process_generation", process_generation)
+        monkeypatch.setattr(PublicArtifactUrlParameter, "adelete_uploaded_artifact", adelete_uploaded_artifact)
+
+
+@pytest.mark.asyncio
+async def test_completed_draft_keeps_its_reference_uploads(
+    upload_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    # The Final carries only the Draft's task ID and the provider can fetch the Draft's reference
+    # URLs again, so deleting them made the Final fail with InvalidParameter (#1148).
+    run = _UploadRun(monkeypatch, tmp_path, submitted_draft=True, status="COMPLETED", draft_task_id="cgt-draft")
+
+    await run.node._process_generation()
+
+    assert len(upload_env.uploaded_keys) == 1
+    assert run.deleted == []
+    # The scratch parameter still goes, so parameters don't pile up on the node across runs.
+    assert run.scratch_names
+    assert all(run.node.get_parameter_by_name(name) is None for name in run.scratch_names)
+    assert all(name not in run.node.parameter_values for name in run.scratch_names)
+
+
+@pytest.mark.asyncio
+async def test_timed_out_draft_keeps_its_reference_uploads(
+    upload_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    # Polling gave up while the provider was still rendering. Refresh can still recover the
+    # Draft's task ID, so its Final needs the references as much as a completed Draft's does.
+    run = _UploadRun(monkeypatch, tmp_path, submitted_draft=True, status="TIMED_OUT")
+
+    await run.node._process_generation()
+
+    assert len(upload_env.uploaded_keys) == 1
+    assert run.deleted == []
+
+
+@pytest.mark.asyncio
+async def test_completed_draft_whose_video_was_not_saved_keeps_its_reference_uploads(
+    upload_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    # Saving the video failed, so the run ends COMPLETED with no task ID shown. Refresh can still
+    # retrieve the result and fill the task ID in, so its Final needs the references.
+    run = _UploadRun(monkeypatch, tmp_path, submitted_draft=True, status="COMPLETED")
+
+    await run.node._process_generation()
+
+    assert len(upload_env.uploaded_keys) == 1
+    assert run.deleted == []
+
+
+@pytest.mark.parametrize(
+    ("result_json", "saved", "lacked_task_id"),
+    [
+        pytest.param({"draft": True}, True, True, id="saved-without-task-id"),
+        pytest.param({"draft": True, "id": "cgt-draft"}, True, False, id="saved-with-task-id"),
+        pytest.param({"draft": True}, False, False, id="not-saved"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_parse_result_records_a_draft_result_without_a_task_id(
+    monkeypatch: pytest.MonkeyPatch, result_json: dict[str, object], *, saved: bool, lacked_task_id: bool
+) -> None:
+    # Only a saved result that names no provider task ID marks the Draft unusable; a result that
+    # was never saved says nothing about its task ID.
+    node = Seedance25VideoGeneration(name="Seedance25")
+
+    async def save_generated_media(self, *_args: object, **_kwargs: object) -> bool:
+        return saved
+
+    monkeypatch.setattr(Seedance25VideoGeneration, "_save_generated_media", save_generated_media)
+
+    await node._parse_result(result_json, "generation-id")
+
+    assert node._draft_result_lacked_task_id is lacked_task_id
+
+
+class _CancelResponse:
+    """The proxy's answer to POST generations/<id>/cancel."""
+
+    def __init__(self, status_code: int, body: object) -> None:
+        self.status_code = status_code
+        self._body = body
+
+    @property
+    def is_success(self) -> bool:
+        return 200 <= self.status_code < 300  # noqa: PLR2004
+
+    def json(self) -> object:
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
+
+
+@pytest.mark.parametrize(
+    ("status_code", "body", "keeps_uploads"),
+    [
+        # Cancelled while queued: the proxy reports CANCELLED, nothing ran, so no Final is possible.
+        pytest.param(200, {"status": "CANCELLED"}, False, id="cancelled-before-it-ran"),
+        # Too late to cancel: the Draft runs to completion and Refresh can still pick it up.
+        pytest.param(400, {"status": "RUNNING"}, True, id="already-started"),
+        # An unreadable answer leaves the last polled status, so the uploads are kept.
+        pytest.param(200, ValueError("not JSON"), True, id="unreadable-response"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_user_cancelled_draft_keeps_uploads_only_if_it_may_still_run(
+    upload_env, monkeypatch: pytest.MonkeyPatch, tmp_path, status_code: int, body: object, *, keeps_uploads: bool
+) -> None:
+    # The cancel path records the proxy's reported status on generation_status, which is what
+    # decides whether the Draft's uploads go. Exercised through the real cancel request.
+    class FakeAsyncClient:
+        async def __aenter__(self) -> FakeAsyncClient:
+            return self
+
+        async def __aexit__(self, *_exc_info: object) -> None:
+            return None
+
+        async def post(self, *_args: object, **_kwargs: object) -> _CancelResponse:
+            return _CancelResponse(status_code, body)
+
+    monkeypatch.setattr("griptape_nodes_library.proxy.griptape_proxy_node.httpx.AsyncClient", FakeAsyncClient)
+    run = _UploadRun(monkeypatch, tmp_path, submitted_draft=True, status="RUNNING", cancelled_by_user=True)
+
+    with pytest.raises(asyncio.CancelledError):
+        await run.node._process_generation()
+
+    assert len(upload_env.uploaded_keys) == 1
+    assert len(run.deleted) == (0 if keeps_uploads else 1)
+    assert all(run.node.get_parameter_by_name(name) is None for name in run.scratch_names)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        pytest.param({"submitted_draft": True, "status": "FAILED"}, id="failed-draft"),
+        pytest.param({"submitted_draft": True, "status": "CANCELLED"}, id="cancelled-draft"),
+        pytest.param(
+            {"submitted_draft": True, "status": "COMPLETED", "result_lacked_task_id": True},
+            id="draft-result-without-task-id",
+        ),
+        pytest.param({"status": "COMPLETED"}, id="normal-run"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_run_with_no_usable_draft_deletes_its_reference_uploads(
+    upload_env, monkeypatch: pytest.MonkeyPatch, tmp_path, outcome: dict[str, object]
+) -> None:
+    run = _UploadRun(monkeypatch, tmp_path, **outcome)
+
+    await run.node._process_generation()
+
+    assert len(upload_env.uploaded_keys) == 1
+    assert len(run.deleted) == 1
+    assert all(run.node.get_parameter_by_name(name) is None for name in run.scratch_names)
+
+
+@pytest.mark.asyncio
+async def test_draft_deletes_uploads_made_only_for_private_asset_registration(
+    upload_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    # The payload sends the asset:// ID, so no Final reads the upload that fed the registration.
+    run = _UploadRun(
+        monkeypatch,
+        tmp_path,
+        submitted_draft=True,
+        status="COMPLETED",
+        draft_task_id="cgt-draft",
+        register_private_asset=True,
+    )
+    monkeypatch.setattr(Seedance25VideoGeneration, "_validate_api_key", lambda self: "test-key")
+
+    await run.node._process_generation()
+
+    assert len(upload_env.uploaded_keys) == 2
+    assert len(run.registration_helpers) == 1
+    assert len(run.deleted) == 1
+    assert run.deleted[0] is run.registration_helpers[0]
+    assert run.node._registration_only_uploads == []

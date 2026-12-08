@@ -345,7 +345,7 @@ class TestImageGeneration:
                 "gen_gtc",
                 ImageGenerationConfig(
                     provider=ImageProvider.GRIPTAPE_CLOUD,
-                    model="gpt-image-1-mini",
+                    model="gpt-image-2",
                     image_size="1024x1536",
                     quality="low",
                 ),
@@ -399,7 +399,7 @@ class TestImageGeneration:
         ((config, prompt),) = compat_engine.image_requests
         assert (config.provider, config.model, config.image_size) == (
             ImageProvider.GRIPTAPE_CLOUD,
-            "gpt-image-1-mini",
+            "gpt-image-2",
             "1536x1024",
         )
         assert prompt.startswith("FAKE#")  # enhanced by the model
