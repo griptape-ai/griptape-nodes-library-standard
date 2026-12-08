@@ -84,6 +84,7 @@ _PAGE_MESSAGE_NAME = "page_message"
 _STATUS_MESSAGE_NAME = "status_message"
 _DELETE_REVERIFY_MESSAGE_NAME = "delete_reverify_message"
 
+_REFRESH_BUTTON_LABEL = "Refresh Assets"
 _DELETE_BUTTON_LABEL = "Delete Asset"
 _STALE_SELECTION_MESSAGE = "The selected asset isn't in the current results."
 _STALE_GROUP_MESSAGE = "The selected group isn't in the current results."
@@ -99,7 +100,8 @@ class ModelArkAssetLibrary(DataNode):
     lists nothing.
 
     Filter by group type (virtual-portrait vs. real-person groups), a specific group, status, and
-    name, then pick an asset from the results. Connect the output into a Seedance reference input
+    name, then pick an asset from the results, either in the dropdown or by clicking its thumbnail
+    in the gallery of the current page. Connect the output into a Seedance reference input
     to reuse it without re-registering it.
 
     Deleting an asset takes two clicks on Delete Asset: the first arms it (the button names the
@@ -239,7 +241,7 @@ class ModelArkAssetLibrary(DataNode):
             ParameterString(
                 name="name",
                 default_value="",
-                tooltip="Filter assets by name. Applies when you click Refresh, not as you type.",
+                tooltip=f"Filter assets by name. Applies when you click {_REFRESH_BUTTON_LABEL}, not as you type.",
                 allowed_modes={ParameterMode.PROPERTY},
                 ui_options={"display_name": "Name"},
             )
@@ -247,8 +249,9 @@ class ModelArkAssetLibrary(DataNode):
         self.add_node_element(
             ParameterButton(
                 name="refresh",
-                label="Refresh",
+                label=_REFRESH_BUTTON_LABEL,
                 icon="refresh-cw",
+                variant="default",
                 on_click=self._on_refresh_clicked,
             )
         )
@@ -265,7 +268,7 @@ class ModelArkAssetLibrary(DataNode):
             name=_PAGE_MESSAGE_NAME,
             variant="info",
             title="Page",
-            value="Click Refresh to list assets.",
+            value=f"Click {_REFRESH_BUTTON_LABEL} to load your assets.",
         )
         self.add_node_element(self._page_message)
 
@@ -364,7 +367,7 @@ class ModelArkAssetLibrary(DataNode):
             name=_STATUS_MESSAGE_NAME,
             variant="info",
             title="Asset Status",
-            value="Click Refresh to list assets.",
+            value="No asset selected.",
         )
         self.add_node_element(self._status_message)
 

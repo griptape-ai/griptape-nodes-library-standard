@@ -85,6 +85,10 @@ class TestCredentialsBadge:
 
 
 class TestFetchTiming:
+    def test_empty_state_points_at_the_refresh_button(self) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        assert node._page_message.value == "Click Refresh Assets to load your assets."
+
     def test_construction_never_fetches(self, credentials: None, stub_fetches: dict[str, int]) -> None:
         ModelArkAssetLibrary(name="LIB")
         assert stub_fetches["groups"] == 0

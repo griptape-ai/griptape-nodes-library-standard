@@ -18,9 +18,11 @@ Your own ModelArk account: `BYTEPLUS_ACCESS_KEY` and `BYTEPLUS_SECRET_KEY` in Se
 There is no Griptape-account mode -- the Griptape account holds no browsable asset library.
 Without both secrets set, the node shows a badge linking to Settings and lists nothing.
 
-Nothing is fetched when a workflow loads. The node lists assets only when you click **Refresh**,
-or when you change **Group Type**, **Group**, **Status**, or **Page** -- not when you type into
-**Name**, which applies on the next **Refresh**.
+Nothing is fetched when you add the node or a workflow loads; until you click **Refresh Assets**,
+the node reads "Click Refresh Assets to load your assets." After that it re-lists assets when you
+click **Refresh Assets** again, or when you change **Group Type**, **Project**, **Group**,
+**Status**, or **Page** -- not when you type into **Name**, which applies on the next
+**Refresh Assets**.
 
 ## Parameters
 
@@ -40,11 +42,20 @@ Active (default), Processing, Failed, or All.
 
 ### Name
 
-Filters assets by name. Applies on the next **Refresh**, not as you type.
+Filters assets by name. Applies on the next **Refresh Assets**, not as you type.
 
 ### Page
 
 The page of results to show. A message above **Asset** reports the page and total count.
+
+### Assets
+
+A thumbnail grid of every asset on the current page, each labelled "&lt;name&gt; · &lt;status&gt;".
+Click a thumbnail to select that asset; it is the same selection as **Asset** below, which updates
+to match. Video assets play on hover, audio assets show a player, and an asset without a preview
+shows its type and "no preview". The grid rebuilds whenever the list does -- a filter, page, or
+project change, **Refresh Assets**, or a delete. Its thumbnails come from ModelArk's signed preview
+URLs, which expire, so they are never saved with the workflow.
 
 ### Asset
 
@@ -55,9 +66,9 @@ a different asset.
 
 ### Preview
 
-A read-only preview of the selected asset's media, from ModelArk's own signed URL. That URL
-expires after a few hours, so the preview refreshes on **Refresh** and should not be relied on
-after a long gap.
+A read-only preview of the selected asset's media, from ModelArk's own signed URL. That URL expires
+after a few hours, so the preview refreshes on **Refresh Assets** and should not be relied on after
+a long gap.
 
 ### Asset Status (message)
 
