@@ -915,6 +915,68 @@ def test_liveness_face_reference_requires_byok() -> None:
     node._validate_parameters(node._get_parameters())
 
 
+def test_griptape_account_create_asset_payload_has_no_top_level_extras() -> None:
+    """The Griptape-account payload is unchanged: no group_type/group_id/name/project_name at all.
+
+    The cloud side 400s on those fields without BYOK.
+    """
+    node = Seedance20VideoGeneration(name="Seedance20")
+    ref = create_provider_asset_reference(value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE)
+
+    payload = node._create_provider_asset_payload(ref, "https://public.example/portrait.png", ASSET_KIND_IMAGE)
+
+    assert payload == {
+        "url": "https://public.example/portrait.png",
+        "provider": "byteplus_ark",
+        "provider_body": {"asset_type": ASSET_KIND_IMAGE, "moderation": {"Strategy": "Skip"}},
+    }
+
+
+def test_byok_create_asset_payload_puts_group_and_project_at_the_top_level() -> None:
+    """Per the frozen contract, group_type/group_id/name/project_name are top-level fields, not
+    nested in provider_body -- the cloud's provider_body allowlist silently drops unknown keys,
+    so nesting them there would register a LivenessFace asset as AIGC with no error."""
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("api_key_provider", True)
+    ref = create_byok_provider_asset_reference(
+        value="https://public.example/portrait.png",
+        asset_kind=ASSET_KIND_IMAGE,
+        group_id="grp_1",
+        group_type=ASSET_GROUP_TYPE_LIVENESS_FACE,
+        asset_name="Alice",
+        moderation="Default",
+        project_name="custom",
+    )
+
+    payload = node._create_provider_asset_payload(ref, "https://public.example/portrait.png", ASSET_KIND_IMAGE)
+
+    assert payload == {
+        "url": "https://public.example/portrait.png",
+        "provider": "byteplus_ark",
+        "provider_body": {"asset_type": ASSET_KIND_IMAGE, "moderation": {"Strategy": "Default"}},
+        "group_type": ASSET_GROUP_TYPE_LIVENESS_FACE,
+        "project_name": "custom",
+        "group_id": "grp_1",
+        "name": "Alice",
+    }
+
+
+def test_byok_create_asset_payload_omits_empty_group_id_and_name() -> None:
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("api_key_provider", True)
+    ref = create_byok_provider_asset_reference(value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE)
+
+    payload = node._create_provider_asset_payload(ref, "https://public.example/portrait.png", ASSET_KIND_IMAGE)
+
+    assert payload == {
+        "url": "https://public.example/portrait.png",
+        "provider": "byteplus_ark",
+        "provider_body": {"asset_type": ASSET_KIND_IMAGE, "moderation": {"Strategy": "Default"}},
+        "group_type": "AIGC",
+        "project_name": "default",
+    }
+
+
 @pytest.mark.asyncio
 async def test_build_payload_does_not_register_assets_when_byok_enabled(
     monkeypatch: pytest.MonkeyPatch,

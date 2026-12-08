@@ -307,3 +307,42 @@ class TestMediaLimits:
         exceptions = node.validate_before_node_run()
         assert exceptions
         assert "300-6000px" in str(exceptions[-1])
+
+
+class TestSavedWorkflowCompat:
+    """A workflow saved before the customer-account toggle existed must load unchanged."""
+
+    def test_old_saved_params_and_values_survive_with_new_params_defaulted(
+        self, granted: dict[str, int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only replays the params an old save would have had (asset_kind/video), the way the
+        engine replays a saved workflow -- with initial_setup=True, so after_value_set never
+        fires and the toggle's off->on fetch cannot be triggered by loading."""
+
+        def _fail_if_called(*_args: Any, **_kwargs: Any) -> None:
+            pytest.fail("loading an old saved workflow must not touch the network")
+
+        monkeypatch.setattr(asset_module, "resolve_auth_info", _fail_if_called)
+        monkeypatch.setattr(asset_module, "resolve_proxy_credential", _fail_if_called)
+        monkeypatch.setattr(asset_module.httpx, "get", _fail_if_called)
+
+        node = SeedanceHumanReferenceAsset(name="HRA")
+        node.set_parameter_value("asset_kind", "Video", initial_setup=True)
+        node.set_parameter_value("video", "https://example.com/clip.mp4", initial_setup=True)
+
+        # The old params kept their saved values.
+        assert node.get_parameter_value("asset_kind") == "Video"
+        assert node.get_parameter_value("video") == "https://example.com/clip.mp4"
+
+        # Params that didn't exist before this change take their defaults.
+        assert node.get_parameter_value("api_key_provider") is False
+        assert node.get_parameter_value("group") == "New virtual portrait group"
+        assert node.get_parameter_value("group_id") == ""
+        assert node.get_parameter_value("group_type") == "AIGC"
+        assert node.get_parameter_value("name") == ""
+        assert node.get_parameter_value("moderation") == "Default"
+
+        # The node behaves exactly as it did before BYOK existed.
+        ref = node._build_asset_reference()
+        assert ref is not None
+        assert get_provider_asset_byok(ref) is False

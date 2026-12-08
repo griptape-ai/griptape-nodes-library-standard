@@ -617,43 +617,53 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
 
         return public_url
 
-    def _provider_asset_body(self, ref: Any, asset_kind: str) -> dict[str, Any]:
-        """The `provider_body` for CreateProviderAsset, per the account this registration uses.
+    def _create_provider_asset_payload(self, ref: Any, public_url: str, asset_kind: str) -> dict[str, Any]:
+        """The POST proxy/v2/assets body, per the account this registration uses.
 
-        The Griptape-account shape is unchanged from before BYOK existed (AIGC, moderation Skip).
-        BYOK sends the reference's own group/name/moderation/project instead, per the contract.
+        Per the frozen API contract, `group_type`/`group_id`/`name`/`project_name` are top-level
+        body fields, not inside `provider_body` -- `provider_body` only ever carries `asset_type`
+        and `moderation`. The Griptape-account shape is unchanged from before BYOK existed (AIGC,
+        moderation Skip, no top-level extras at all: the cloud 400s on `group_id`/`project_name`
+        without BYOK). BYOK sends the reference's own group/name/moderation/project instead.
         """
         if not self._is_byok_enabled():
-            return {"asset_type": asset_kind, "moderation": ASSET_MODERATION}
+            return {
+                "url": public_url,
+                "provider": ASSET_PROVIDER,
+                "provider_body": {"asset_type": asset_kind, "moderation": ASSET_MODERATION},
+            }
 
         group_id, group_type = get_provider_asset_group(ref)
-        provider_body: dict[str, Any] = {
-            "asset_type": asset_kind,
-            "moderation": {"Strategy": get_provider_asset_moderation(ref)},
+        payload: dict[str, Any] = {
+            "url": public_url,
+            "provider": ASSET_PROVIDER,
+            "provider_body": {
+                "asset_type": asset_kind,
+                "moderation": {"Strategy": get_provider_asset_moderation(ref)},
+            },
             "group_type": group_type or ASSET_GROUP_TYPE_AIGC,
             "project_name": get_provider_asset_project(ref),
         }
         if group_id:
-            provider_body["group_id"] = group_id
+            payload["group_id"] = group_id
         asset_name = get_provider_asset_name(ref)
         if asset_name:
-            provider_body["name"] = asset_name
-        return provider_body
+            payload["name"] = asset_name
+        return payload
 
     async def _create_provider_asset(self, ref: Any, public_url: str, asset_kind: str, headers: dict[str, str]) -> str:
         """POST proxy/v2/assets; return the provider asset id to poll to ACTIVE.
 
         Args:
             ref: The private-asset reference being registered. Under BYOK its group/name/
-                moderation/project ride along in `provider_body`; the Griptape-account path keeps
-                its fixed shape (AIGC, moderation Skip) unchanged.
+                moderation/project ride along in the payload; the Griptape-account path keeps its
+                fixed shape (AIGC, moderation Skip) unchanged.
             public_url: Publicly fetchable URL the provider will pull the media from.
             asset_kind: The provider's asset type for the reference being registered.
             headers: Headers for the registering POST -- attributed; this is the billable call.
         """
         create_url = urljoin(self._proxy_base, "assets")
-        provider_body = self._provider_asset_body(ref, asset_kind)
-        payload = {"url": public_url, "provider": ASSET_PROVIDER, "provider_body": provider_body}
+        payload = self._create_provider_asset_payload(ref, public_url, asset_kind)
         self._log(f"{self.name} registering {asset_kind} private asset via {create_url}")
         try:
             async with httpx.AsyncClient() as client:
