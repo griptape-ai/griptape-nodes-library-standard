@@ -303,6 +303,25 @@ class TestByokGroupReconciliation:
         assert badge is not None
         assert "no longer exists" in badge.message
 
+    def test_missing_group_sharing_a_label_keeps_both_selectable(
+        self, granted: dict[str, int], no_group_fetch: dict[str, int]
+    ) -> None:
+        node = self._toggled_on(granted, no_group_fetch)
+        node._apply_fetched_groups([{"group_id": "grp_1", "name": "Alice", "group_type": "LivenessFace"}])
+        node.set_parameter_value("group", "Real person: Alice")
+
+        # A different group with the same label is listed; the saved one is not.
+        node._apply_fetched_groups([{"group_id": "grp_2", "name": "Alice", "group_type": "LivenessFace"}])
+
+        assert node._group_lookup["Real person: Alice"] == ("grp_2", "LivenessFace")
+        assert node._group_lookup["Real person: Alice (grp_1)"] == ("grp_1", "LivenessFace")
+        assert node.get_parameter_value("group") == "Real person: Alice (grp_1)"
+        assert node.get_parameter_value("group_id") == "grp_1"
+
+        node.set_parameter_value("group", "Real person: Alice")
+
+        assert node.get_parameter_value("group_id") == "grp_2"
+
     def test_duplicate_names_get_disambiguated(self, granted: dict[str, int], no_group_fetch: dict[str, int]) -> None:
         node = self._toggled_on(granted, no_group_fetch)
         node._apply_fetched_groups(

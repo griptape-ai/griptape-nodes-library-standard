@@ -37,6 +37,7 @@ from griptape_nodes_library.assets.modelark_library_client import (
     fetch_modelark_library,
     find_label_by_id,
     resolve_picked_label,
+    stale_selection_label,
 )
 from griptape_nodes_library.proxy.proxy_api_key_providers import BYTEPLUS_MODELARK_ASSETS
 from griptape_nodes_library.proxy.proxy_auth_provider_parameter import secrets_set
@@ -631,9 +632,10 @@ class ModelArkAssetLibrary(DataNode):
                 default_label = matching_label
             else:
                 # Not necessarily deleted: it may be filtered out or on a different page.
-                choices = [*choices, current_label]
-                lookup[current_label] = (saved_asset_id, self.get_parameter_value("asset_kind") or "")
-                default_label = current_label
+                stale_label = stale_selection_label(lookup, current_label, saved_asset_id)
+                choices = [*choices, stale_label]
+                lookup[stale_label] = (saved_asset_id, self.get_parameter_value("asset_kind") or "")
+                default_label = stale_label
                 stale = True
 
         self._asset_lookup = lookup

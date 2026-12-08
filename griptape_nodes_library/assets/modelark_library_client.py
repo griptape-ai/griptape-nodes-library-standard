@@ -36,6 +36,7 @@ __all__ = [
     "fetch_modelark_library",
     "find_label_by_id",
     "resolve_picked_label",
+    "stale_selection_label",
 ]
 
 MODELARK_FETCH_TIMEOUT_SECONDS = 30.0
@@ -196,6 +197,15 @@ def disambiguate_labels(
         labels.append(label)
         lookup[label] = (item_id, extra)
     return labels, lookup
+
+
+def stale_selection_label(lookup: dict[str, tuple[str, str]], label: str, item_id: str) -> str:
+    """The label to list a saved selection under when the fetched `lookup` does not include it.
+
+    `label` as saved, unless a fetched item already uses it: then the saved id is appended, so
+    the stale entry never replaces that item's and both stay selectable.
+    """
+    return f"{label} ({item_id})" if label in lookup else label
 
 
 def find_label_by_id(lookup: dict[str, tuple[str, str]], target_id: str) -> str | None:

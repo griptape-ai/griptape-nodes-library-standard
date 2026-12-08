@@ -48,6 +48,7 @@ from griptape_nodes_library.assets.modelark_library_client import (
     fetch_modelark_library,
     find_label_by_id,
     resolve_picked_label,
+    stale_selection_label,
 )
 from griptape_nodes_library.media import MediaKind, coerce_media_url_or_data_uri
 from griptape_nodes_library.proxy.provider_asset_access import (
@@ -848,9 +849,10 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
                 self._clear_group_badge()
             else:
                 saved_group_type = self.get_parameter_value("group_type") or ASSET_GROUP_TYPE_AIGC
-                choices = [*choices, current_label]
-                lookup[current_label] = (saved_group_id, saved_group_type)
-                default_label = current_label
+                stale_label = stale_selection_label(lookup, current_label, saved_group_id)
+                choices = [*choices, stale_label]
+                lookup[stale_label] = (saved_group_id, saved_group_type)
+                default_label = stale_label
                 self._set_group_badge("This ModelArk group no longer exists; pick another.")
 
         self._group_lookup = lookup

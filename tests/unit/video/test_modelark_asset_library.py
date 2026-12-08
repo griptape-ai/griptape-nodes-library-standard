@@ -196,6 +196,26 @@ class TestAssetReconciliation:
         assert "isn't in the current results" in badge.message
         assert "no longer exists" not in badge.message
 
+    def test_missing_asset_sharing_a_label_keeps_both_selectable(
+        self, credentials: None, stub_fetches: dict[str, int]
+    ) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        _fetch_and_pick(node, [_item("a1", "Alice")], "Alice")
+        stale_label = node.get_parameter_value("asset")
+
+        # A different asset with the same label is on this page; the saved one is not.
+        node._apply_fetched_library(_library_payload([_item("a2", "Alice")]))
+
+        assert node._asset_lookup[stale_label] == ("a2", "Image")
+        assert node.get_parameter_value("asset") == f"{stale_label} (a1)"
+        assert node._asset_lookup[f"{stale_label} (a1)"] == ("a1", "Image")
+        assert node.get_parameter_value("asset_id") == "a1"
+
+        _click(node, [0])
+
+        assert node.get_parameter_value("asset") == stale_label
+        assert node.get_parameter_value("asset_id") == "a2"
+
     def test_missing_group_keeps_selection_and_badges_without_claiming_deletion(
         self, credentials: None, stub_fetches: dict[str, int]
     ) -> None:
