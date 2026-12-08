@@ -40,6 +40,7 @@ from griptape_nodes_library.assets.modelark_library_client import (
     disambiguate_labels,
     fetch_modelark_groups,
     find_label_by_id,
+    resolve_picked_label,
 )
 from griptape_nodes_library.media import MediaKind, coerce_media_url_or_data_uri
 from griptape_nodes_library.proxy.provider_asset_access import (
@@ -172,7 +173,9 @@ class SeedanceHumanReferenceAsset(DataNode):
     """
 
     # Caches the badge the editor shows; process() looks the asset up itself.
-    attributes_outside_parameters = frozenset({"_access", "_access_probed", "_group_lookup"})
+    attributes_outside_parameters = frozenset(
+        {"_access", "_access_probed", "_group_lookup", "_previous_group_label"}
+    )
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -245,6 +248,9 @@ class SeedanceHumanReferenceAsset(DataNode):
         self._access_probed = False
 
         self._group_lookup: dict[str, tuple[str, str]] = {_NEW_VIRTUAL_GROUP_LABEL: _SENTINEL_GROUP}
+        # The "group" dropdown's own value just before the set now in progress, captured in
+        # before_value_set; see resolve_picked_label.
+        self._previous_group_label: str | None = None
         self._byok = ProxyAuthProviderParameter(node=self, provider_config=BYTEPLUS_MODELARK_ASSETS)
         self._byok.add_parameters()
         self._add_byok_parameters()
@@ -368,6 +374,13 @@ class SeedanceHumanReferenceAsset(DataNode):
             # Indeterminate: real but non-entitlement cause — warn, don't assert no-access.
             kind_param.set_badge(variant="warning", title="Provider-asset access unverified", message=access.detail)
 
+    def before_value_set(self, parameter: Parameter, value: Any) -> Any:
+        # Captured here, before the assignment: by the time after_value_set runs, get_parameter_value
+        # already returns the *new* value, so this is the only point with access to the old one.
+        if parameter.name == "group":
+            self._previous_group_label = self.get_parameter_value("group")
+        return super().before_value_set(parameter, value)
+
     def after_value_set(self, parameter: Parameter, value: Any) -> None:
         """Toggle the visible media input on kind change; normalize media; publish the output."""
         # Probe access on first interaction (cached) so the editor shows an access badge without
@@ -388,15 +401,27 @@ class SeedanceHumanReferenceAsset(DataNode):
             if artifact != value:
                 self.set_parameter_value("audio", artifact)
         elif parameter.name == "group":
-            group_id, group_type = self._group_lookup.get(
-                value,
-                (
-                    self.get_parameter_value("group_id") or "",
-                    self.get_parameter_value("group_type") or ASSET_GROUP_TYPE_AIGC,
-                ),
+            current = (
+                self.get_parameter_value("group_id") or "",
+                self.get_parameter_value("group_type") or ASSET_GROUP_TYPE_AIGC,
             )
-            self.set_parameter_value("group_id", group_id)
-            self.set_parameter_value("group_type", group_type)
+            resolved = resolve_picked_label(
+                self._group_lookup, value, previous_label=self._previous_group_label, current=current
+            )
+            if resolved is None:
+                # The in-memory lookup is stale (most commonly right after a workflow reopens,
+                # before any refresh) and does not actually know what this label names -- keeping
+                # the previous id would silently register into the wrong group.
+                self.set_parameter_value("group_id", "")
+                self.set_parameter_value("group_type", "")
+                self._set_group_badge("Refresh the list, then choose again.", variant="warning")
+            else:
+                # Not cleared here: `_apply_fetched_groups` may have set this badge for its own
+                # reason (a saved group missing from the fetch) immediately before this re-entrant
+                # call, via `_update_option_choices`, and that decision must win.
+                group_id, group_type = resolved
+                self.set_parameter_value("group_id", group_id)
+                self.set_parameter_value("group_type", group_type)
         elif parameter.name == self._byok.parameter_name:
             self._update_byok_visibility()
             # The engine restores a saved value with initial_setup=True, which never calls

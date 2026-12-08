@@ -35,7 +35,7 @@ def stub_fetches(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     """Replace the network calls with counters so tests never touch the network."""
     calls = {"groups": 0, "library": 0, "delete": 0}
 
-    def _groups(*, group_type: str | None = None) -> tuple[list[dict[str, Any]], None]:  # noqa: ARG001
+    def _groups(**_kwargs: Any) -> tuple[list[dict[str, Any]], None]:
         calls["groups"] += 1
         return [], None
 
@@ -43,7 +43,7 @@ def stub_fetches(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
         calls["library"] += 1
         return _library_payload([]), None
 
-    def _delete(_asset_id: str) -> None:
+    def _delete(_asset_id: str, **_kwargs: Any) -> None:
         calls["delete"] += 1
         return None
 
@@ -97,14 +97,42 @@ class TestFetchTiming:
         node.set_parameter_value(param_name, value)
         assert stub_fetches["library"] >= 1
 
-    def test_group_change_refetches_library_only(self, credentials: None, stub_fetches: dict[str, int]) -> None:
+    def test_group_type_change_issues_exactly_one_groups_and_one_library_fetch(
+        self, credentials: None, stub_fetches: dict[str, int]
+    ) -> None:
+        """`_update_option_choices` re-enters after_value_set("group"); that must not double-fetch."""
+        node = ModelArkAssetLibrary(name="LIB")
+        stub_fetches["groups"] = 0
+        stub_fetches["library"] = 0
+
+        node.set_parameter_value("group_type", "Real people")
+
+        assert stub_fetches["groups"] == 1
+        assert stub_fetches["library"] == 1
+
+    def test_status_change_issues_exactly_one_library_fetch(
+        self, credentials: None, stub_fetches: dict[str, int]
+    ) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        stub_fetches["library"] = 0
+
+        node.set_parameter_value("status", "All")
+
+        assert stub_fetches["library"] == 1
+
+    def test_group_change_refetches_library_only_exactly_once(
+        self, credentials: None, stub_fetches: dict[str, int]
+    ) -> None:
         node = ModelArkAssetLibrary(name="LIB")
         node._apply_fetched_groups([{"group_id": "g1", "name": "Group One", "group_type": "AIGC"}])
         before = stub_fetches["groups"]
         label = next(label for label in node._group_lookup if label.startswith("Group One"))
+        stub_fetches["library"] = 0
+
         node.set_parameter_value("group", label)
+
         assert stub_fetches["groups"] == before, "a group selection must not re-list groups"
-        assert stub_fetches["library"] >= 1
+        assert stub_fetches["library"] == 1
 
     def test_name_change_makes_no_request(self, credentials: None, stub_fetches: dict[str, int]) -> None:
         node = ModelArkAssetLibrary(name="LIB")
@@ -135,9 +163,10 @@ class TestAssetReconciliation:
         assert node.get_parameter_value("asset_id") == "a1"
         assert "Alicia" in node.get_parameter_value("asset")
 
-    def test_missing_asset_keeps_selection_and_badges_instead_of_resetting(
+    def test_missing_asset_keeps_selection_and_badges_without_claiming_deletion(
         self, credentials: None, stub_fetches: dict[str, int]
     ) -> None:
+        """A selection missing from this fetch may just be filtered or paginated out, not deleted."""
         node = ModelArkAssetLibrary(name="LIB")
         node._apply_fetched_library(_library_payload([_item("a1", "Alice")]))
         assert node.get_parameter_value("asset_id") == "a1"
@@ -149,7 +178,44 @@ class TestAssetReconciliation:
         assert asset_param is not None
         badge = asset_param.get_badge()
         assert badge is not None
-        assert "no longer exists" in badge.message
+        assert "isn't in the current results" in badge.message
+        assert "no longer exists" not in badge.message
+
+    def test_missing_group_keeps_selection_and_badges_without_claiming_deletion(
+        self, credentials: None, stub_fetches: dict[str, int]
+    ) -> None:
+        """Same rule for groups: a group missing from this (unpaginated) fetch isn't necessarily gone."""
+        node = ModelArkAssetLibrary(name="LIB")
+        node._apply_fetched_groups([{"group_id": "g1", "name": "One", "group_type": "AIGC"}])
+        label = next(lbl for lbl in node._group_lookup if lbl.startswith("One"))
+        node.set_parameter_value("group", label)
+        assert node.get_parameter_value("group_id") == "g1"
+
+        node._apply_fetched_groups([{"group_id": "g2", "name": "Two", "group_type": "AIGC"}])
+
+        group_param = node.get_parameter_by_name("group")
+        assert group_param is not None
+        badge = group_param.get_badge()
+        assert badge is not None
+        assert "isn't in the current results" in badge.message
+        assert "no longer exists" not in badge.message
+
+    def test_unrecognized_asset_type_is_excluded_and_badged(
+        self, credentials: None, stub_fetches: dict[str, int]
+    ) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        weird = _item("a2", "Weird")
+        weird["asset_type"] = "Model3D"
+        node._apply_fetched_library(_library_payload([_item("a1", "Alice"), weird]))
+
+        asset_param = node.get_parameter_by_name("asset")
+        assert asset_param is not None
+        choices = asset_param.find_elements_by_type(asset_library_module.Options)[0].choices
+        assert not any("Weird" in choice for choice in choices)
+        badge = asset_param.get_badge()
+        assert badge is not None
+        assert "1 asset" in badge.message
+        assert "unrecognized type" in badge.message
 
     def test_duplicate_names_get_disambiguated(self, credentials: None, stub_fetches: dict[str, int]) -> None:
         node = ModelArkAssetLibrary(name="LIB")
@@ -160,6 +226,54 @@ class TestAssetReconciliation:
         labels = [c for c in choices if c.startswith("Portrait")]
         assert len(labels) == 2
         assert len(set(labels)) == 2
+
+
+class TestStaleLookupAfterReopen:
+    """A fresh instance's lookup knows only the sentinel until a fetch repopulates it.
+
+    Picking a label the lookup cannot resolve must never keep whatever id happened to be saved;
+    that id may belong to a completely different label from before the workflow was reopened.
+    """
+
+    def test_picking_an_unresolvable_asset_label_clears_the_old_id(
+        self, credentials: None, stub_fetches: dict[str, int]
+    ) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        # Simulate the engine replaying a saved workflow: both values arrive together via
+        # initial_setup=True, which skips after_value_set entirely, exactly as on a real reopen.
+        node.set_parameter_value("asset", "Alice · Image · Active", initial_setup=True)
+        node.set_parameter_value("asset_id", "a1", initial_setup=True)
+        node.set_parameter_value("asset_kind", "Image", initial_setup=True)
+
+        # The user picks a different, also-unresolvable label before any refresh.
+        node.set_parameter_value("asset", "Bob · Image · Active")
+
+        assert node.get_parameter_value("asset_id") == "", "the old id must not survive an unresolvable pick"
+        ref, asset_id = node._build_outputs()
+        assert ref is None
+        assert asset_id == ""
+
+    def test_picking_an_unresolvable_group_label_clears_the_old_id(
+        self, credentials: None, stub_fetches: dict[str, int]
+    ) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        node.set_parameter_value("group", "Alice's Group", initial_setup=True)
+        node.set_parameter_value("group_id", "g1", initial_setup=True)
+
+        node.set_parameter_value("group", "Someone Else's Group")
+
+        assert node.get_parameter_value("group_id") == "", "the old group id must not survive an unresolvable pick"
+
+    def test_repicking_the_unchanged_label_keeps_the_id(self, credentials: None, stub_fetches: dict[str, int]) -> None:
+        """A set that doesn't actually change the label must not look like an unresolvable pick."""
+        node = ModelArkAssetLibrary(name="LIB")
+        node.set_parameter_value("asset", "Alice · Image · Active", initial_setup=True)
+        node.set_parameter_value("asset_id", "a1", initial_setup=True)
+        node.set_parameter_value("asset_kind", "Image", initial_setup=True)
+
+        node.set_parameter_value("asset", "Alice · Image · Active")
+
+        assert node.get_parameter_value("asset_id") == "a1"
 
 
 class TestOutputs:
@@ -251,7 +365,9 @@ class TestDeleteConfirmation:
         node = ModelArkAssetLibrary(name="LIB")
         node._apply_fetched_library(_library_payload([_item("a1", "Alice")]))
 
-        monkeypatch.setattr(asset_library_module, "delete_modelark_asset", lambda _asset_id: "server says no")
+        monkeypatch.setattr(
+            asset_library_module, "delete_modelark_asset", lambda _asset_id, **_kwargs: "server says no"
+        )
 
         node._on_delete_clicked(None, None)  # type: ignore[arg-type]
         node._on_delete_clicked(None, None)  # type: ignore[arg-type]

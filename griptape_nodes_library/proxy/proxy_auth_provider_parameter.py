@@ -10,7 +10,21 @@ from griptape_nodes_library.proxy.proxy_api_key_providers import ProxyAuthConfig
 from griptape_nodes_library.utils.node_error_utils import missing_secret_error, missing_secret_message
 from griptape_nodes_library.utils.secret_utils import get_secret
 
-__all__ = ["ProxyAuthProviderParameter", "resolve_auth_info"]
+__all__ = ["ProxyAuthProviderParameter", "resolve_auth_info", "secrets_set"]
+
+
+def secrets_set(config: ProxyAuthConfig) -> bool:
+    """Whether every secret `config` needs is set to a non-blank value."""
+    return all(_secret_is_set(secret_name) for secret_name in config.secret_names)
+
+
+def _secret_is_set(secret_name: str) -> bool:
+    secret_value = get_secret(secret_name, error_on_missing=False)
+    if secret_value is None:
+        return False
+    if isinstance(secret_value, str):
+        return bool(secret_value.strip())
+    return bool(secret_value)
 
 
 def resolve_auth_info(config: ProxyAuthConfig, *, off_label: str = "Griptape") -> str:
@@ -123,12 +137,4 @@ class ProxyAuthProviderParameter:
         return resolve_auth_info(self._provider_config, off_label=self.off_label)
 
     def _all_secrets_set(self) -> bool:
-        return all(self._check_secret_set(secret_name) for secret_name in self._provider_config.secret_names)
-
-    def _check_secret_set(self, secret_name: str) -> bool:
-        secret_value = get_secret(secret_name, error_on_missing=False)
-        if secret_value is None:
-            return False
-        if isinstance(secret_value, str):
-            return bool(secret_value.strip())
-        return bool(secret_value)
+        return secrets_set(self._provider_config)

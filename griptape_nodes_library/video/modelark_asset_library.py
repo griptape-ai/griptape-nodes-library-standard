@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import logging
+from collections.abc import Iterator
 from typing import Any
 
 from griptape_nodes.exe_types.core_types import BadgeVariantType, Parameter, ParameterMessage, ParameterMode
@@ -22,6 +24,7 @@ from griptape_nodes_library.assets import (
     ASSET_KIND_VIDEO,
     ASSET_KINDS,
     ASSET_MODERATION_DEFAULT,
+    ASSET_PROJECT_DEFAULT,
     create_registered_provider_asset_reference,
     reference_type_name_for_kind,
 )
@@ -31,9 +34,10 @@ from griptape_nodes_library.assets.modelark_library_client import (
     fetch_modelark_groups,
     fetch_modelark_library,
     find_label_by_id,
+    resolve_picked_label,
 )
 from griptape_nodes_library.proxy.proxy_api_key_providers import BYTEPLUS_MODELARK_ASSETS
-from griptape_nodes_library.utils.secret_utils import get_secret
+from griptape_nodes_library.proxy.proxy_auth_provider_parameter import secrets_set
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -60,8 +64,10 @@ _ALL_GROUPS_LABEL = "All groups"
 # (group_id, group_type) for "All groups": no group filter is sent to the library route.
 _ALL_GROUPS_VALUE = ("", "")
 
-_NO_ASSETS_LABEL = "No assets found"
-_NO_ASSET_VALUE = ("", ASSET_KIND_IMAGE)
+# Sentinel for "nothing is selected" -- an empty result set, every result filtered out by an
+# unrecognized type, or a selection deliberately cleared (e.g. after a delete).
+_NO_ASSETS_LABEL = "No asset selected"
+_NO_ASSET_VALUE = ("", "")
 
 _CREDENTIALS_MESSAGE_NAME = "credentials_message"
 _PAGE_MESSAGE_NAME = "page_message"
@@ -69,14 +75,9 @@ _STATUS_MESSAGE_NAME = "status_message"
 _DELETE_REVERIFY_MESSAGE_NAME = "delete_reverify_message"
 
 _DELETE_BUTTON_LABEL = "Delete Asset"
-
-
-def _normalize_asset_kind(raw: str | None) -> str:
-    """Match `raw` to one of ASSET_KINDS case-insensitively; Image if it names none of them."""
-    for kind in ASSET_KINDS:
-        if raw and raw.lower() == kind.lower():
-            return kind
-    return ASSET_KIND_IMAGE
+_STALE_SELECTION_MESSAGE = "The selected asset isn't in the current results."
+_STALE_GROUP_MESSAGE = "The selected group isn't in the current results."
+_PICK_UNRESOLVED_MESSAGE = "Refresh the list, then choose again."
 
 
 class ModelArkAssetLibrary(DataNode):
@@ -103,6 +104,21 @@ class ModelArkAssetLibrary(DataNode):
         - asset_id (str): The selected asset's ModelArk id.
     """
 
+    # Every attribute reassigned (by identity) from after_value_set/before_value_set, directly or
+    # through the fetch/reconcile methods those call -- see the strict-mode state-outside-parameters
+    # rule.
+    attributes_outside_parameters = frozenset(
+        {
+            "_group_lookup",
+            "_asset_lookup",
+            "_last_items",
+            "_delete_armed",
+            "_previous_group_label",
+            "_previous_asset_label",
+            "_syncing_choices",
+        }
+    )
+
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.category = "video/seedance"
@@ -117,6 +133,14 @@ class ModelArkAssetLibrary(DataNode):
         self._last_items: list[dict[str, Any]] = []
         # True between the first and second Delete Asset click; see _arm_delete/_disarm_delete.
         self._delete_armed = False
+        # The "group"/"asset" dropdown's own value just before the set now in progress, captured
+        # in before_value_set; see resolve_picked_label.
+        self._previous_group_label: str | None = None
+        self._previous_asset_label: str | None = None
+        # True while this node is driving its own dropdown (a fetch reconciling choices, or a
+        # filter resetting it), so the resulting "group"/"asset" after_value_set does not treat
+        # it as a user pick and issue a redundant fetch of its own.
+        self._syncing_choices = False
 
         self._add_credentials_message()
         self._add_filter_parameters()
@@ -179,6 +203,15 @@ class ModelArkAssetLibrary(DataNode):
                 allowed_modes={ParameterMode.PROPERTY},
                 hide=True,
                 hide_property=True,
+            )
+        )
+        self.add_parameter(
+            ParameterString(
+                name="project_name",
+                default_value=ASSET_PROJECT_DEFAULT,
+                tooltip="The ModelArk project to browse",
+                allowed_modes={ParameterMode.PROPERTY},
+                ui_options={"display_name": "Project"},
             )
         )
         self.add_parameter(
@@ -341,20 +374,28 @@ class ModelArkAssetLibrary(DataNode):
 
     # --- filter / selection change handling ---------------------------------------------------
 
+    def before_value_set(self, parameter: Parameter, value: Any) -> Any:
+        # Captured here, before the assignment: by the time after_value_set runs, get_parameter_value
+        # already returns the *new* value, so this is the only point with access to the old one.
+        if parameter.name == "group":
+            self._previous_group_label = self.get_parameter_value("group")
+        elif parameter.name == "asset":
+            self._previous_asset_label = self.get_parameter_value("asset")
+        return super().before_value_set(parameter, value)
+
     def after_value_set(self, parameter: Parameter, value: Any) -> None:
         # Delete is only ever clicked, never set via after_value_set, so any arrival here is a
         # filter/selection change -- the Delete confirmation must not outlive it.
         self._disarm_delete()
 
-        if parameter.name == "group_type":
-            self.set_parameter_value("group_id", "")
-            self._update_option_choices("group", [_ALL_GROUPS_LABEL], _ALL_GROUPS_LABEL)
+        if parameter.name in ("group_type", "project_name"):
+            with self._suspend_refetch():
+                self.set_parameter_value("group_id", "")
+                self._update_option_choices("group", [_ALL_GROUPS_LABEL], _ALL_GROUPS_LABEL)
             self._group_lookup = {_ALL_GROUPS_LABEL: _ALL_GROUPS_VALUE}
             self._refresh()
         elif parameter.name == "group":
-            group_id, _group_type = self._group_lookup.get(value, (self.get_parameter_value("group_id") or "", ""))
-            self.set_parameter_value("group_id", group_id)
-            self._refresh_library()
+            self._select_group(value)
         elif parameter.name in ("status", "page"):
             self._refresh_library()
         elif parameter.name == "asset":
@@ -362,14 +403,56 @@ class ModelArkAssetLibrary(DataNode):
 
         return super().after_value_set(parameter, value)
 
+    @contextlib.contextmanager
+    def _suspend_refetch(self) -> Iterator[None]:
+        """Mark a "group"/"asset" value change this node is driving itself as not a user pick.
+
+        `_update_option_choices` always calls `set_parameter_value`, even when the value it is
+        setting is already current, so every fetch-driven reconciliation re-enters
+        `after_value_set("group")`/`after_value_set("asset")`. Without this guard that re-entrant
+        call would issue its own library fetch on top of the one already in progress.
+        """
+        previous = self._syncing_choices
+        self._syncing_choices = True
+        try:
+            yield
+        finally:
+            self._syncing_choices = previous
+
+    def _select_group(self, label: str) -> None:
+        current = (self.get_parameter_value("group_id") or "", "")
+        resolved = resolve_picked_label(
+            self._group_lookup, label, previous_label=self._previous_group_label, current=current
+        )
+        if resolved is None:
+            self.set_parameter_value("group_id", "")
+            self._set_group_badge(_PICK_UNRESOLVED_MESSAGE, variant="warning")
+        else:
+            group_id, _group_type = resolved
+            self.set_parameter_value("group_id", group_id)
+            self._clear_group_badge()
+        if not self._syncing_choices:
+            self._refresh_library()
+
     def _select_asset(self, label: str) -> None:
         """Apply an already-fetched asset choice: update hidden ids, preview, and the output."""
-        fallback = (self.get_parameter_value("asset_id") or "", ASSET_KIND_IMAGE)
-        asset_id, asset_kind = self._asset_lookup.get(label, fallback)
-        self.set_parameter_value("asset_id", asset_id)
-        self.set_parameter_value("asset_kind", asset_kind)
+        current = (self.get_parameter_value("asset_id") or "", self.get_parameter_value("asset_kind") or "")
+        resolved = resolve_picked_label(
+            self._asset_lookup, label, previous_label=self._previous_asset_label, current=current
+        )
+        if resolved is None:
+            self.set_parameter_value("asset_id", "")
+            self.set_parameter_value("asset_kind", "")
+            self._set_asset_badge(_PICK_UNRESOLVED_MESSAGE, variant="warning")
+        else:
+            asset_id, asset_kind = resolved
+            self.set_parameter_value("asset_id", asset_id)
+            self.set_parameter_value("asset_kind", asset_kind)
+            self._clear_asset_badge()
+
         self._update_preview_visibility()
         self._update_output_type()
+        asset_id = self.get_parameter_value("asset_id") or ""
         item = next((i for i in self._last_items if str(i.get("asset_id") or "") == asset_id), None)
         self._update_preview_and_status(item)
         self._publish_asset_reference()
@@ -378,13 +461,13 @@ class ModelArkAssetLibrary(DataNode):
         label = self.get_parameter_value("group_type") or _GROUP_TYPE_CHOICES[0]
         return _GROUP_TYPE_LABEL_TO_VALUE.get(label, ASSET_GROUP_TYPE_AIGC)
 
+    def _project_name_value(self) -> str:
+        return self.get_parameter_value("project_name") or ASSET_PROJECT_DEFAULT
+
     # --- credentials ---------------------------------------------------------------------------
 
     def _has_credentials(self) -> bool:
-        return all(
-            bool((get_secret(name, error_on_missing=False) or "").strip())
-            for name in BYTEPLUS_MODELARK_ASSETS.secret_names
-        )
+        return secrets_set(BYTEPLUS_MODELARK_ASSETS)
 
     def _update_credentials_message(self) -> None:
         if self._has_credentials():
@@ -405,17 +488,20 @@ class ModelArkAssetLibrary(DataNode):
     def _refresh_groups(self) -> None:
         if not self._has_credentials():
             return
-        items, error = fetch_modelark_groups(group_type=self._group_type_value())
+        items, error = fetch_modelark_groups(
+            project_name=self._project_name_value(), group_type=self._group_type_value()
+        )
         if error is not None:
             self._set_group_badge(error, variant="warning")
             return
         self._apply_fetched_groups(items or [])
 
-    def _refresh_library(self) -> None:
+    def _refresh_library(self, *, clear_selection: bool = False) -> None:
         if not self._has_credentials():
             return
         status = self.get_parameter_value("status") or _STATUS_DEFAULT
         payload, error = fetch_modelark_library(
+            project_name=self._project_name_value(),
             group_type=self._group_type_value(),
             group_id=self.get_parameter_value("group_id") or None,
             status=None if status == _STATUS_ALL else status,
@@ -425,7 +511,7 @@ class ModelArkAssetLibrary(DataNode):
         if error is not None:
             self._set_asset_badge(error, variant="warning")
             return
-        self._apply_fetched_library(payload or {})
+        self._apply_fetched_library(payload or {}, clear_selection=clear_selection)
 
     def _on_refresh_clicked(self, _button: Button, _details: ButtonDetailsMessagePayload) -> None:
         self._refresh()
@@ -447,16 +533,23 @@ class ModelArkAssetLibrary(DataNode):
         choices, lookup = self._build_group_choices(items)
         saved_group_id = self.get_parameter_value("group_id") or ""
         default_label = _ALL_GROUPS_LABEL
+        found = True
         if saved_group_id:
-            default_label = find_label_by_id(lookup, saved_group_id) or _ALL_GROUPS_LABEL
-        if saved_group_id and default_label == _ALL_GROUPS_LABEL:
-            # The saved group is gone (deleted or renamed out of this group type): fall back to
-            # "All groups" rather than keeping a stale, unresolvable id.
-            self.set_parameter_value("group_id", "")
+            resolved_label = find_label_by_id(lookup, saved_group_id)
+            found = resolved_label is not None
+            default_label = resolved_label or _ALL_GROUPS_LABEL
 
         self._group_lookup = lookup
-        self._update_option_choices("group", choices, default_label)
-        self._clear_group_badge()
+        with self._suspend_refetch():
+            self._update_option_choices("group", choices, default_label)
+
+        if not found:
+            # Not necessarily deleted: it may just be on a page this (unpaginated) groups fetch
+            # didn't include. "All groups" is still shown rather than the stale id.
+            self.set_parameter_value("group_id", "")
+            self._set_group_badge(_STALE_GROUP_MESSAGE, variant="warning")
+        else:
+            self._clear_group_badge()
 
     # --- asset listing + reconciliation ---------------------------------------------------------
 
@@ -465,44 +558,66 @@ class ModelArkAssetLibrary(DataNode):
         name = item.get("name") or item.get("asset_id")
         return f"{name} · {item.get('asset_type')} · {item.get('status')}"
 
-    def _build_asset_choices(self, items: list[dict[str, Any]]) -> tuple[list[str], dict[str, tuple[str, str]]]:
+    def _build_asset_choices(
+        self, items: list[dict[str, Any]]
+    ) -> tuple[list[str], dict[str, tuple[str, str]], int]:
+        """Labels/lookup for the recognized items, plus how many items were left out.
+
+        ModelArk's asset type is always exactly one of ASSET_KINDS; an item with anything else is
+        left out of the dropdown entirely rather than guessed at, and the caller badges the count.
+        """
+        recognized = [item for item in items if item.get("asset_type") in ASSET_KINDS]
+        skipped = len(items) - len(recognized)
         labels, lookup = disambiguate_labels(
-            items,
+            recognized,
             label_fn=self._asset_label,
             id_fn=lambda item: str(item.get("asset_id") or ""),
-            extra_fn=lambda item: _normalize_asset_kind(item.get("asset_type")),
+            extra_fn=lambda item: item["asset_type"],
         )
-        if not labels:
-            return [_NO_ASSETS_LABEL], {_NO_ASSETS_LABEL: _NO_ASSET_VALUE}
-        return labels, lookup
+        return labels, lookup, skipped
 
-    def _apply_fetched_library(self, payload: dict[str, Any]) -> None:
+    def _apply_fetched_library(self, payload: dict[str, Any], *, clear_selection: bool = False) -> None:
         items = payload.get("items") or []
         self._last_items = items
-        choices, lookup = self._build_asset_choices(items)
-        saved_asset_id = self.get_parameter_value("asset_id") or ""
+        choices, lookup, skipped = self._build_asset_choices(items)
+        saved_asset_id = "" if clear_selection else (self.get_parameter_value("asset_id") or "")
         current_label = self.get_parameter_value("asset") or _NO_ASSETS_LABEL
 
+        stale = False
         if not saved_asset_id:
-            default_label = choices[0]
-            self._clear_asset_badge()
+            if _NO_ASSETS_LABEL not in lookup:
+                choices = [_NO_ASSETS_LABEL, *choices]
+                lookup = {_NO_ASSETS_LABEL: _NO_ASSET_VALUE, **lookup}
+            default_label = _NO_ASSETS_LABEL
         else:
             matching_label = find_label_by_id(lookup, saved_asset_id)
             if matching_label is not None:
                 default_label = matching_label
-                self._clear_asset_badge()
             else:
+                # Not necessarily deleted: it may be filtered out or on a different page.
                 choices = [*choices, current_label]
-                lookup[current_label] = (saved_asset_id, self.get_parameter_value("asset_kind") or ASSET_KIND_IMAGE)
+                lookup[current_label] = (saved_asset_id, self.get_parameter_value("asset_kind") or "")
                 default_label = current_label
-                self._set_asset_badge("This asset no longer exists in your ModelArk account.")
+                stale = True
 
         self._asset_lookup = lookup
-        self._update_option_choices("asset", choices, default_label)
+        with self._suspend_refetch():
+            self._update_option_choices("asset", choices, default_label)
 
         asset_id, asset_kind = lookup.get(default_label, _NO_ASSET_VALUE)
         self.set_parameter_value("asset_id", asset_id)
         self.set_parameter_value("asset_kind", asset_kind)
+
+        badge_parts = []
+        if stale:
+            badge_parts.append(_STALE_SELECTION_MESSAGE)
+        if skipped:
+            noun = "asset" if skipped == 1 else "assets"
+            badge_parts.append(f"{skipped} {noun} with an unrecognized type were skipped.")
+        if badge_parts:
+            self._set_asset_badge(" ".join(badge_parts), variant="warning")
+        else:
+            self._clear_asset_badge()
 
         total = payload.get("total") or 0
         page = payload.get("page") or self.get_parameter_value("page") or 1
@@ -610,16 +725,32 @@ class ModelArkAssetLibrary(DataNode):
         self.hide_message_by_name(_DELETE_REVERIFY_MESSAGE_NAME)
 
     def _perform_delete(self) -> None:
-        """Delete the selected asset; on success, clear the selection and refresh the listing."""
+        """Delete the selected asset; on success, clear the selection and outputs, then refresh.
+
+        The selection and outputs are cleared unconditionally on success -- even if the refresh
+        that follows fails or finds no credentials -- since the deleted asset_id is now known bad
+        regardless of whether a fresh listing can be fetched.
+        """
         asset_id = self.get_parameter_value("asset_id") or ""
         if not asset_id:
             return
-        error = delete_modelark_asset(asset_id)
+        error = delete_modelark_asset(asset_id, project_name=self._project_name_value())
         if error is not None:
             self._set_asset_badge(error, variant="error", title="Delete failed")
             return
+
         self.set_parameter_value("asset_id", "")
-        self._refresh_library()
+        self.set_parameter_value("asset_kind", "")
+        with self._suspend_refetch():
+            self._update_option_choices("asset", [_NO_ASSETS_LABEL], _NO_ASSETS_LABEL)
+        self._asset_lookup = {_NO_ASSETS_LABEL: _NO_ASSET_VALUE}
+        self._clear_asset_badge()
+        self._update_preview_visibility()
+        self._update_output_type()
+        self._update_preview_and_status(None)
+        self._publish_asset_reference()
+
+        self._refresh_library(clear_selection=True)
 
     # --- output ---------------------------------------------------------------------------------
 
