@@ -455,6 +455,9 @@ class _AssetRoutes:
     calls: list[tuple[str, str, dict[str, Any] | None]] = []  # noqa: RUF012
     poll_reply: dict[str, Any] = {}  # noqa: RUF012
     library_queries: list[dict[str, Any]] = []  # noqa: RUF012
+    # When set, the library listing returns this (body, error) instead of listing the polled asset.
+    library_reply: tuple[dict[str, Any] | None, str | None] | None = None
+    secrets: dict[str, str] = {}  # noqa: RUF012
 
     async def __aenter__(self) -> _AssetRoutes:
         return self
@@ -481,14 +484,19 @@ def asset_routes(monkeypatch: pytest.MonkeyPatch, no_group_fetch: dict[str, int]
     monkeypatch.setattr(_AssetRoutes, "calls", [])
     monkeypatch.setattr(_AssetRoutes, "poll_reply", {"status": "ACTIVE", "asset_id": "asset-1", "group_id": "grp-new"})
     monkeypatch.setattr(_AssetRoutes, "library_queries", [])
+    monkeypatch.setattr(_AssetRoutes, "library_reply", None)
+    monkeypatch.setattr(_AssetRoutes, "secrets", {"BYTEPLUS_ACCESS_KEY": "ak-account-1"})
 
-    def _fetch_library(**query: Any) -> tuple[dict[str, Any], None]:
+    def _fetch_library(**query: Any) -> tuple[dict[str, Any] | None, str | None]:
         _AssetRoutes.library_queries.append(query)
+        if _AssetRoutes.library_reply is not None:
+            return _AssetRoutes.library_reply
         asset_id = _AssetRoutes.poll_reply.get("asset_id")
         item = {"asset_id": asset_id, "status": "Active", "preview_url": f"https://modelark.example/{asset_id}.png"}
         return {"items": [item], "total": 1, "page": 1, "page_size": 20}, None
 
     monkeypatch.setattr(asset_module, "fetch_modelark_library", _fetch_library)
+    monkeypatch.setattr(asset_module, "get_secret", lambda name, *, error_on_missing: _AssetRoutes.secrets.get(name))
     monkeypatch.setattr(seedance_common.httpx, "AsyncClient", _AssetRoutes)
     monkeypatch.setattr(seedance_common, "build_griptape_cloud_headers_async", _headers)
     monkeypatch.setattr(seedance_common, "resolve_auth_info", lambda _config: "ak-sk")
@@ -615,6 +623,77 @@ class TestByokRegistersOnRun:
 
         assert len(_posts(asset_routes)) == 2  # noqa: PLR2004
         assert get_registered_asset_id(node.parameter_output_values["asset_reference"]) == "asset-2"
+
+    @pytest.mark.asyncio
+    async def test_rerun_reuses_a_listed_asset_without_registering(self, asset_routes: type[_AssetRoutes]) -> None:
+        node = _byok_node()
+        await node.aprocess()
+        node.parameter_output_values.clear()
+
+        await node.aprocess()
+
+        assert len(_posts(asset_routes)) == 1
+        assert asset_routes.library_queries[-1]["group_id"] == "grp-new"
+        assert get_registered_asset_id(node.parameter_output_values["asset_reference"]) == "asset-1"
+        assert node.parameter_output_values["registration_status"] == (
+            "Already registered in your ModelArk account · Status: Active"
+        )
+        assert node.parameter_output_values["asset_preview"].value == "https://modelark.example/asset-1.png"
+
+    @pytest.mark.asyncio
+    async def test_rerun_registers_again_when_the_asset_was_deleted(self, asset_routes: type[_AssetRoutes]) -> None:
+        node = _byok_node()
+        await node.aprocess()
+        asset_routes.library_reply = ({"items": [], "total": 0, "page": 1, "page_size": 20}, None)
+        asset_routes.poll_reply = {"status": "ACTIVE", "asset_id": "asset-2", "group_id": "grp-new"}
+
+        await node.aprocess()
+
+        assert len(_posts(asset_routes)) == 2  # noqa: PLR2004
+        assert get_registered_asset_id(node.parameter_output_values["asset_reference"]) == "asset-2"
+        assert node.get_parameter_value("registered_asset_id") == "asset-2"
+
+    @pytest.mark.asyncio
+    async def test_changing_the_byok_account_registers_again(self, asset_routes: type[_AssetRoutes]) -> None:
+        node = _byok_node()
+        await node.aprocess()
+        asset_routes.poll_reply = {"status": "ACTIVE", "asset_id": "asset-2", "group_id": "grp-new"}
+
+        asset_routes.secrets["BYTEPLUS_ACCESS_KEY"] = "ak-account-2"
+        assert get_registered_asset_id(node._build_asset_reference()) is None
+        await node.aprocess()
+
+        assert len(_posts(asset_routes)) == 2  # noqa: PLR2004
+        assert get_registered_asset_id(node.parameter_output_values["asset_reference"]) == "asset-2"
+
+    def test_fingerprint_does_not_contain_the_access_key(self, asset_routes: type[_AssetRoutes]) -> None:
+        node = _byok_node()
+
+        assert "ak-account-1" not in node._fingerprint("Image", "https://example.com/portrait.png")
+
+    @pytest.mark.asyncio
+    async def test_rerun_fails_when_the_listing_errors(self, asset_routes: type[_AssetRoutes]) -> None:
+        node = _byok_node()
+        await node.aprocess()
+        asset_routes.library_reply = (None, "Could not list ModelArk assets: HTTP 503 Service Unavailable")
+
+        with pytest.raises(NodeError, match="Could not list ModelArk assets: HTTP 503"):
+            await node.aprocess()
+
+        assert len(_posts(asset_routes)) == 1
+
+    @pytest.mark.asyncio
+    async def test_fresh_registration_reports_an_unavailable_listing(self, asset_routes: type[_AssetRoutes]) -> None:
+        asset_routes.library_reply = (None, "Could not list ModelArk assets: HTTP 503 Service Unavailable")
+        node = _byok_node()
+
+        await node.aprocess()
+
+        assert get_registered_asset_id(node.parameter_output_values["asset_reference"]) == "asset-1"
+        assert node.parameter_output_values["registration_status"] == (
+            "Registered in your ModelArk account; its listing is unavailable: "
+            "Could not list ModelArk assets: HTTP 503 Service Unavailable"
+        )
 
     @pytest.mark.asyncio
     async def test_failed_registration_surfaces_modelark_details(self, asset_routes: type[_AssetRoutes]) -> None:

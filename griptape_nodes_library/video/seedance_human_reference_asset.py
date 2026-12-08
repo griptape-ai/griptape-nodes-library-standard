@@ -14,7 +14,7 @@ from typing import Any
 from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
 from griptape.artifacts.audio_url_artifact import AudioUrlArtifact
 from griptape.artifacts.url_artifact import UrlArtifact
-from griptape_nodes.exe_types.core_types import BadgeVariantType, Parameter, ParameterMode
+from griptape_nodes.exe_types.core_types import BadgeVariantType, NodeError, Parameter, ParameterMode
 from griptape_nodes.exe_types.node_types import DataNode
 from griptape_nodes.exe_types.param_types.parameter_audio import ParameterAudio
 from griptape_nodes.exe_types.param_types.parameter_button import ParameterButton
@@ -59,6 +59,7 @@ from griptape_nodes_library.proxy.provider_asset_access import (
 )
 from griptape_nodes_library.proxy.proxy_api_key_providers import BYTEPLUS_MODELARK_ASSETS
 from griptape_nodes_library.proxy.proxy_auth_provider_parameter import ProxyAuthProviderParameter
+from griptape_nodes_library.utils.secret_utils import get_secret
 from griptape_nodes_library.video.seedance_common import PrivateAssetRegistrationMixin
 
 logger = logging.getLogger("griptape_nodes")
@@ -694,9 +695,12 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
     def _fingerprint(self, kind: str, media_value: str) -> str:
         """Digest of everything the BYOK registration payload is built from.
 
-        Any change to these must register a new asset; an unchanged set reuses the last one.
+        Any change to these must register a new asset; an unchanged set reuses the last one. The
+        account is a digest of the BYOK access key, so the key itself is never stored.
         """
+        access_key = get_secret(BYTEPLUS_MODELARK_ASSETS.access_key_name, error_on_missing=False) or ""
         fields = {
+            "account": hashlib.sha256(access_key.encode()).hexdigest(),
             "media": media_value,
             "kind": kind,
             "group_id": self.get_parameter_value("group_id") or "",
@@ -723,11 +727,15 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
 
         registered_asset_id = get_registered_asset_id(reference)
         if registered_asset_id:
-            self.parameter_output_values["asset_reference"] = reference
-            await self._show_registered_asset(
-                registered_asset_id, self.get_parameter_value("registered_group_id") or None, reused=True
-            )
-            return
+            group_id = self.get_parameter_value("registered_group_id") or None
+            item = await asyncio.to_thread(self._find_library_item, registered_asset_id, group_id)
+            if item is not None:
+                self.parameter_output_values["asset_reference"] = reference
+                self._show_listed_asset(registered_asset_id, item, reused=True)
+                return
+            # Deleted from ModelArk since it was registered: register the media again.
+            self.set_parameter_value("registered_asset_id", "")
+            reference = self._build_byok_reference(kind, media_value)
 
         fingerprint = self._fingerprint(kind, media_value)
         self.publish_update_to_parameter("registration_status", "Registering in your ModelArk account...")
@@ -742,18 +750,25 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
         self.parameter_output_values["asset_reference"] = create_registered_provider_asset_reference(
             active_asset.asset_id, kind
         )
-        await self._show_registered_asset(active_asset.asset_id, active_asset.group_id, reused=False)
-
-    async def _show_registered_asset(self, asset_id: str, group_id: str | None, *, reused: bool) -> None:
-        """Publish the asset id, ModelArk's own status for it, and (for an image) ModelArk's preview."""
-        self.parameter_output_values["asset_id"] = asset_id
-        item, error = await asyncio.to_thread(self._find_library_item, asset_id, group_id)
-        if item is None:
+        self.parameter_output_values["asset_id"] = active_asset.asset_id
+        # The registration itself succeeded, so a listing that can't show it is reported, not raised.
+        try:
+            item = await asyncio.to_thread(self._find_library_item, active_asset.asset_id, active_asset.group_id)
+        except NodeError as e:
             self.parameter_output_values["registration_status"] = (
-                f"Registered in your ModelArk account; its listing is unavailable: {error}"
+                f"Registered in your ModelArk account; its listing is unavailable: {e}"
             )
             return
+        if item is None:
+            self.parameter_output_values["registration_status"] = (
+                f"Registered in your ModelArk account; asset {active_asset.asset_id} is not listed in ModelArk yet."
+            )
+            return
+        self._show_listed_asset(active_asset.asset_id, item, reused=False)
 
+    def _show_listed_asset(self, asset_id: str, item: dict[str, Any], *, reused: bool) -> None:
+        """Publish the asset id, ModelArk's own status for it, and (for an image) ModelArk's preview."""
+        self.parameter_output_values["asset_id"] = asset_id
         action = "Already registered" if reused else "Registered"
         self.parameter_output_values["registration_status"] = (
             f"{action} in your ModelArk account · Status: {item.get('status') or 'Unknown'}"
@@ -762,8 +777,12 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
         if preview_url and (self.get_parameter_value("asset_kind") or ASSET_KIND_IMAGE) == ASSET_KIND_IMAGE:
             self.parameter_output_values["asset_preview"] = ImageUrlArtifact(value=preview_url)
 
-    def _find_library_item(self, asset_id: str, group_id: str | None) -> tuple[dict[str, Any] | None, str]:
-        """This asset's ModelArk library listing, or (None, why it could not be found)."""
+    def _find_library_item(self, asset_id: str, group_id: str | None) -> dict[str, Any] | None:
+        """This asset's ModelArk library listing, or None if the listing does not include it.
+
+        Raises:
+            NodeError: If the library could not be listed.
+        """
         group_type = self.get_parameter_value("group_type") or ASSET_GROUP_TYPE_AIGC
         page = 1
         while True:
@@ -771,13 +790,13 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
                 project_name=self._project_name_value(), group_type=group_type, group_id=group_id, page=page
             )
             if body is None:
-                return None, error or "the ModelArk asset library could not be read"
+                raise NodeError(error or "The ModelArk asset library could not be read.")
             items = body.get("items") or []
             match = next((item for item in items if item.get("asset_id") == asset_id), None)
             if match is not None:
-                return match, ""
+                return match
             if not items or page * (body.get("page_size") or len(items)) >= (body.get("total") or 0):
-                return None, f"asset {asset_id} is not listed in ModelArk"
+                return None
             page += 1
 
     # --- Host contract for PrivateAssetRegistrationMixin -------------------------------------
