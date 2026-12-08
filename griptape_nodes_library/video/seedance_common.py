@@ -38,9 +38,11 @@ from PIL import Image, ImageOps
 
 from griptape_nodes_library.assets import (
     ASSET_GROUP_TYPE_AIGC,
+    ASSET_GROUP_TYPE_LIVENESS_FACE,
     ASSET_KIND_AUDIO,
     ASSET_KIND_IMAGE,
     ASSET_KIND_VIDEO,
+    get_provider_asset_byok,
     get_provider_asset_group,
     get_provider_asset_kind,
     get_provider_asset_moderation,
@@ -506,6 +508,56 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
                 )
                 raise ValueError(msg)
 
+    def _validate_byok_asset_credential(self, params: dict[str, Any]) -> None:
+        """Under BYOK, resolve the asset-routes credential before a run that will register one.
+
+        `_append_private_asset` resolves this same credential lazily, mid-run; checking it here
+        instead raises before the run starts, naming the missing secret and where to set it.
+        """
+        if not self._is_byok_enabled() or not self.get_parameter_value(AUTO_REGISTER_PARAMETER):
+            return
+        needs_registration = any(
+            is_provider_asset_reference(value) and not get_registered_asset_id(value)
+            for value, _expected_kind in self._iter_reference_asset_checks(params)
+        )
+        if needs_registration:
+            resolve_auth_info(BYTEPLUS_MODELARK_ASSETS)
+
+    def _validate_private_asset_account(self, params: dict[str, Any]) -> None:
+        """Raise if a reference's account doesn't match this node's, or a LivenessFace reference
+        is used on the Griptape account.
+
+        A private asset is registered into whichever account built the reference (the Seedance
+        Human Reference Asset's own customer-account toggle), so that must match this node's --
+        registering into one account and generating against the other would never resolve.
+        Real-person (LivenessFace) assets additionally require BYOK outright: a customer's real
+        person cannot verify in the Griptape console.
+        """
+        node_is_byok = self._is_byok_enabled()
+        for value, _ in self._iter_reference_asset_checks(params):
+            if not is_provider_asset_reference(value):
+                continue
+            reference_is_byok = get_provider_asset_byok(value)
+            if reference_is_byok != node_is_byok:
+                # Not named here: a mismatched reference can come from either the Seedance Human
+                # Reference Asset node (its own toggle) or the ModelArk Asset Library node (always
+                # customer-account, no toggle at all), and only this node's own toggle is always
+                # the one that can actually be changed to fix it.
+                msg = (
+                    f"The private-asset reference uses the {'customer' if reference_is_byok else 'Griptape'} "
+                    f"account, but this node is set to the {'customer' if node_is_byok else 'Griptape'} account. "
+                    "Turn this node's API Key Provider to match the reference's account, or connect a "
+                    "reference built for this node's account instead."
+                )
+                raise ValueError(msg)
+            _group_id, group_type = get_provider_asset_group(value)
+            if group_type == ASSET_GROUP_TYPE_LIVENESS_FACE and not node_is_byok:
+                msg = (
+                    "A real-person (LivenessFace) private-asset reference requires the customer-account "
+                    "toggle to be on. Turn it on, or use a virtual-portrait reference instead."
+                )
+                raise ValueError(msg)
+
     async def _append_private_asset(self, ref: Any, *, expected_kind: str, label: str) -> str:
         """Resolve a private-asset reference to an `asset://{asset_id}` URL.
 
@@ -674,11 +726,12 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
     def _create_provider_asset_payload(self, ref: Any, public_url: str, asset_kind: str) -> dict[str, Any]:
         """The POST proxy/v2/assets body, per the account this registration uses.
 
-        Per the frozen API contract, `group_type`/`group_id`/`name`/`project_name` are top-level
-        body fields, not inside `provider_body` -- `provider_body` only ever carries `asset_type`
-        and `moderation`. The Griptape-account shape is unchanged from before BYOK existed (AIGC,
-        moderation Skip, no top-level extras at all: the cloud 400s on `group_id`/`project_name`
-        without BYOK). BYOK sends the reference's own group/name/moderation/project instead.
+        `group_type`/`group_id`/`name`/`project_name` are top-level body fields, not inside
+        `provider_body` -- `provider_body` only ever carries `asset_type` and `moderation`, and
+        the cloud's `provider_body` allowlist silently drops any other key it is given. The
+        Griptape-account shape is unchanged from before BYOK existed (AIGC, moderation Skip, no
+        top-level extras at all: the cloud 400s on `group_id`/`project_name` without BYOK). BYOK
+        sends the reference's own group/name/moderation/project instead.
         """
         if not self._is_byok_enabled():
             return {

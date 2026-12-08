@@ -78,9 +78,9 @@ _VERIFY_REAL_PERSON_URL = "https://console.byteplus.com/ark/region:ark+ap-southe
 # at registration time.
 _SENTINEL_GROUP = ("", ASSET_GROUP_TYPE_AIGC)
 
-# ModelArk media limits for BYOK asset registration (see the plan's Current state section).
-# Duration isn't checked here: ModelArk rejects a bad duration itself, and the proxy already
-# surfaces that rejection as a user-actionable `details` message.
+# ModelArk media limits for BYOK asset registration. Duration isn't checked here: ModelArk
+# rejects a bad duration itself, and the proxy already surfaces that rejection as a
+# user-actionable `details` message.
 _IMAGE_MIN_EDGE_PX = 300
 _IMAGE_MAX_EDGE_PX = 6000
 _IMAGE_MIN_ASPECT_RATIO = 0.4
@@ -152,11 +152,11 @@ class SeedanceHumanReferenceAsset(DataNode):
     provider-asset reference carrying that media and kind; connect it into the matching reference
     input on a Seedance video generation node (Reference Images, Reference Videos, or Reference
     Audio). That node registers the asset with the provider at generation time and references it
-    via `asset://{asset_id}`. Private-asset references require Griptape authentication; they are
-    not available when the node uses your own provider key.
+    via `asset://{asset_id}`.
 
-    Access to the provider-asset feature is org-gated. If the configured API key cannot use the
-    provider-asset APIs, this node shows an error and asks an admin to request access from Foundry.
+    On the Griptape account (the customer-account toggle off), access to the provider-asset
+    feature is org-gated: if the configured API key cannot use the provider-asset APIs, this node
+    shows an error and asks an admin to request access from Foundry.
 
     Turning on the customer-account toggle registers into the customer's own ModelArk account
     instead (reusable across generations, browsable/deletable there) and exposes the group,

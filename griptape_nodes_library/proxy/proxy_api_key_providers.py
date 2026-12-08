@@ -50,7 +50,7 @@ class ProxyKeyPairProviderConfig:
         return (self.access_key_name, self.secret_key_name)
 
     def auth_info(self, values: dict[str, str]) -> str:
-        """The X-GTC-PROXY-AUTH-INFO header value: the pair as JSON, per the asset API contract."""
+        """The X-GTC-PROXY-AUTH-INFO header value: the pair as JSON, which is what the asset routes expect."""
         return json.dumps({"access_key": values[self.access_key_name], "secret_key": values[self.secret_key_name]})
 
 

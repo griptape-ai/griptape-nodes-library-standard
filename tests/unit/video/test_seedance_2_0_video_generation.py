@@ -19,6 +19,7 @@ from griptape_nodes.retained_mode.events.os_events import FileIOFailureReason
 from griptape_nodes.traits.options import Options
 from PIL import Image
 
+import griptape_nodes_library.video.seedance_common as seedance_common
 from griptape_nodes_library.assets import (
     ASSET_GROUP_TYPE_LIVENESS_FACE,
     ASSET_KIND_AUDIO,
@@ -854,7 +855,7 @@ def test_byok_node_rejects_a_griptape_account_reference() -> None:
         [create_provider_asset_reference(value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE)],
     )
 
-    with pytest.raises(ValueError, match="customer-account toggle to match"):
+    with pytest.raises(ValueError, match="Turn this node.s API Key Provider"):
         node._validate_parameters(node._get_parameters())
 
 
@@ -872,7 +873,7 @@ def test_griptape_account_node_rejects_a_byok_reference() -> None:
         ],
     )
 
-    with pytest.raises(ValueError, match="customer-account toggle to match"):
+    with pytest.raises(ValueError, match="Turn this node.s API Key Provider"):
         node._validate_parameters(node._get_parameters())
 
 
@@ -936,9 +937,9 @@ def test_griptape_account_create_asset_payload_has_no_top_level_extras() -> None
 
 
 def test_byok_create_asset_payload_puts_group_and_project_at_the_top_level() -> None:
-    """Per the frozen contract, group_type/group_id/name/project_name are top-level fields, not
-    nested in provider_body -- the cloud's provider_body allowlist silently drops unknown keys,
-    so nesting them there would register a LivenessFace asset as AIGC with no error."""
+    """group_type/group_id/name/project_name are top-level fields, not nested in provider_body --
+    the cloud's provider_body allowlist silently drops unknown keys, so nesting them there would
+    register a LivenessFace asset as AIGC with no error."""
     node = Seedance20VideoGeneration(name="Seedance20")
     node.set_parameter_value("api_key_provider", True)
     ref = create_byok_provider_asset_reference(
@@ -1056,6 +1057,56 @@ def test_griptape_account_ignores_auto_register() -> None:
         node,
         "reference_images",
         [create_provider_asset_reference(value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE)],
+    )
+
+    node._validate_parameters(node._get_parameters())
+
+
+def test_byok_asset_credential_is_checked_before_a_run_that_will_register(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _raise(_config: object) -> str:
+        msg = "BYTEPLUS_ACCESS_KEY is not set. Add it in Settings → API Keys & Secrets, then run the node again."
+        raise ValueError(msg)
+
+    monkeypatch.setattr(seedance_common, "resolve_auth_info", _raise)
+
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("model_id", "Seedance 2.0")
+    node.set_parameter_value("input_mode", "Multimodal References")
+    node.set_parameter_value("api_key_provider", True)
+    node.set_parameter_value("auto_register", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            create_byok_provider_asset_reference(
+                value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="BYTEPLUS_ACCESS_KEY is not set"):
+        node._validate_parameters(node._get_parameters())
+
+
+def test_byok_asset_credential_is_not_checked_when_nothing_needs_registering(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _raise(_config: object) -> str:
+        pytest.fail("the asset credential must not be resolved when no reference needs registering")
+
+    monkeypatch.setattr(seedance_common, "resolve_auth_info", _raise)
+
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("model_id", "Seedance 2.0")
+    node.set_parameter_value("input_mode", "Multimodal References")
+    node.set_parameter_value("api_key_provider", True)
+    node.set_parameter_value("auto_register", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [create_registered_provider_asset_reference("asset_123", ASSET_KIND_IMAGE)],
     )
 
     node._validate_parameters(node._get_parameters())
