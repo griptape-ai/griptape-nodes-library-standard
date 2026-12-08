@@ -1,26 +1,38 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from typing import Any
+from urllib.parse import urljoin
 
+import httpx
 from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
 from griptape.artifacts.audio_url_artifact import AudioUrlArtifact
 from griptape.artifacts.url_artifact import UrlArtifact
-from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
+from griptape_nodes.exe_types.core_types import BadgeVariantType, Parameter, ParameterMode
 from griptape_nodes.exe_types.node_types import DataNode
 from griptape_nodes.exe_types.param_types.parameter_audio import ParameterAudio
+from griptape_nodes.exe_types.param_types.parameter_button import ParameterButton
 from griptape_nodes.exe_types.param_types.parameter_image import ParameterImage
 from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
 from griptape_nodes.exe_types.param_types.parameter_video import ParameterVideo
+from griptape_nodes.traits.button import Button
 from griptape_nodes.traits.options import Options
 from griptape_nodes.utils.artifact_normalization import normalize_artifact_input
 
 from griptape_nodes_library.assets import (
+    ASSET_GROUP_TYPE_AIGC,
+    ASSET_GROUP_TYPE_LIVENESS_FACE,
     ASSET_KIND_AUDIO,
     ASSET_KIND_IMAGE,
     ASSET_KIND_VIDEO,
     ASSET_KINDS,
+    ASSET_MODERATION_DEFAULT,
+    ASSET_MODERATION_SKIP,
+    create_byok_provider_asset_reference,
     create_provider_asset_reference,
     reference_type_name_for_kind,
 )
@@ -29,7 +41,13 @@ from griptape_nodes_library.proxy.provider_asset_access import (
     ProviderAssetAccess,
     ProviderAssetAccessOutcome,
     check_provider_asset_access,
+    missing_proxy_credential_message,
+    resolve_proxy_base,
+    resolve_proxy_credential,
 )
+from griptape_nodes_library.proxy.proxy_api_key_providers import BYTEPLUS_MODELARK_ASSETS
+from griptape_nodes_library.proxy.proxy_auth_provider_parameter import ProxyAuthProviderParameter, resolve_auth_info
+from griptape_nodes_library.utils.griptape_cloud_headers import build_griptape_cloud_headers_async
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -44,6 +62,21 @@ _KIND_TO_PARAM: dict[str, tuple[str, MediaKind]] = {
 
 # Badge shown on asset_kind when the org cannot use the provider-asset feature.
 _ACCESS_BADGE_TITLE = "Provider-asset access required"
+
+# BYOK-only params, shown together and only while the customer-account toggle is on.
+_BYOK_ONLY_PARAMS = ("group", "name", "moderation", "verify_real_person")
+
+_NEW_VIRTUAL_GROUP_LABEL = "New virtual portrait group"
+_MODERATION_CHOICES = [ASSET_MODERATION_DEFAULT, ASSET_MODERATION_SKIP]
+# Unconfirmed: no documented BytePlus guide page for real-person verification was found during
+# Phase 0; this is the ModelArk console itself, where the QR verification flow lives.
+_VERIFY_REAL_PERSON_URL = "https://console.byteplus.com/ark/region:ark+ap-southeast-1/"
+_GROUPS_FETCH_TIMEOUT_SECONDS = 30.0
+# (group_id, group_type) for the sentinel choice: no group, a fresh AIGC one is found-or-created
+# at registration time.
+_SENTINEL_GROUP = ("", ASSET_GROUP_TYPE_AIGC)
+# Trailing characters of a group_id used to disambiguate two groups that share a display name.
+_DISAMBIGUATION_ID_CHARS = 5
 
 
 class SeedanceHumanReferenceAsset(DataNode):
@@ -63,16 +96,23 @@ class SeedanceHumanReferenceAsset(DataNode):
     Access to the provider-asset feature is org-gated. If the configured API key cannot use the
     provider-asset APIs, this node shows an error and asks an admin to request access from Foundry.
 
+    Turning on the customer-account toggle registers into the customer's own ModelArk account
+    instead (reusable across generations, browsable/deletable there) and exposes the group,
+    name, and moderation strategy to register with; off, the node's params and behaviour are
+    unchanged from the Griptape-account path above.
+
     Inputs:
         - asset_kind (str): "Image", "Video", or "Audio" (default: Image)
         - image/video/audio: The reference media for the selected kind
+        - api_key_provider (bool): use the customer's own ModelArk account (default: off)
+        - group, name, moderation: customer-account only
 
     Outputs:
         - asset_reference: The packaged provider-asset reference
     """
 
     # Caches the badge the editor shows; process() looks the asset up itself.
-    attributes_outside_parameters = frozenset({"_access", "_access_probed"})
+    attributes_outside_parameters = frozenset({"_access", "_access_probed", "_group_lookup", "_byok_toggle_value"})
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -144,6 +184,97 @@ class SeedanceHumanReferenceAsset(DataNode):
         self._access: ProviderAssetAccess | None = None
         self._access_probed = False
 
+        self._group_lookup: dict[str, tuple[str, str]] = {_NEW_VIRTUAL_GROUP_LABEL: _SENTINEL_GROUP}
+        self._byok = ProxyAuthProviderParameter(node=self, provider_config=BYTEPLUS_MODELARK_ASSETS)
+        self._byok.add_parameters()
+        self._add_byok_parameters()
+
+        # Whether the toggle was last known to be on, read from node metadata rather than
+        # hardcoded False: metadata (unlike parameter values) is restored before __init__ runs,
+        # so a saved workflow's "on" survives here even if the replay that follows never calls
+        # after_value_set. The toggle-on group fetch below fires only on a real off->on
+        # transition, never when a replay re-asserts an unchanged value -- see after_value_set.
+        self._byok_toggle_value = bool(self.metadata.get("_byok_toggle_value", False))
+        self._update_byok_visibility()
+
+    def _add_byok_parameters(self) -> None:
+        """Add the customer-account-only params, hidden until _update_byok_visibility shows them."""
+        self.add_parameter(
+            ParameterString(
+                name="group",
+                default_value=_NEW_VIRTUAL_GROUP_LABEL,
+                tooltip="The ModelArk group to register this asset into",
+                allowed_modes={ParameterMode.PROPERTY},
+                ui_options={"display_name": "Group"},
+                traits={
+                    Options(choices=[_NEW_VIRTUAL_GROUP_LABEL]),
+                    Button(
+                        icon="refresh-cw",
+                        tooltip="Refresh the list of ModelArk groups",
+                        on_click=self._on_groups_refresh_clicked,
+                    ),
+                },
+            )
+        )
+        # Hidden: the dropdown stores a display label (Options has no separate label/value), so
+        # the group_id/group_type ModelArk actually needs are tracked here instead, kept in sync
+        # from the dropdown's own after_value_set. They, not the label, are what a saved
+        # workflow must reproduce exactly -- a renamed group must not change which one it means.
+        self.add_parameter(
+            ParameterString(
+                name="group_id",
+                default_value="",
+                tooltip="Internal: the selected ModelArk group's id.",
+                allowed_modes={ParameterMode.PROPERTY},
+                hide=True,
+                hide_property=True,
+            )
+        )
+        self.add_parameter(
+            ParameterString(
+                name="group_type",
+                default_value=ASSET_GROUP_TYPE_AIGC,
+                tooltip="Internal: the selected ModelArk group's type.",
+                allowed_modes={ParameterMode.PROPERTY},
+                hide=True,
+                hide_property=True,
+            )
+        )
+        self.add_parameter(
+            ParameterString(
+                name="name",
+                default_value="",
+                tooltip="The ModelArk asset name to register this media under",
+                allowed_modes={ParameterMode.PROPERTY},
+                ui_options={"display_name": "Name"},
+            )
+        )
+        self.add_parameter(
+            ParameterString(
+                name="moderation",
+                default_value=ASSET_MODERATION_DEFAULT,
+                tooltip="The ModelArk moderation strategy to register this asset with",
+                allowed_modes={ParameterMode.PROPERTY},
+                ui_options={"display_name": "Moderation"},
+                traits={Options(choices=_MODERATION_CHOICES)},
+            )
+        )
+        self.add_node_element(
+            ParameterButton(
+                name="verify_real_person",
+                label="Verify a real person in ModelArk",
+                icon="external-link",
+                href=_VERIFY_REAL_PERSON_URL,
+            )
+        )
+
+    def _update_byok_visibility(self) -> None:
+        """Show the customer-account-only params only while the toggle is on."""
+        if self._byok.is_user_auth_enabled():
+            self.show_parameter_by_name(list(_BYOK_ONLY_PARAMS))
+        else:
+            self.hide_parameter_by_name(list(_BYOK_ONLY_PARAMS))
+
     def _ensure_access_probed(self) -> ProviderAssetAccess:
         """Probe access once (lazily) and cache it; refresh the badge from the cached result."""
         if not self._access_probed:
@@ -190,6 +321,8 @@ class SeedanceHumanReferenceAsset(DataNode):
         # paying for a network call at construction time.
         self._ensure_access_probed()
 
+        self._byok.after_value_set(parameter, value)
+
         if parameter.name == "asset_kind":
             self._update_media_visibility()
 
@@ -201,10 +334,31 @@ class SeedanceHumanReferenceAsset(DataNode):
             artifact = normalize_artifact_input(value, AudioUrlArtifact, accepted_types=(AudioArtifact,))
             if artifact != value:
                 self.set_parameter_value("audio", artifact)
+        elif parameter.name == "group":
+            group_id, group_type = self._group_lookup.get(
+                value,
+                (
+                    self.get_parameter_value("group_id") or "",
+                    self.get_parameter_value("group_type") or ASSET_GROUP_TYPE_AIGC,
+                ),
+            )
+            self.set_parameter_value("group_id", group_id)
+            self.set_parameter_value("group_type", group_type)
+        elif parameter.name == self._byok.parameter_name:
+            self._update_byok_visibility()
+            # A toggle-on fetches groups, but only on a genuine off->on transition: a replay
+            # of an already-on saved value (see __init__) must not fetch during a load.
+            turned_on = bool(value) and not self._byok_toggle_value
+            self._byok_toggle_value = bool(value)
+            self.metadata["_byok_toggle_value"] = bool(value)
+            if turned_on:
+                self._refresh_groups()
 
         # Recompute the reference output reactively so a downstream node can preview it
         # without first running this node.
-        if parameter.name in ("asset_kind", "image", "video", "audio"):
+        if parameter.name in ("asset_kind", "image", "video", "audio", "group", "name", "moderation") or (
+            parameter.name == self._byok.parameter_name
+        ):
             self._publish_asset_reference()
 
         return super().after_value_set(parameter, value)
@@ -251,7 +405,17 @@ class SeedanceHumanReferenceAsset(DataNode):
             logger.info("%s: no %s media provided; asset_reference is None", self.name, kind)
             return None
 
-        return create_provider_asset_reference(value=media_value, asset_kind=kind)
+        if not self._byok.is_user_auth_enabled():
+            return create_provider_asset_reference(value=media_value, asset_kind=kind)
+
+        return create_byok_provider_asset_reference(
+            value=media_value,
+            asset_kind=kind,
+            group_id=self.get_parameter_value("group_id") or None,
+            group_type=self.get_parameter_value("group_type") or ASSET_GROUP_TYPE_AIGC,
+            asset_name=self.get_parameter_value("name") or None,
+            moderation=self.get_parameter_value("moderation") or ASSET_MODERATION_DEFAULT,
+        )
 
     def _publish_asset_reference(self) -> None:
         """Compute and publish the output so connected nodes update without a run."""
@@ -259,3 +423,133 @@ class SeedanceHumanReferenceAsset(DataNode):
 
     def process(self) -> None:
         self.parameter_output_values["asset_reference"] = self._build_asset_reference()
+
+    # --- ModelArk group listing (customer account only) --------------------------------------
+
+    def _group_label(self, item: dict[str, Any]) -> str:
+        kind_prefix = "Real person" if item.get("group_type") == ASSET_GROUP_TYPE_LIVENESS_FACE else "Virtual"
+        return f"{kind_prefix}: {item.get('name') or item.get('group_id')}"
+
+    def _build_group_choices(self, items: list[dict[str, Any]]) -> tuple[list[str], dict[str, tuple[str, str]]]:
+        """Build dropdown choices and a ``{label: (group_id, group_type)}`` lookup.
+
+        A name shared by two groups gets a short id suffix on *both* entries, so the map never
+        collides and which one looks "plain" never depends on fetch order.
+        """
+        base_labels = [self._group_label(item) for item in items]
+        counts: dict[str, int] = {}
+        for label in base_labels:
+            counts[label] = counts.get(label, 0) + 1
+
+        choices = [_NEW_VIRTUAL_GROUP_LABEL]
+        lookup: dict[str, tuple[str, str]] = {_NEW_VIRTUAL_GROUP_LABEL: _SENTINEL_GROUP}
+        for item, base_label in zip(items, base_labels, strict=True):
+            group_id = str(item.get("group_id") or "")
+            group_type = item.get("group_type") or ASSET_GROUP_TYPE_AIGC
+            label = base_label if counts[base_label] == 1 else f"{base_label} (…{group_id[-_DISAMBIGUATION_ID_CHARS:]})"
+            choices.append(label)
+            lookup[label] = (group_id, group_type)
+        return choices, lookup
+
+    def _apply_fetched_groups(self, items: list[dict[str, Any]]) -> None:
+        """Reconcile a fresh group list against the saved selection and update the dropdown.
+
+        Matches by the saved group_id, not the saved label: the group may have been renamed
+        since. If the saved group_id is gone from the fetched list, the selection and hidden ids
+        are left alone and flagged -- silently falling back to "New virtual portrait group"
+        would register new media into a fresh virtual group instead of the real-person group
+        the user actually chose.
+        """
+        choices, lookup = self._build_group_choices(items)
+        saved_group_id = self.get_parameter_value("group_id") or ""
+        current_label = self.get_parameter_value("group") or _NEW_VIRTUAL_GROUP_LABEL
+
+        if not saved_group_id:
+            default_label = _NEW_VIRTUAL_GROUP_LABEL
+            self._clear_group_badge()
+        else:
+            matching_label = next((label for label, (gid, _gt) in lookup.items() if gid == saved_group_id), None)
+            if matching_label is not None:
+                default_label = matching_label
+                self._clear_group_badge()
+            else:
+                saved_group_type = self.get_parameter_value("group_type") or ASSET_GROUP_TYPE_AIGC
+                choices = [*choices, current_label]
+                lookup[current_label] = (saved_group_id, saved_group_type)
+                default_label = current_label
+                self._set_group_badge("This ModelArk group no longer exists; pick another.")
+
+        self._group_lookup = lookup
+        self._update_option_choices("group", choices, default_label)
+
+    async def _refresh_groups_async(self) -> None:
+        """GET proxy/v2/assets/groups and apply the result; never raises.
+
+        A missing credential or a failed request shows as a badge on `group`, leaving whatever
+        choices/selection were already there untouched -- never as an exception at edit time.
+        """
+        try:
+            auth_info = resolve_auth_info(BYTEPLUS_MODELARK_ASSETS)
+        except Exception as e:
+            self._set_group_badge(str(e), variant="warning")
+            return
+
+        credential = resolve_proxy_credential()
+        if not credential.value:
+            self._set_group_badge(
+                missing_proxy_credential_message(credential, attempted="list ModelArk asset groups"),
+                variant="warning",
+            )
+            return
+
+        url = urljoin(resolve_proxy_base(), "assets/groups")
+        headers = await build_griptape_cloud_headers_async(credential.value, attribution=False)
+        headers["X-GTC-PROXY-AUTH-INFO"] = auth_info
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(url, headers=headers, timeout=_GROUPS_FETCH_TIMEOUT_SECONDS)
+                response.raise_for_status()
+                data = response.json()
+        except Exception as e:
+            self._set_group_badge(f"Could not list ModelArk asset groups: {e}", variant="warning")
+            return
+
+        items = data.get("items") if isinstance(data, dict) else None
+        self._apply_fetched_groups(items or [])
+
+    def _refresh_groups(self) -> None:
+        """Run the groups fetch on a dedicated thread/loop.
+
+        Mirrors GriptapeProxyNode._on_refresh_clicked: the caller (a button click, or
+        after_value_set on the toggle) may already be running inside an event loop, so this
+        gets a fresh one rather than risking "event loop is already running".
+        """
+        self._run_async(self._refresh_groups_async)
+
+    def _run_async(self, coro_factory: Callable[[], Awaitable[None]]) -> None:
+        def _runner() -> None:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                loop.run_until_complete(coro_factory())
+            finally:
+                loop.close()
+
+        thread = threading.Thread(target=_runner, name=f"{self.name}-modelark-groups", daemon=True)
+        thread.start()
+        thread.join()
+
+    def _on_groups_refresh_clicked(self, _button: Any, _details: Any) -> None:
+        self._refresh_groups()
+
+    def _set_group_badge(
+        self, message: str, *, variant: BadgeVariantType = "error", title: str = "ModelArk groups"
+    ) -> None:
+        group_param = self.get_parameter_by_name("group")
+        if group_param is not None:
+            group_param.set_badge(variant=variant, title=title, message=message)
+
+    def _clear_group_badge(self) -> None:
+        group_param = self.get_parameter_by_name("group")
+        if group_param is not None:
+            group_param.clear_badge()
