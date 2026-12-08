@@ -454,6 +454,7 @@ class _AssetRoutes:
 
     calls: list[tuple[str, str, dict[str, Any] | None]] = []  # noqa: RUF012
     poll_reply: dict[str, Any] = {}  # noqa: RUF012
+    library_queries: list[dict[str, Any]] = []  # noqa: RUF012
 
     async def __aenter__(self) -> _AssetRoutes:
         return self
@@ -478,7 +479,16 @@ def asset_routes(monkeypatch: pytest.MonkeyPatch, no_group_fetch: dict[str, int]
         return {"Authorization": f"Bearer {token}"}
 
     monkeypatch.setattr(_AssetRoutes, "calls", [])
-    monkeypatch.setattr(_AssetRoutes, "poll_reply", {"status": "ACTIVE", "asset_id": "asset-1"})
+    monkeypatch.setattr(_AssetRoutes, "poll_reply", {"status": "ACTIVE", "asset_id": "asset-1", "group_id": "grp-new"})
+    monkeypatch.setattr(_AssetRoutes, "library_queries", [])
+
+    def _fetch_library(**query: Any) -> tuple[dict[str, Any], None]:
+        _AssetRoutes.library_queries.append(query)
+        asset_id = _AssetRoutes.poll_reply.get("asset_id")
+        item = {"asset_id": asset_id, "status": "Active", "preview_url": f"https://modelark.example/{asset_id}.png"}
+        return {"items": [item], "total": 1, "page": 1, "page_size": 20}, None
+
+    monkeypatch.setattr(asset_module, "fetch_modelark_library", _fetch_library)
     monkeypatch.setattr(seedance_common.httpx, "AsyncClient", _AssetRoutes)
     monkeypatch.setattr(seedance_common, "build_griptape_cloud_headers_async", _headers)
     monkeypatch.setattr(seedance_common, "resolve_auth_info", lambda _config: "ak-sk")
@@ -523,6 +533,31 @@ class TestByokRegistersOnRun:
         assert ref.value == "asset://asset-1"
         assert get_provider_asset_byok(ref) is True
         assert node.get_parameter_value("registered_asset_id") == "asset-1"
+
+    @pytest.mark.asyncio
+    async def test_run_shows_the_asset_as_modelark_lists_it(self, asset_routes: type[_AssetRoutes]) -> None:
+        node = _byok_node()
+
+        await node.aprocess()
+
+        assert asset_routes.library_queries[0]["group_id"] == "grp-new"
+        assert node.parameter_output_values["asset_id"] == "asset-1"
+        assert node.parameter_output_values["registration_status"] == (
+            "Registered in your ModelArk account · Status: Active"
+        )
+        assert node.parameter_output_values["asset_preview"].value == "https://modelark.example/asset-1.png"
+
+    @pytest.mark.asyncio
+    async def test_rerun_shows_the_reused_asset(self, asset_routes: type[_AssetRoutes]) -> None:
+        node = _byok_node()
+        await node.aprocess()
+        node.parameter_output_values.clear()
+
+        await node.aprocess()
+
+        assert asset_routes.library_queries[-1]["group_id"] == "grp-new"
+        assert node.parameter_output_values["asset_id"] == "asset-1"
+        assert node.parameter_output_values["registration_status"].startswith("Already registered")
 
     @pytest.mark.asyncio
     async def test_unchanged_rerun_reuses_the_asset_without_calling_the_api(

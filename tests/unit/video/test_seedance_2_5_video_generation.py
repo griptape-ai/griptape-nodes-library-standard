@@ -673,9 +673,11 @@ async def test_build_payload_registers_private_asset_references(monkeypatch: pyt
         registered.append((public_url, asset_kind))
         return "provider-asset-id"
 
-    async def fake_poll_provider_asset(self, provider_asset_id: str, headers: dict[str, str]) -> str:
+    async def fake_poll_provider_asset(
+        self, provider_asset_id: str, headers: dict[str, str]
+    ) -> seedance_common.ActiveProviderAsset:
         assert provider_asset_id == "provider-asset-id"
-        return "generated-asset-id"
+        return seedance_common.ActiveProviderAsset(asset_id="generated-asset-id", group_id=None)
 
     monkeypatch.setattr(Seedance25VideoGeneration, "_create_provider_asset", fake_create_provider_asset)
     monkeypatch.setattr(Seedance25VideoGeneration, "_poll_provider_asset", fake_poll_provider_asset)

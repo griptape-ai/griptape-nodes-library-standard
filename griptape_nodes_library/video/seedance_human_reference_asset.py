@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -44,6 +45,7 @@ from griptape_nodes_library.assets import (
 from griptape_nodes_library.assets.modelark_library_client import (
     disambiguate_labels,
     fetch_modelark_groups,
+    fetch_modelark_library,
     find_label_by_id,
     resolve_picked_label,
 )
@@ -75,7 +77,16 @@ _KIND_TO_PARAM: dict[str, tuple[str, MediaKind]] = {
 _ACCESS_BADGE_TITLE = "Provider-asset access required"
 
 # BYOK-only params, shown together and only while the customer-account toggle is on.
-_BYOK_ONLY_PARAMS = ("group", "project_name", "name", "moderation", "verify_real_person")
+_BYOK_ONLY_PARAMS = (
+    "group",
+    "project_name",
+    "name",
+    "moderation",
+    "verify_real_person",
+    "asset_id",
+    "registration_status",
+    "asset_preview",
+)
 
 _NEW_VIRTUAL_GROUP_LABEL = "New virtual portrait group"
 _MODERATION_CHOICES = [ASSET_MODERATION_DEFAULT, ASSET_MODERATION_SKIP]
@@ -350,13 +361,41 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
         )
 
     def _add_registration_parameters(self) -> None:
-        """Add the hidden record of the asset this node last registered under BYOK.
+        """Add the BYOK registration outputs and the hidden record of the last registered asset.
 
         OUTPUT mode is what carries a value set during a run back from a worker, so the record
         survives save/reopen whichever process ran the node.
         """
+        self.add_parameter(
+            ParameterString(
+                name="asset_id",
+                default_value="",
+                tooltip="The ModelArk id of the asset this node registered in your account.",
+                allowed_modes={ParameterMode.OUTPUT},
+                ui_options={"display_name": "Asset Id"},
+            )
+        )
+        self.add_parameter(
+            ParameterString(
+                name="registration_status",
+                default_value="",
+                tooltip="Where the registered asset stands in your ModelArk account.",
+                allowed_modes={ParameterMode.OUTPUT},
+                ui_options={"display_name": "ModelArk Status"},
+            )
+        )
+        self.add_parameter(
+            ParameterImage(
+                name="asset_preview",
+                default_value=None,
+                tooltip="ModelArk's own copy of the registered image.",
+                allowed_modes={ParameterMode.OUTPUT},
+                ui_options={"display_name": "ModelArk Preview"},
+            )
+        )
         for name, tooltip in (
             ("registered_asset_id", "Internal: the ModelArk asset id this node last registered."),
+            ("registered_group_id", "Internal: the ModelArk group that asset landed in."),
             ("registered_fingerprint", "Internal: the media and settings that asset was registered with."),
         ):
             self.add_parameter(
@@ -678,24 +717,68 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
     async def aprocess(self) -> None:
         kind, media_value = self._current_media()
         reference = self._build_asset_reference()
-        if (
-            media_value is None
-            or reference is None
-            or get_registered_asset_id(reference)
-            or not self._is_byok_enabled()
-        ):
+        if media_value is None or reference is None or not self._is_byok_enabled():
             self.parameter_output_values["asset_reference"] = reference
             return
 
+        registered_asset_id = get_registered_asset_id(reference)
+        if registered_asset_id:
+            self.parameter_output_values["asset_reference"] = reference
+            await self._show_registered_asset(
+                registered_asset_id, self.get_parameter_value("registered_group_id") or None, reused=True
+            )
+            return
+
         fingerprint = self._fingerprint(kind, media_value)
+        self.publish_update_to_parameter("registration_status", "Registering in your ModelArk account...")
         try:
-            asset_id = await self._register_provider_asset(reference, asset_kind=kind)
+            active_asset = await self._register_provider_asset(reference, asset_kind=kind)
         finally:
             await self._cleanup_pending_asset_uploads()
 
-        self.set_parameter_value("registered_asset_id", asset_id)
+        self.set_parameter_value("registered_asset_id", active_asset.asset_id)
+        self.set_parameter_value("registered_group_id", active_asset.group_id or "")
         self.set_parameter_value("registered_fingerprint", fingerprint)
-        self.parameter_output_values["asset_reference"] = create_registered_provider_asset_reference(asset_id, kind)
+        self.parameter_output_values["asset_reference"] = create_registered_provider_asset_reference(
+            active_asset.asset_id, kind
+        )
+        await self._show_registered_asset(active_asset.asset_id, active_asset.group_id, reused=False)
+
+    async def _show_registered_asset(self, asset_id: str, group_id: str | None, *, reused: bool) -> None:
+        """Publish the asset id, ModelArk's own status for it, and (for an image) ModelArk's preview."""
+        self.parameter_output_values["asset_id"] = asset_id
+        item, error = await asyncio.to_thread(self._find_library_item, asset_id, group_id)
+        if item is None:
+            self.parameter_output_values["registration_status"] = (
+                f"Registered in your ModelArk account; its listing is unavailable: {error}"
+            )
+            return
+
+        action = "Already registered" if reused else "Registered"
+        self.parameter_output_values["registration_status"] = (
+            f"{action} in your ModelArk account · Status: {item.get('status') or 'Unknown'}"
+        )
+        preview_url = item.get("preview_url")
+        if preview_url and (self.get_parameter_value("asset_kind") or ASSET_KIND_IMAGE) == ASSET_KIND_IMAGE:
+            self.parameter_output_values["asset_preview"] = ImageUrlArtifact(value=preview_url)
+
+    def _find_library_item(self, asset_id: str, group_id: str | None) -> tuple[dict[str, Any] | None, str]:
+        """This asset's ModelArk library listing, or (None, why it could not be found)."""
+        group_type = self.get_parameter_value("group_type") or ASSET_GROUP_TYPE_AIGC
+        page = 1
+        while True:
+            body, error = fetch_modelark_library(
+                project_name=self._project_name_value(), group_type=group_type, group_id=group_id, page=page
+            )
+            if body is None:
+                return None, error or "the ModelArk asset library could not be read"
+            items = body.get("items") or []
+            match = next((item for item in items if item.get("asset_id") == asset_id), None)
+            if match is not None:
+                return match, ""
+            if not items or page * (body.get("page_size") or len(items)) >= (body.get("total") or 0):
+                return None, f"asset {asset_id} is not listed in ModelArk"
+            page += 1
 
     # --- Host contract for PrivateAssetRegistrationMixin -------------------------------------
 

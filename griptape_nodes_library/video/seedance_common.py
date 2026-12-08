@@ -76,6 +76,7 @@ __all__ = [
     "ASSET_STATUS_ACTIVE",
     "ASSET_STATUS_DELETED",
     "ASSET_STATUS_FAILED",
+    "ActiveProviderAsset",
     "AUTO_REGISTER_PARAMETER",
     "AUTO_REGISTER_TOOLTIP",
     "SEEDANCE_AUDIO_SUBTYPE_ALIASES",
@@ -156,6 +157,13 @@ def normalize_audio_data_uri_subtype(data_uri: str) -> str:
     if normalized_subtype is None or normalized_subtype == subtype:
         return data_uri
     return f"{prefix}{normalized_subtype};{rest}"
+
+
+class ActiveProviderAsset(NamedTuple):
+    """A provider private asset that reached ACTIVE: its asset id and the group it landed in."""
+
+    asset_id: str
+    group_id: str | None
 
 
 class DownscaledImage(NamedTuple):
@@ -356,8 +364,8 @@ class PrivateAssetRegistrationMixin(BaseNode):
         # the asset:// ID instead of their URL, so nothing reads them once registration is done.
         self._registration_only_uploads: list[PublicArtifactUrlParameter] = []
 
-    async def _register_provider_asset(self, ref: Any, *, asset_kind: str) -> str:
-        """Register the reference's media as a provider private asset; return its ACTIVE asset id.
+    async def _register_provider_asset(self, ref: Any, *, asset_kind: str) -> ActiveProviderAsset:
+        """Register the reference's media as a provider private asset and wait for it to be ACTIVE.
 
         Obtains a public URL for the media, registers it via the proxy -- under BYOK, with the
         customer's AK/SK in the asset routes' auth header -- and polls until ACTIVE.
@@ -580,8 +588,8 @@ class PrivateAssetRegistrationMixin(BaseNode):
             raise NodeError(msg, response=error_response(response_json))
         return str(provider_asset_id)
 
-    async def _poll_provider_asset(self, provider_asset_id: str, headers: dict[str, str]) -> str:
-        """Poll GET proxy/v2/assets/<id> until ACTIVE; return the provider asset id.
+    async def _poll_provider_asset(self, provider_asset_id: str, headers: dict[str, str]) -> ActiveProviderAsset:
+        """Poll GET proxy/v2/assets/<id> until ACTIVE; return the asset id and its group.
 
         Transient errors (a network blip, a 5xx, or the eventual-consistency 404 right after the
         asset id is minted) are logged and retried until attempts are exhausted, mirroring the
@@ -616,7 +624,8 @@ class PrivateAssetRegistrationMixin(BaseNode):
                     if not asset_id:
                         msg = f"Private asset {provider_asset_id} is ACTIVE but Griptape Cloud returned no asset_id."
                         raise NodeError(msg, fields=error_fields(status=status), response=error_response(result_json))
-                    return str(asset_id)
+                    group_id = result_json.get("group_id")
+                    return ActiveProviderAsset(asset_id=str(asset_id), group_id=str(group_id) if group_id else None)
 
                 if status in (ASSET_STATUS_FAILED, ASSET_STATUS_DELETED):
                     detail = result_json.get("status_detail")
@@ -936,7 +945,8 @@ class SeedanceProxyNode(PrivateAssetRegistrationMixin, GriptapeProxyNode, ABC):
         if registered_asset_id:
             return f"asset://{registered_asset_id}"
 
-        return f"asset://{await self._register_provider_asset(ref, asset_kind=expected_kind)}"
+        active_asset = await self._register_provider_asset(ref, asset_kind=expected_kind)
+        return f"asset://{active_asset.asset_id}"
 
     # --- Provider error reporting ------------------------------------------------------------
 
