@@ -39,7 +39,6 @@ from PIL import Image, ImageOps
 
 from griptape_nodes_library.assets import (
     ASSET_GROUP_TYPE_AIGC,
-    ASSET_GROUP_TYPE_LIVENESS_FACE,
     ASSET_KIND_AUDIO,
     ASSET_KIND_IMAGE,
     ASSET_KIND_VIDEO,
@@ -108,10 +107,10 @@ ASSET_MODERATION = {"Strategy": "Skip"}
 # Hidden and ignored on the Griptape account, where registration always happens per run.
 AUTO_REGISTER_PARAMETER = "auto_register"
 AUTO_REGISTER_TOOLTIP = (
-    "Automatically register a connected reference that isn't registered yet. Each run registers "
-    "a new asset in your ModelArk account; turn this off to register a reference once with the "
-    "Seedance Human Reference Asset node, or pick an already-registered asset in the ModelArk "
-    "Asset Library."
+    "Register a connected private-asset reference that isn't registered yet. Each run adds a new "
+    "asset to your ModelArk account. A Seedance Human Reference Asset node with its API Key "
+    "Provider on registers once when it runs and outputs a registered reference, as does an "
+    "asset picked in the ModelArk Asset Library, so neither needs this."
 )
 
 # Artifact type name to wrap each asset kind in when uploading it for a public URL.
@@ -866,10 +865,10 @@ class SeedanceProxyNode(PrivateAssetRegistrationMixin, GriptapeProxyNode, ABC):
         for value, _expected_kind in self._iter_reference_asset_checks(params):
             if is_provider_asset_reference(value) and not get_registered_asset_id(value):
                 msg = (
-                    "This reference isn't registered yet, and Auto-Register References is off. "
-                    "Register it first with the Seedance Human Reference Asset node, pick an "
-                    "already-registered asset in the ModelArk Asset Library, or turn on "
-                    "Auto-Register References."
+                    "This reference isn't registered in your ModelArk account, and Auto-Register "
+                    "References is off. Turn on the Seedance Human Reference Asset node's API Key "
+                    "Provider so it registers the media when it runs, pick an already-registered "
+                    "asset in the ModelArk Asset Library, or turn on Auto-Register References."
                 )
                 raise ValueError(msg)
 
@@ -889,14 +888,13 @@ class SeedanceProxyNode(PrivateAssetRegistrationMixin, GriptapeProxyNode, ABC):
             resolve_auth_info(BYTEPLUS_MODELARK_ASSETS)
 
     def _validate_private_asset_account(self, params: dict[str, Any]) -> None:
-        """Raise if a reference's account doesn't match this node's, or a LivenessFace reference
-        is used on the Griptape account.
+        """Raise if a reference's account doesn't match this node's.
 
         A private asset is registered into whichever account built the reference (the Seedance
         Human Reference Asset's own customer-account toggle), so that must match this node's --
         registering into one account and generating against the other would never resolve.
-        Real-person (LivenessFace) assets additionally require BYOK outright: a customer's real
-        person cannot verify in the Griptape console.
+        Real-person (LivenessFace) references only exist on the customer account, so this same
+        check refuses one on the Griptape account.
         """
         node_is_byok = self._is_byok_enabled()
         for value, _ in self._iter_reference_asset_checks(params):
@@ -913,13 +911,6 @@ class SeedanceProxyNode(PrivateAssetRegistrationMixin, GriptapeProxyNode, ABC):
                     f"account, but this node is set to the {'customer' if node_is_byok else 'Griptape'} account. "
                     "Turn this node's API Key Provider to match the reference's account, or connect a "
                     "reference built for this node's account instead."
-                )
-                raise ValueError(msg)
-            _group_id, group_type = get_provider_asset_group(value)
-            if group_type == ASSET_GROUP_TYPE_LIVENESS_FACE and not node_is_byok:
-                msg = (
-                    "A real-person (LivenessFace) private-asset reference requires the customer-account "
-                    "toggle to be on. Turn it on, or use a virtual-portrait reference instead."
                 )
                 raise ValueError(msg)
 
