@@ -37,11 +37,17 @@ from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 from PIL import Image, ImageOps
 
 from griptape_nodes_library.assets import (
+    ASSET_GROUP_TYPE_AIGC,
     ASSET_KIND_AUDIO,
     ASSET_KIND_IMAGE,
     ASSET_KIND_VIDEO,
+    get_provider_asset_group,
     get_provider_asset_kind,
+    get_provider_asset_moderation,
+    get_provider_asset_name,
+    get_provider_asset_project,
     get_provider_asset_value,
+    get_registered_asset_id,
 )
 from griptape_nodes_library.media import (
     coerce_media_url_or_data_uri,
@@ -50,6 +56,8 @@ from griptape_nodes_library.media import (
 )
 from griptape_nodes_library.media.public_urls import adelete_uploaded_artifacts
 from griptape_nodes_library.proxy import GriptapeProxyNode
+from griptape_nodes_library.proxy.proxy_api_key_providers import BYTEPLUS_MODELARK_ASSETS
+from griptape_nodes_library.proxy.proxy_auth_provider_parameter import resolve_auth_info
 from griptape_nodes_library.utils.griptape_cloud_headers import build_griptape_cloud_headers_async
 from griptape_nodes_library.utils.node_error_utils import error_fields, error_response, request_id_from_headers
 
@@ -74,14 +82,16 @@ __all__ = [
     "summarize_media_input",
 ]
 
-# Provider-asset (private asset) registration via the GTC proxy. Gated to Griptape auth (not BYOK).
+# Provider-asset (private asset) registration via the GTC proxy, for the Griptape account and,
+# under BYOK, the customer's own ModelArk account.
 ASSET_PROVIDER = "byteplus_ark"
 ASSET_POLL_INTERVAL = 3  # seconds
 ASSET_MAX_ATTEMPTS = 60  # ~3 min cap, independent of the generation timeout
 ASSET_STATUS_ACTIVE = "ACTIVE"
 ASSET_STATUS_FAILED = "FAILED"
 ASSET_STATUS_DELETED = "DELETED"
-# Skip provider-side moderation on private-asset ingestion (content is already moderated upstream).
+# Griptape-account moderation: content is already moderated upstream, so provider-side moderation
+# is skipped. BYOK registrations send the reference's own moderation strategy instead.
 ASSET_MODERATION = {"Strategy": "Skip"}
 
 # Artifact type name to wrap each asset kind in when uploading it for a public URL.
@@ -436,13 +446,20 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
             self._log(f"{self.name} {audio_label} failed to load from {audio_url}: {e}")
             return None
 
-    # --- Provider private-asset registration (Griptape auth only) ---------------------------
+    # --- Provider private-asset registration (Griptape account or BYOK) ---------------------
+
+    def _is_byok_enabled(self) -> bool:
+        """Whether the node is configured to use the customer's own key (BYOK) instead of Griptape auth."""
+        return bool(self._api_key_provider and self._api_key_provider.is_user_auth_enabled())
 
     async def _append_private_asset(self, ref: Any, *, expected_kind: str, label: str) -> str:
         """Resolve a private-asset reference to an `asset://{asset_id}` URL.
 
-        Cross-checks the reference kind against the receiving input, obtains a public URL for
-        the media, registers it as a provider private asset via the proxy, and polls until ACTIVE.
+        Cross-checks the reference kind against the receiving input. A reference that already
+        names an existing asset (the registered variant, e.g. from a library/browser node) skips
+        registration entirely. Otherwise this obtains a public URL for the media, registers it as
+        a provider private asset via the proxy -- under BYOK, with the customer's AK/SK in the
+        asset routes' auth header -- and polls until ACTIVE.
         """
         actual_kind = get_provider_asset_kind(ref)
         if actual_kind != expected_kind:
@@ -453,13 +470,24 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
             )
             raise ValueError(msg)
 
+        registered_asset_id = get_registered_asset_id(ref)
+        if registered_asset_id:
+            return f"asset://{registered_asset_id}"
+
         public_url = await self._resolve_public_url_for_asset(ref, asset_kind=expected_kind)
         api_key = self._validate_api_key()
         create_headers = await build_griptape_cloud_headers_async(api_key, attribution=True)
-        provider_asset_id = await self._create_provider_asset(public_url, expected_kind, create_headers)
         # Built separately rather than reused: the status poll spends nothing, so it has nothing
         # to attribute. Free to build -- `attribution=False` skips the engine round trip.
         poll_headers = await build_griptape_cloud_headers_async(api_key, attribution=False)
+        if self._is_byok_enabled():
+            # Asset routes take the customer's AK/SK, not the API key the generation route sends
+            # (resolve_auth_info raises with a settings link if either secret is unset).
+            asset_auth_info = resolve_auth_info(BYTEPLUS_MODELARK_ASSETS)
+            create_headers["X-GTC-PROXY-AUTH-INFO"] = asset_auth_info
+            poll_headers["X-GTC-PROXY-AUTH-INFO"] = asset_auth_info
+
+        provider_asset_id = await self._create_provider_asset(ref, public_url, expected_kind, create_headers)
         asset_id = await self._poll_provider_asset(provider_asset_id, poll_headers)
         return f"asset://{asset_id}"
 
@@ -589,20 +617,43 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
 
         return public_url
 
-    async def _create_provider_asset(self, public_url: str, asset_kind: str, headers: dict[str, str]) -> str:
+    def _provider_asset_body(self, ref: Any, asset_kind: str) -> dict[str, Any]:
+        """The `provider_body` for CreateProviderAsset, per the account this registration uses.
+
+        The Griptape-account shape is unchanged from before BYOK existed (AIGC, moderation Skip).
+        BYOK sends the reference's own group/name/moderation/project instead, per the contract.
+        """
+        if not self._is_byok_enabled():
+            return {"asset_type": asset_kind, "moderation": ASSET_MODERATION}
+
+        group_id, group_type = get_provider_asset_group(ref)
+        provider_body: dict[str, Any] = {
+            "asset_type": asset_kind,
+            "moderation": {"Strategy": get_provider_asset_moderation(ref)},
+            "group_type": group_type or ASSET_GROUP_TYPE_AIGC,
+            "project_name": get_provider_asset_project(ref),
+        }
+        if group_id:
+            provider_body["group_id"] = group_id
+        asset_name = get_provider_asset_name(ref)
+        if asset_name:
+            provider_body["name"] = asset_name
+        return provider_body
+
+    async def _create_provider_asset(self, ref: Any, public_url: str, asset_kind: str, headers: dict[str, str]) -> str:
         """POST proxy/v2/assets; return the provider asset id to poll to ACTIVE.
 
         Args:
+            ref: The private-asset reference being registered. Under BYOK its group/name/
+                moderation/project ride along in `provider_body`; the Griptape-account path keeps
+                its fixed shape (AIGC, moderation Skip) unchanged.
             public_url: Publicly fetchable URL the provider will pull the media from.
             asset_kind: The provider's asset type for the reference being registered.
             headers: Headers for the registering POST -- attributed; this is the billable call.
         """
         create_url = urljoin(self._proxy_base, "assets")
-        payload = {
-            "url": public_url,
-            "provider": ASSET_PROVIDER,
-            "provider_body": {"asset_type": asset_kind, "moderation": ASSET_MODERATION},
-        }
+        provider_body = self._provider_asset_body(ref, asset_kind)
+        payload = {"url": public_url, "provider": ASSET_PROVIDER, "provider_body": provider_body}
         self._log(f"{self.name} registering {asset_kind} private asset via {create_url}")
         try:
             async with httpx.AsyncClient() as client:

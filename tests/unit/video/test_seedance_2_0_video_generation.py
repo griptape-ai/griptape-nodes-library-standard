@@ -20,8 +20,10 @@ from griptape_nodes.traits.options import Options
 from PIL import Image
 
 from griptape_nodes_library.assets import (
+    ASSET_GROUP_TYPE_LIVENESS_FACE,
     ASSET_KIND_AUDIO,
     ASSET_KIND_IMAGE,
+    create_byok_provider_asset_reference,
     create_provider_asset_reference,
 )
 from griptape_nodes_library.video.seedance_2_0_video_generation import (
@@ -773,7 +775,7 @@ async def test_build_payload_registers_private_asset_reference_for_seedance_2_0(
 
     registered: list[tuple[str, str]] = []
 
-    async def fake_create_provider_asset(self, public_url: str, asset_kind: str, headers: dict[str, str]) -> str:
+    async def fake_create_provider_asset(self, ref, public_url: str, asset_kind: str, headers: dict[str, str]) -> str:  # noqa: ANN001, ARG001
         registered.append((public_url, asset_kind))
         return "provider-asset-id"
 
@@ -826,23 +828,21 @@ async def test_build_payload_does_not_register_assets_for_plain_media(
     ]
 
 
-# --- Private-asset reference gating (Griptape auth only, not BYOK) --------------------------
+# --- Private-asset reference gating: account must match, LivenessFace needs BYOK ------------
 
 
-def test_private_assets_inactive_when_byok_enabled() -> None:
+def test_private_assets_active_regardless_of_byok() -> None:
     node = Seedance20VideoGeneration(name="Seedance20")
     node.set_parameter_value("model_id", "Seedance 2.0")
 
-    # Griptape auth (default): active on Seedance 2.0.
     assert node._private_assets_active(SEEDANCE_2_0_MODEL_ID) is True
 
-    # BYOK (customer key): inactive even on Seedance 2.0.
     node.set_parameter_value("api_key_provider", True)
     assert node._is_byok_enabled() is True
-    assert node._private_assets_active(SEEDANCE_2_0_MODEL_ID) is False
+    assert node._private_assets_active(SEEDANCE_2_0_MODEL_ID) is True
 
 
-def test_byok_rejects_private_asset_reference() -> None:
+def test_byok_node_rejects_a_griptape_account_reference() -> None:
     node = Seedance20VideoGeneration(name="Seedance20")
     node.set_parameter_value("model_id", "Seedance 2.0")
     node.set_parameter_value("input_mode", "Multimodal References")
@@ -853,8 +853,66 @@ def test_byok_rejects_private_asset_reference() -> None:
         [create_provider_asset_reference(value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE)],
     )
 
-    with pytest.raises(ValueError, match="require Griptape authentication"):
+    with pytest.raises(ValueError, match="customer-account toggle to match"):
         node._validate_parameters(node._get_parameters())
+
+
+def test_griptape_account_node_rejects_a_byok_reference() -> None:
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("model_id", "Seedance 2.0")
+    node.set_parameter_value("input_mode", "Multimodal References")
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            create_byok_provider_asset_reference(
+                value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="customer-account toggle to match"):
+        node._validate_parameters(node._get_parameters())
+
+
+def test_byok_node_accepts_a_matching_byok_reference() -> None:
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("model_id", "Seedance 2.0")
+    node.set_parameter_value("input_mode", "Multimodal References")
+    node.set_parameter_value("api_key_provider", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            create_byok_provider_asset_reference(
+                value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE
+            )
+        ],
+    )
+
+    node._validate_parameters(node._get_parameters())
+
+
+def test_liveness_face_reference_requires_byok() -> None:
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("model_id", "Seedance 2.0")
+    node.set_parameter_value("input_mode", "Multimodal References")
+    node.set_parameter_value("api_key_provider", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            create_byok_provider_asset_reference(
+                value="https://public.example/portrait.png",
+                asset_kind=ASSET_KIND_IMAGE,
+                group_type=ASSET_GROUP_TYPE_LIVENESS_FACE,
+                group_id="grp_1",
+            )
+        ],
+    )
+
+    # BYOK on, account matches -- the LivenessFace check must not need a separate account mismatch.
+    node._validate_parameters(node._get_parameters())
 
 
 @pytest.mark.asyncio

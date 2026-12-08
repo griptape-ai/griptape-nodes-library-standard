@@ -12,7 +12,7 @@ You want one node for Seedance 2.5: text-to-video, first and last frames, refere
 - A Griptape Nodes license or a Griptape Cloud API key (`GT_CLOUD_API_KEY`). To use your own ByteDance Seed key (`SEED_API_KEY`) instead, set **API Key Provider** to **Customer**.
 - The node waits for the result. `timeout` sets how long, 600 seconds by default, or 0 for no limit. If a run times out, the **Refresh** button on the node fetches the result later.
 - Seedance does not accept video as base64. Local reference videos are uploaded to Griptape Cloud storage as a short-lived public link, which is deleted after the run.
-- Human likeness or voice references must go through [Seedance Human Reference Asset](SeedanceHumanReferenceAsset.md). That needs a Griptape Nodes license or Griptape Cloud API key and does not work with your own key.
+- Human likeness or voice references must go through [Seedance Human Reference Asset](SeedanceHumanReferenceAsset.md). Its own customer-account toggle must match this node's **API Key Provider** setting -- a reference built for one account and used on the other stops the run with an error, as does a real-person (LivenessFace) reference on the Griptape account.
 - Each Draft and Final step is billed separately.
 - Reference limits: up to 30 images, 10 videos and 10 audio clips. Each video and audio clip must be 2 to 30 seconds, and 30 seconds in total. The run stops with a message if you connect more than the counts.
 

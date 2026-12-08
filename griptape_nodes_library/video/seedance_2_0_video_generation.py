@@ -25,10 +25,13 @@ from griptape_nodes.traits.options import Options
 from griptape_nodes.utils.artifact_normalization import normalize_artifact_input, normalize_artifact_list
 
 from griptape_nodes_library.assets import (
+    ASSET_GROUP_TYPE_LIVENESS_FACE,
     ASSET_KIND_AUDIO,
     ASSET_KIND_IMAGE,
     ASSET_KIND_VIDEO,
     ASSET_REFERENCE_TYPE_NAMES,
+    get_provider_asset_byok,
+    get_provider_asset_group,
     get_provider_asset_kind,
     is_provider_asset_reference,
 )
@@ -674,10 +677,10 @@ class Seedance20VideoGeneration(SeedanceProxyNode):
             )
             raise ValueError(msg)
 
-        # Private-asset references require a model that supports them and Griptape auth (not BYOK).
-        # Gate first so the user gets a specific message before the per-kind check.
+        # Private-asset references require a model that supports them. Gate first so the user
+        # gets a specific message before the account/kind checks.
         self._validate_private_asset_model(params)
-        self._validate_private_asset_auth(params)
+        self._validate_private_asset_account(params)
 
         # Private-asset reference kind must match the receiving input (early feedback; the
         # authoritative check happens at build time in _append_private_asset).
@@ -710,20 +713,34 @@ class Seedance20VideoGeneration(SeedanceProxyNode):
                 )
                 raise ValueError(msg)
 
-    def _validate_private_asset_auth(self, params: dict[str, Any]) -> None:
-        """Raise if a private-asset reference is connected while the node uses BYOK auth.
+    def _validate_private_asset_account(self, params: dict[str, Any]) -> None:
+        """Raise if a reference's account doesn't match this node's, or a LivenessFace reference
+        is used on the Griptape account.
 
-        Provider assets are registered through the Griptape Cloud proxy on the org's behalf, so
-        they are unavailable when the user brings their own provider key.
+        A private asset is registered into whichever account built the reference (the Seedance
+        Human Reference Asset's own customer-account toggle), so that must match this node's --
+        registering into one account and generating against the other would never resolve.
+        Real-person (LivenessFace) assets additionally require BYOK outright: a customer's real
+        person cannot verify in the Griptape console (see the plan's non-goals).
         """
-        if not self._is_byok_enabled():
-            return
+        node_is_byok = self._is_byok_enabled()
         for value, _ in self._iter_reference_asset_checks(params):
-            if is_provider_asset_reference(value):
+            if not is_provider_asset_reference(value):
+                continue
+            reference_is_byok = get_provider_asset_byok(value)
+            if reference_is_byok != node_is_byok:
                 msg = (
-                    "Private-asset references (Seedance Human Reference Asset) require "
-                    "Griptape authentication and are not available when using your own provider key. "
-                    "Switch off the customer key option, or remove the private-asset reference inputs."
+                    f"The private-asset reference uses the {'customer' if reference_is_byok else 'Griptape'} "
+                    f"account, but this node is set to the {'customer' if node_is_byok else 'Griptape'} account. "
+                    "Set the Seedance Human Reference Asset's customer-account toggle to match this node's, "
+                    "or remove the private-asset reference inputs."
+                )
+                raise ValueError(msg)
+            _group_id, group_type = get_provider_asset_group(value)
+            if group_type == ASSET_GROUP_TYPE_LIVENESS_FACE and not node_is_byok:
+                msg = (
+                    "A real-person (LivenessFace) private-asset reference requires the customer-account "
+                    "toggle to be on. Turn it on, or use a virtual-portrait reference instead."
                 )
                 raise ValueError(msg)
 
@@ -929,15 +946,9 @@ class Seedance20VideoGeneration(SeedanceProxyNode):
         """Whether private-asset references (Seedance Human Reference Asset) are supported."""
         return _get_model_capabilities(model_id).supports_private_assets
 
-    def _is_byok_enabled(self) -> bool:
-        """Whether the node is configured to use the customer's own key (BYOK) instead of Griptape auth."""
-        return bool(self._api_key_provider and self._api_key_provider.is_user_auth_enabled())
-
     def _private_assets_active(self, model_id: str) -> bool:
-        """Whether private-asset registration applies for this run.
+        """Whether private-asset registration applies for this run: the model must support it.
 
-        Requires a model that supports private assets AND Griptape auth: provider assets are
-        registered through the Griptape Cloud proxy on the org's behalf, which does not apply when
-        the user brings their own provider key (BYOK).
+        Registration itself (`_append_private_asset`) works on either account, Griptape or BYOK.
         """
-        return self._supports_private_assets(model_id) and not self._is_byok_enabled()
+        return self._supports_private_assets(model_id)
