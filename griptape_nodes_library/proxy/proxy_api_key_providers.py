@@ -95,17 +95,12 @@ SEED = ProxyApiKeyProviderConfig(
     provider_name="BytePlus ModelArk",
     api_key_url="https://console.byteplus.com/ark/region:ark+ap-southeast-1/apiKey",
 )
-# ModelArk private-asset routes (groups/library/create) are AK/SK-signed, not API-key
-# authenticated, so BYOK asset access needs its own credential pair. provider_id has no
-# catalog/policy entry today -- this config is not registered in _NODE_PROVIDER_CONFIGS,
-# since the asset node isn't a GriptapeProxyNode / model-catalog node.
+# ModelArk's asset API is AK/SK-signed, so BYOK asset access needs its own key pair.
 BYTEPLUS_MODELARK_ASSETS = ProxyKeyPairProviderConfig(
     provider_id="byteplus_ark_asset",
     access_key_name="BYTEPLUS_ACCESS_KEY",
     secret_key_name="BYTEPLUS_SECRET_KEY",
     provider_name="BytePlus ModelArk",
-    # Unconfirmed: no documented BytePlus console path for an IAM AK/SK pair was found during
-    # Phase 0. Flagged as an open item for the PR.
     api_key_url="https://console.byteplus.com/iam/keymanage/",
 )
 TOPAZ = ProxyApiKeyProviderConfig(

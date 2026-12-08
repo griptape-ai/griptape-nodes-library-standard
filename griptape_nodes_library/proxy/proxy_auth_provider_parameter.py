@@ -16,10 +16,6 @@ __all__ = ["ProxyAuthProviderParameter", "resolve_auth_info"]
 def resolve_auth_info(config: ProxyAuthConfig, *, off_label: str = "Griptape") -> str:
     """Read every secret `config` needs and return its X-GTC-PROXY-AUTH-INFO header value.
 
-    The one place that reads a BYOK provider's secrets and raises on a missing one, so the
-    parameter's own resolution and a caller resolving the same config directly (e.g. Seedance's
-    asset registration, which has no toggle of its own) share one error path.
-
     Raises:
         MissingSecretError: naming the first unset secret, with a link to Settings and to
             `config.api_key_url`.
