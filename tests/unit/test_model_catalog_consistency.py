@@ -59,8 +59,6 @@ INTERNAL_CATALOG_MODEL_IDS: dict[str, list[str]] = {
     "GenerateImage": ["gtc_gpt_4o"],
 }
 
-ENGINE_0_114_CATALOG = "Engine 0.114 changed the Griptape Cloud chat catalog; #1134 retires the dropped models and #1166 declares ergo-1-0. Remove when they land."
-
 
 def _load_library() -> dict[str, Any]:
     return json.loads(LIBRARY_JSON.read_text())
@@ -102,13 +100,7 @@ def _provider(library: dict[str, Any], provider_id: str) -> dict[str, Any]:
     return catalog["providers"][provider_id]
 
 
-@pytest.mark.parametrize(
-    "class_name",
-    [
-        pytest.param("Agent", marks=pytest.mark.xfail(strict=True, reason=ENGINE_0_114_CATALOG)),
-        pytest.param("GriptapeCloudPrompt", marks=pytest.mark.xfail(strict=True, reason=ENGINE_0_114_CATALOG)),
-    ],
-)
+@pytest.mark.parametrize("class_name", ["Agent", "GriptapeCloudPrompt"])
 def test_chat_node_model_usage_matches_static_choices(class_name: str) -> None:
     """The chat model list in Python and the models the node declares must agree.
 
@@ -152,11 +144,7 @@ def test_mcp_task_default_model_is_one_of_the_models_it_declares() -> None:
         ("GriptapeCloudImage", GRIPTAPE_CLOUD_IMAGE_MODEL_CHOICES),
         ("OpenAiImage", OPENAI_IMAGE_MODEL_CHOICES),
         ("GrokImage", GROK_IMAGE_MODEL_CHOICES),
-        pytest.param(
-            "DescribeImage",
-            DESCRIBE_IMAGE_MODEL_CHOICES,
-            marks=pytest.mark.xfail(strict=True, reason=ENGINE_0_114_CATALOG),
-        ),
+        ("DescribeImage", DESCRIBE_IMAGE_MODEL_CHOICES),
         ("AnthropicPrompt", ANTHROPIC_MODEL_CHOICES),
         ("GrokPrompt", GROK_PROMPT_MODEL_CHOICES),
         ("CoherePrompt", COHERE_PROMPT_MODEL_CHOICES),

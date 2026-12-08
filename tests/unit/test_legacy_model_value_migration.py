@@ -24,9 +24,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+from griptape_nodes.drivers.cloud_models import DEPRECATED_MODELS
 from griptape_nodes.exe_types.param_components.model_access_component import ModelAccessComponent
 from griptape_nodes.node_library.library_registry import LibraryRegistry
 from griptape_nodes.traits.options import Options
+
+from griptape_nodes_library.utils import cloud_legacy_models
 
 if TYPE_CHECKING:
     from griptape_nodes.exe_types.core_types import Parameter
@@ -126,12 +129,24 @@ EXPLICIT_LEGACY_VALUES: dict[str, dict[str, str]] = {
         "claude-sonnet-4-20250514": "claude-sonnet-5",
         "amazon.titan-text-premier-v1": "claude-sonnet-5",
         "gpt-4.5-preview": "gpt-4.1",
-        "o1-mini": "o3-mini",
+        "o1-mini": "gpt-5-mini",
         "gemini-2.0-flash": "gemini-2.5-flash",
         "gemini-2.5-flash-preview-05-20": "gemini-2.5-flash",
         "gemini-2.5-pro-preview-06-05": "gemini-2.5-pro",
         "gemini-3-pro": "gemini-3.1-pro",
         "gemini-3-pro-preview": "gemini-3.1-pro",
+        "o4-mini": "gpt-5-mini",
+        "gtc_o4_mini": "gpt-5-mini",
+        "gpt-5.2-chat": "gpt-5.2",
+        "gtc_gpt_5_2_chat": "gpt-5.2",
+        "gemini-3.5-flash": "gemini-3.6-flash",
+        "gtc_gemini_3_5_flash": "gemini-3.6-flash",
+        "o3": "gpt-5",
+        "gtc_o3": "gpt-5",
+        "o1": "gpt-5",
+        "gtc_o1": "gpt-5",
+        "o3-mini": "gpt-5-mini",
+        "gtc_o3_mini": "gpt-5-mini",
     },
     "GriptapeCloudImage": {
         "dall-e-3": "gpt-image-2",
@@ -146,12 +161,6 @@ EXPLICIT_LEGACY_VALUES: dict[str, dict[str, str]] = {
         "gpt-image-1-mini": "gpt-image-2",
         "gpt-image-1.5": "gpt-image-2",
         "gtc_gpt_image_1_mini": "gpt-image-2",
-        "gtc_gpt_image_1_5": "gpt-image-2",
-    },
-    "OpenAiImageGeneration": {
-        "gpt-image-1": "gpt-image-2",
-        "gpt-image-1.5": "gpt-image-2",
-        "gtc_gpt_image_1": "gpt-image-2",
         "gtc_gpt_image_1_5": "gpt-image-2",
     },
     "GrokImageGeneration": {
@@ -182,6 +191,7 @@ EXPLICIT_LEGACY_VALUES: dict[str, dict[str, str]] = {
         "kling-v1-6": "kling-v2-6",
         "kling-v2-master": "kling-v2-6",
         "kling-v2-1-master": "kling-v2-6",
+        "kling-v1": "kling-v2-6",
     },
     "KlingImageToVideoGeneration": {
         "Kling v1": "kling-v2-6",
@@ -202,6 +212,14 @@ EXPLICIT_LEGACY_VALUES: dict[str, dict[str, str]] = {
         "kling-v2-1": "kling-v2-6",
         "kling-v2-master": "kling-v2-6",
         "kling-v2-1-master": "kling-v2-6",
+    },
+    "OpenAiImageGeneration": {
+        "GPT Image 1": "gpt-image-2",
+        "GPT Image 1.5": "gpt-image-2",
+        "gtc_gpt_image_1": "gpt-image-2",
+        "gtc_gpt_image_1_5": "gpt-image-2",
+        "gpt-image-1": "gpt-image-2",
+        "gpt-image-1.5": "gpt-image-2",
     },
     "QwenImageGeneration": {
         "Qwen Image": "qwen-image-3.0",
@@ -281,21 +299,7 @@ def test_every_legacy_value_migrates_to_an_offered_choice(node_type: str) -> Non
         )
 
 
-@pytest.mark.parametrize(
-    "node_type",
-    [
-        pytest.param(
-            node_type,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="Engine 0.114.1 stopped offering o1 and o3-mini; #1134 retires them. Remove when it lands.",
-            ),
-        )
-        if node_type == "GriptapeCloudPrompt"
-        else node_type
-        for node_type in sorted(EXPLICIT_LEGACY_VALUES)
-    ],
-)
+@pytest.mark.parametrize("node_type", sorted(EXPLICIT_LEGACY_VALUES))
 def test_specific_historical_values_migrate(node_type: str) -> None:
     """Guards the exact set of legacy values this audit found dropped during migration.
 
@@ -342,3 +346,42 @@ def test_kling_image_retired_model_repairs_saved_dropdown(saved_model: str) -> N
     assert parameter.ui_options["simple_dropdown"] == initial_choices
     assert parameter.find_elements_by_type(Options)[0].choices == initial_choices
     assert len(parameter.find_elements_by_type(Options)) == 1
+
+
+@pytest.mark.parametrize("node_type", ["Agent", "GriptapeCloudPrompt"])
+def test_every_engine_retirement_of_a_cloud_model_migrates(node_type: str) -> None:
+    """A saved value the installed engine retires migrates to the model the engine names.
+
+    The engine retires a model by moving it to `DEPRECATED_MODELS`; a saved workflow holding
+    that model only migrates if the library's table carries it too.
+    """
+    node = _create_node(node_type)
+    component = _model_access_component(node)
+    parameter = cast("Any", component)._parameter
+    offered_names = _offered_choice_names(parameter)
+
+    for retired, replacement in DEPRECATED_MODELS.items():
+        current = cloud_legacy_models._current(replacement)
+        if current not in offered_names:
+            continue
+        node.set_parameter_value(parameter.name, retired)
+        assert node.get_parameter_value(parameter.name) == current, (
+            f"{node_type}: the engine retires {retired!r} for {current!r}, but the library's table doesn't migrate it"
+        )
+
+
+def test_a_target_the_engine_retires_follows_its_replacement(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A target the engine retires before the table is updated moves to the engine's replacement."""
+    monkeypatch.setitem(DEPRECATED_MODELS, "gpt-5", "gpt-5.2")
+    monkeypatch.setitem(DEPRECATED_MODELS, "gpt-5.2", "gpt-5.5")
+
+    assert cloud_legacy_models._current("gpt-5") == "gpt-5.5"
+    assert cloud_legacy_models._current("gpt-5.5") == "gpt-5.5"
+
+
+def test_a_cycle_in_the_engine_retirements_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(DEPRECATED_MODELS, "gpt-5", "gpt-5.2")
+    monkeypatch.setitem(DEPRECATED_MODELS, "gpt-5.2", "gpt-5")
+
+    with pytest.raises(ValueError, match="cycle"):
+        cloud_legacy_models._current("gpt-5")
