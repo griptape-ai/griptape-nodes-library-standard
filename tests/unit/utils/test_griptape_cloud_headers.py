@@ -43,7 +43,7 @@ CLOUD_HEADER_CALLS = {
     ("proxy/provider_asset_access.py", "check_provider_asset_access"): (False,),
     ("tools/file_manager_tool.py", "get_bucket_list"): (False,),
     ("video/omnihuman_video_generation.py", "_auto_detect_masks"): (True,),
-    ("video/seedance_common.py", "_append_private_asset"): (True, False),
+    ("video/seedance_common.py", "_register_provider_asset"): (True, False),
 }
 
 # The two spellings of the factory. Which one a call site must use is a structural rule,

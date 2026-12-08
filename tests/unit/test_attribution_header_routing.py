@@ -12,7 +12,7 @@ Both sites here build the pair in one function and hand the halves to different 
 - `_process_generation`, where the `_begin_generation` POST spends and the
   `_poll_generation_status` GETs do not, plus the `/result` GET that
   `_fetch_generation_result` builds for itself.
-- `_append_private_asset`, where the `_create_provider_asset` POST spends and the
+- `_register_provider_asset`, where the `_create_provider_asset` POST spends and the
   `_poll_provider_asset` GETs do not.
 
 The tests run the real call chain against a recording client and read the headers off the
