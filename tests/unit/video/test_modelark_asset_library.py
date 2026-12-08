@@ -24,10 +24,21 @@ def _library_payload(items: list[dict[str, Any]]) -> dict[str, Any]:
     return {"items": items, "total": len(items), "page": 1, "page_size": 10}
 
 
+def _pick(node: ModelArkAssetLibrary, name: str) -> None:
+    """Choose the already-fetched asset whose label starts with `name`, as a user would."""
+    label = next(label for label in node._asset_lookup if label.startswith(name))
+    node.set_parameter_value("asset", label)
+
+
+def _fetch_and_pick(node: ModelArkAssetLibrary, items: list[dict[str, Any]], name: str) -> None:
+    node._apply_fetched_library(_library_payload(items))
+    _pick(node, name)
+
+
 @pytest.fixture
 def credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make `_has_credentials()` report both secrets set, without touching real secrets."""
-    monkeypatch.setattr(asset_library_module, "get_secret", lambda _name, *, error_on_missing=False: "secret-value")  # noqa: ARG005
+    monkeypatch.setattr(asset_library_module, "secrets_set", lambda _config: True)
 
 
 @pytest.fixture
@@ -156,7 +167,7 @@ class TestAssetReconciliation:
         self, credentials: None, stub_fetches: dict[str, int]
     ) -> None:
         node = ModelArkAssetLibrary(name="LIB")
-        node._apply_fetched_library(_library_payload([_item("a1", "Alice")]))
+        _fetch_and_pick(node, [_item("a1", "Alice")], "Alice")
         assert node.get_parameter_value("asset_id") == "a1"
 
         node._apply_fetched_library(_library_payload([_item("a1", "Alicia")]))
@@ -168,7 +179,7 @@ class TestAssetReconciliation:
     ) -> None:
         """A selection missing from this fetch may just be filtered or paginated out, not deleted."""
         node = ModelArkAssetLibrary(name="LIB")
-        node._apply_fetched_library(_library_payload([_item("a1", "Alice")]))
+        _fetch_and_pick(node, [_item("a1", "Alice")], "Alice")
         assert node.get_parameter_value("asset_id") == "a1"
 
         node._apply_fetched_library(_library_payload([_item("a2", "Bob")]))
@@ -267,6 +278,13 @@ class TestStaleLookupAfterReopen:
     def test_repicking_the_unchanged_label_keeps_the_id(self, credentials: None, stub_fetches: dict[str, int]) -> None:
         """A set that doesn't actually change the label must not look like an unresolvable pick."""
         node = ModelArkAssetLibrary(name="LIB")
+        # A saved workflow restores the dropdown's choices along with its value.
+        asset_param = node.get_parameter_by_name("asset")
+        assert asset_param is not None
+        asset_param.find_elements_by_type(asset_library_module.Options)[0].choices = [
+            asset_library_module._NO_ASSETS_LABEL,
+            "Alice · Image · Active",
+        ]
         node.set_parameter_value("asset", "Alice · Image · Active", initial_setup=True)
         node.set_parameter_value("asset_id", "a1", initial_setup=True)
         node.set_parameter_value("asset_kind", "Image", initial_setup=True)
@@ -285,7 +303,7 @@ class TestOutputs:
 
     def test_output_reference_is_registered_and_byok(self, credentials: None, stub_fetches: dict[str, int]) -> None:
         node = ModelArkAssetLibrary(name="LIB")
-        node._apply_fetched_library(_library_payload([_item("a1", "Alice", asset_type="Video")]))
+        _fetch_and_pick(node, [_item("a1", "Alice", asset_type="Video")], "Alice")
 
         ref, asset_id = node._build_outputs()
         assert asset_id == "a1"
@@ -298,7 +316,7 @@ class TestOutputs:
 class TestDeleteConfirmation:
     def test_first_click_arms_but_does_not_delete(self, credentials: None, stub_fetches: dict[str, int]) -> None:
         node = ModelArkAssetLibrary(name="LIB")
-        node._apply_fetched_library(_library_payload([_item("a1", "Alice")]))
+        _fetch_and_pick(node, [_item("a1", "Alice")], "Alice")
 
         node._on_delete_clicked(None, None)  # type: ignore[arg-type]
 
@@ -309,7 +327,7 @@ class TestDeleteConfirmation:
 
     def test_second_click_while_armed_deletes(self, credentials: None, stub_fetches: dict[str, int]) -> None:
         node = ModelArkAssetLibrary(name="LIB")
-        node._apply_fetched_library(_library_payload([_item("a1", "Alice")]))
+        _fetch_and_pick(node, [_item("a1", "Alice")], "Alice")
 
         node._on_delete_clicked(None, None)  # type: ignore[arg-type]
         node._on_delete_clicked(None, None)  # type: ignore[arg-type]
@@ -320,7 +338,7 @@ class TestDeleteConfirmation:
 
     def test_armed_state_disarms_on_selection_change(self, credentials: None, stub_fetches: dict[str, int]) -> None:
         node = ModelArkAssetLibrary(name="LIB")
-        node._apply_fetched_library(_library_payload([_item("a1", "Alice"), _item("a2", "Bob")]))
+        _fetch_and_pick(node, [_item("a1", "Alice"), _item("a2", "Bob")], "Alice")
 
         node._on_delete_clicked(None, None)  # type: ignore[arg-type]
         assert node._delete_armed is True
@@ -342,7 +360,7 @@ class TestDeleteConfirmation:
         self, credentials: None, stub_fetches: dict[str, int], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         node = ModelArkAssetLibrary(name="LIB")
-        node._apply_fetched_library(_library_payload([_item("a1", "Alice")]))
+        _fetch_and_pick(node, [_item("a1", "Alice")], "Alice")
 
         def _library_after_delete(**_kwargs: Any) -> tuple[dict[str, Any], None]:
             stub_fetches["library"] += 1
@@ -363,7 +381,7 @@ class TestDeleteConfirmation:
         self, credentials: None, stub_fetches: dict[str, int], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         node = ModelArkAssetLibrary(name="LIB")
-        node._apply_fetched_library(_library_payload([_item("a1", "Alice")]))
+        _fetch_and_pick(node, [_item("a1", "Alice")], "Alice")
 
         monkeypatch.setattr(
             asset_library_module, "delete_modelark_asset", lambda _asset_id, **_kwargs: "server says no"
@@ -384,7 +402,7 @@ class TestDeleteConfirmation:
     ) -> None:
         node = ModelArkAssetLibrary(name="LIB")
         node.set_parameter_value("group_type", "Real people")
-        node._apply_fetched_library(_library_payload([_item("a1", "Alice")]))
+        _fetch_and_pick(node, [_item("a1", "Alice")], "Alice")
 
         node._on_delete_clicked(None, None)  # type: ignore[arg-type]
 
@@ -396,7 +414,7 @@ class TestDeleteConfirmation:
         self, credentials: None, stub_fetches: dict[str, int]
     ) -> None:
         node = ModelArkAssetLibrary(name="LIB")
-        node._apply_fetched_library(_library_payload([_item("a1", "Alice")]))
+        _fetch_and_pick(node, [_item("a1", "Alice")], "Alice")
 
         node._on_delete_clicked(None, None)  # type: ignore[arg-type]
 

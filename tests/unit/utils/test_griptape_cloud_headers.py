@@ -33,6 +33,7 @@ LIBRARY_ROOT = Path(__file__).parents[3] / "griptape_nodes_library"
 # dict, which is invisible on the wire and caught by no other test.
 # `llm/models.py` hands the dict to the OpenAI client as `default_headers` for Griptape Cloud chat.
 CLOUD_HEADER_CALLS = {
+    ("assets/modelark_library_client.py", "_modelark_headers"): (False,),
     ("llm/image_generation.py", "_generate_griptape_cloud"): (True,),
     ("llm/models.py", "build_model"): (True,),
     ("proxy/griptape_proxy_node.py", "_fetch_generation_result"): (False,),
