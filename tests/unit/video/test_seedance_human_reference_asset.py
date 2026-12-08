@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from PIL import Image
 
+import griptape_nodes_library.assets.modelark_library_client as modelark_client
 import griptape_nodes_library.video.seedance_human_reference_asset as asset_module
 from griptape_nodes_library.assets import get_provider_asset_byok, get_provider_asset_group
 from griptape_nodes_library.proxy.provider_asset_access import ProviderAssetAccess, ProviderAssetAccessOutcome
@@ -151,9 +152,9 @@ class TestByokGroupFetchTiming:
         def _fail_if_called(*_args: Any, **_kwargs: Any) -> None:
             pytest.fail("loading a saved workflow with the toggle on must not touch the network")
 
-        monkeypatch.setattr(asset_module, "resolve_auth_info", _fail_if_called)
-        monkeypatch.setattr(asset_module, "resolve_proxy_credential", _fail_if_called)
-        monkeypatch.setattr(asset_module.httpx, "get", _fail_if_called)
+        monkeypatch.setattr(modelark_client, "resolve_auth_info", _fail_if_called)
+        monkeypatch.setattr(modelark_client, "resolve_proxy_credential", _fail_if_called)
+        monkeypatch.setattr(modelark_client.httpx, "get", _fail_if_called)
 
         node = SeedanceHumanReferenceAsset(name="HRA")
 
@@ -322,9 +323,9 @@ class TestSavedWorkflowCompat:
         def _fail_if_called(*_args: Any, **_kwargs: Any) -> None:
             pytest.fail("loading an old saved workflow must not touch the network")
 
-        monkeypatch.setattr(asset_module, "resolve_auth_info", _fail_if_called)
-        monkeypatch.setattr(asset_module, "resolve_proxy_credential", _fail_if_called)
-        monkeypatch.setattr(asset_module.httpx, "get", _fail_if_called)
+        monkeypatch.setattr(modelark_client, "resolve_auth_info", _fail_if_called)
+        monkeypatch.setattr(modelark_client, "resolve_proxy_credential", _fail_if_called)
+        monkeypatch.setattr(modelark_client.httpx, "get", _fail_if_called)
 
         node = SeedanceHumanReferenceAsset(name="HRA")
         node.set_parameter_value("asset_kind", "Video", initial_setup=True)

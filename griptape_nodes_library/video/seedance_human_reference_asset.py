@@ -7,9 +7,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
 
-import httpx
 from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
 from griptape.artifacts.audio_url_artifact import AudioUrlArtifact
 from griptape.artifacts.url_artifact import UrlArtifact
@@ -38,18 +36,19 @@ from griptape_nodes_library.assets import (
     create_provider_asset_reference,
     reference_type_name_for_kind,
 )
+from griptape_nodes_library.assets.modelark_library_client import (
+    disambiguate_labels,
+    fetch_modelark_groups,
+    find_label_by_id,
+)
 from griptape_nodes_library.media import MediaKind, coerce_media_url_or_data_uri
 from griptape_nodes_library.proxy.provider_asset_access import (
     ProviderAssetAccess,
     ProviderAssetAccessOutcome,
     check_provider_asset_access,
-    missing_proxy_credential_message,
-    resolve_proxy_base,
-    resolve_proxy_credential,
 )
 from griptape_nodes_library.proxy.proxy_api_key_providers import BYTEPLUS_MODELARK_ASSETS
-from griptape_nodes_library.proxy.proxy_auth_provider_parameter import ProxyAuthProviderParameter, resolve_auth_info
-from griptape_nodes_library.utils.griptape_cloud_headers import build_griptape_cloud_headers
+from griptape_nodes_library.proxy.proxy_auth_provider_parameter import ProxyAuthProviderParameter
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -73,12 +72,9 @@ _MODERATION_CHOICES = [ASSET_MODERATION_DEFAULT, ASSET_MODERATION_SKIP]
 # Unconfirmed: no documented BytePlus guide page for real-person verification was found during
 # Phase 0; this is the ModelArk console itself, where the QR verification flow lives.
 _VERIFY_REAL_PERSON_URL = "https://console.byteplus.com/ark/region:ark+ap-southeast-1/"
-_GROUPS_FETCH_TIMEOUT_SECONDS = 30.0
 # (group_id, group_type) for the sentinel choice: no group, a fresh AIGC one is found-or-created
 # at registration time.
 _SENTINEL_GROUP = ("", ASSET_GROUP_TYPE_AIGC)
-# Trailing characters of a group_id used to disambiguate two groups that share a display name.
-_DISAMBIGUATION_ID_CHARS = 5
 
 # ModelArk media limits for BYOK asset registration (see the plan's Current state section).
 # Duration isn't checked here: ModelArk rejects a bad duration itself, and the proxy already
@@ -555,24 +551,15 @@ class SeedanceHumanReferenceAsset(DataNode):
         return f"{kind_prefix}: {item.get('name') or item.get('group_id')}"
 
     def _build_group_choices(self, items: list[dict[str, Any]]) -> tuple[list[str], dict[str, tuple[str, str]]]:
-        """Build dropdown choices and a ``{label: (group_id, group_type)}`` lookup.
-
-        A name shared by two groups gets a short id suffix on *both* entries, so the map never
-        collides and which one looks "plain" never depends on fetch order.
-        """
-        base_labels = [self._group_label(item) for item in items]
-        counts: dict[str, int] = {}
-        for label in base_labels:
-            counts[label] = counts.get(label, 0) + 1
-
-        choices = [_NEW_VIRTUAL_GROUP_LABEL]
-        lookup: dict[str, tuple[str, str]] = {_NEW_VIRTUAL_GROUP_LABEL: _SENTINEL_GROUP}
-        for item, base_label in zip(items, base_labels, strict=True):
-            group_id = str(item.get("group_id") or "")
-            group_type = item.get("group_type") or ASSET_GROUP_TYPE_AIGC
-            label = base_label if counts[base_label] == 1 else f"{base_label} (…{group_id[-_DISAMBIGUATION_ID_CHARS:]})"
-            choices.append(label)
-            lookup[label] = (group_id, group_type)
+        """Build dropdown choices and a ``{label: (group_id, group_type)}`` lookup."""
+        labels, lookup = disambiguate_labels(
+            items,
+            label_fn=self._group_label,
+            id_fn=lambda item: str(item.get("group_id") or ""),
+            extra_fn=lambda item: item.get("group_type") or ASSET_GROUP_TYPE_AIGC,
+        )
+        choices = [_NEW_VIRTUAL_GROUP_LABEL, *labels]
+        lookup = {_NEW_VIRTUAL_GROUP_LABEL: _SENTINEL_GROUP, **lookup}
         return choices, lookup
 
     def _apply_fetched_groups(self, items: list[dict[str, Any]]) -> None:
@@ -592,7 +579,7 @@ class SeedanceHumanReferenceAsset(DataNode):
             default_label = _NEW_VIRTUAL_GROUP_LABEL
             self._clear_group_badge()
         else:
-            matching_label = next((label for label, (gid, _gt) in lookup.items() if gid == saved_group_id), None)
+            matching_label = find_label_by_id(lookup, saved_group_id)
             if matching_label is not None:
                 default_label = matching_label
                 self._clear_group_badge()
@@ -614,32 +601,10 @@ class SeedanceHumanReferenceAsset(DataNode):
         failed request shows as a badge on `group`, leaving whatever choices/selection were
         already there untouched -- never as an exception at edit time.
         """
-        try:
-            auth_info = resolve_auth_info(BYTEPLUS_MODELARK_ASSETS)
-        except Exception as e:
-            self._set_group_badge(str(e), variant="warning")
+        items, error = fetch_modelark_groups()
+        if error is not None:
+            self._set_group_badge(error, variant="warning")
             return
-
-        credential = resolve_proxy_credential()
-        if not credential.value:
-            self._set_group_badge(
-                missing_proxy_credential_message(credential, attempted="list ModelArk asset groups"),
-                variant="warning",
-            )
-            return
-
-        url = urljoin(resolve_proxy_base(), "assets/groups")
-        headers = build_griptape_cloud_headers(credential.value, attribution=False)
-        headers["X-GTC-PROXY-AUTH-INFO"] = auth_info
-        try:
-            response = httpx.get(url, headers=headers, timeout=_GROUPS_FETCH_TIMEOUT_SECONDS)
-            response.raise_for_status()
-            data = response.json()
-        except Exception as e:
-            self._set_group_badge(f"Could not list ModelArk asset groups: {e}", variant="warning")
-            return
-
-        items = data.get("items") if isinstance(data, dict) else None
         self._apply_fetched_groups(items or [])
 
     def _on_groups_refresh_clicked(self, _button: Any, _details: Any) -> None:
