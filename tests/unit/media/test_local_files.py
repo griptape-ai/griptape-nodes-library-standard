@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -87,10 +88,31 @@ def test_non_string_location_returns_the_fallback(fallback: str | None, expected
     [
         ("https://x/a.mp4", True),
         ("file://host/a.mp4", True),
-        ("/abs/a.mp4", True),
         ("relative/a.mp4", False),
         ("ftp://x/a.mp4", False),
     ],
 )
 def test_validate_url(url: str, *, valid: bool) -> None:
     assert validate_url(url) is valid
+
+
+def test_validate_url_accepts_an_absolute_path(tmp_path: Path) -> None:
+    assert validate_url(str(tmp_path / "a.mp4")) is True
+
+
+@pytest.mark.usefixtures("resolve_to_abs")
+def test_refresh_sends_an_http_url_to_the_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = _capture_requests(monkeypatch)
+    assert browser_url("http://localhost:1/a.png") == "http://localhost:1/a.png"
+    assert sent == []
+    browser_url("http://localhost:1/a.png", refresh=True)
+    assert sent == ["/abs/clip.wav"]
+    assert browser_url("data:image/png;base64,AAAA", refresh=True) == "data:image/png;base64,AAAA"
+
+
+@pytest.mark.usefixtures("resolve_to_abs")
+def test_file_uri_reaches_the_engine_undecoded(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    sent = _capture_requests(monkeypatch)
+    uri = (tmp_path / "photo{1.png").as_uri()
+    browser_url(uri)
+    assert sent == [uri]

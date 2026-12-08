@@ -42,11 +42,14 @@ def browser_url(
     fallback: str | None = None,
     node_name: str | None = None,
     warn: bool = True,
+    refresh: bool = False,
 ) -> str:
     """Return a URL a widget in the browser can load for a file path, macro path, or URL.
 
-    http, https, and data URLs pass through unchanged. A macro path goes to the static server as it
-    is, so the engine resolves it for the request's workflow; any other path is resolved first.
+    http, https, and data URLs pass through unchanged, unless `refresh` is set. Then an http(s) URL
+    goes to the static server like a path, so a saved URL gets the current port and a Cloud asset
+    gets signed. A `file://` URI and a macro path go to the static server as they
+    are, so the engine resolves them for the request's workflow; any other path is resolved first.
     When the static server gives no URL, returns `fallback`, or `location` itself when no fallback
     is given, and logs rather than raising. `node_name` names the node in the log message; pass
     `warn=False` to log at debug level, for callers that look up many files at once.
@@ -55,7 +58,9 @@ def browser_url(
     """
     if not isinstance(location, str):
         return "" if fallback is None else fallback
-    if not location or location.startswith(BROWSER_URL_PREFIXES):
+    if not location or location.startswith("data:"):
+        return location
+    if location.startswith(BROWSER_URL_PREFIXES) and not refresh:
         return location
     default = location if fallback is None else fallback
     log = logger.warning if warn else logger.debug
@@ -74,7 +79,10 @@ def browser_url(
 
 
 def _static_server_path(location: str) -> str:
-    """Return the path to hand the static server: a macro path as it is, anything else resolved."""
+    """Return the path to hand the static server: a macro path or file URI as it is, anything else resolved."""
+    # File.resolve() decodes a file URI, so an encoded "{" would then parse as a macro.
+    if location.startswith("file://"):
+        return location
     try:
         if ParsedMacro(location).get_variables():
             return location

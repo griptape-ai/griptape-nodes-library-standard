@@ -1,6 +1,7 @@
 """Tests for SelectFromGrid's preview URL resolution."""
 
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from griptape_nodes.retained_mode.events.artifact_events import (
@@ -8,6 +9,7 @@ from griptape_nodes.retained_mode.events.artifact_events import (
     GetPreviewForArtifactResultFailure,
     GetPreviewForArtifactResultSuccess,
 )
+from griptape_nodes.retained_mode.events.static_file_events import CreateStaticFileDownloadUrlFromPathResultSuccess
 
 from griptape_nodes_library.lists.select_from_grid import SelectFromGrid
 
@@ -102,3 +104,24 @@ class TestImageItemFullUrl:
             item = await node._serialize_image_item_async("http://h/a.png")
 
         assert "full_url" not in item
+
+    @pytest.mark.asyncio
+    async def test_unservable_preview_shows_the_original(self, node: SelectFromGrid) -> None:
+        """When the engine rejects the preview but serves the original, the grid shows the original's URL."""
+        preview = GetPreviewForArtifactResultSuccess(paths_to_preview="/previews/photo.webp", result_details="ok")
+
+        success = CreateStaticFileDownloadUrlFromPathResultSuccess.__new__(
+            CreateStaticFileDownloadUrlFromPathResultSuccess
+        )
+        success.url = "http://h/original.png"
+        # The first lookup is for the preview, the second for the original.
+        handle = MagicMock(side_effect=[SimpleNamespace(result_details="no"), success])
+
+        with (
+            patch(_AHANDLE_TARGET, new=AsyncMock(return_value=preview)),
+            patch("griptape_nodes_library.media.local_files.GriptapeNodes.handle_request", new=handle),
+            patch("griptape_nodes_library.media.local_files.File.resolve", lambda self: "/abs/photo.png"),  # noqa: ARG005
+        ):
+            url = await node._resolve_image_url_async("/images/photo.png")
+
+        assert url == "http://h/original.png"

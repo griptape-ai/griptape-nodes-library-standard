@@ -277,7 +277,7 @@ class CropVideo(BaseVideoProcessor):
             vw = existing.get("video_width") or 0
             vh = existing.get("video_height") or 0
             total_frames = existing.get("total_frames") or 0
-        url = browser_url(path, fallback="", node_name=self.name)
+        url = browser_url(path, fallback="", node_name=self.name, refresh=True)
         new_dict = {
             **existing,
             "video_url": url,

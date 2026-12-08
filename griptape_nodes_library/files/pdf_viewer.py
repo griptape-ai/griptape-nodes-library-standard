@@ -80,4 +80,4 @@ class PdfViewerMixin(BaseNode):
 
     def _static_url(self, path: str) -> str:
         """Return the static server's URL for a file, or an empty string when there is none."""
-        return browser_url(path, fallback="", node_name=self.name)
+        return browser_url(path, fallback="", node_name=self.name, refresh=True)
