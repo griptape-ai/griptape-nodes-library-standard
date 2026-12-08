@@ -378,24 +378,6 @@
                 "provider_model_id": "o4-mini",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               },
-              "gtc_o3": {
-                "display_name": "o3",
-                "family": "o-series",
-                "provider_model_id": "o3",
-                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
-              },
-              "gtc_o3_mini": {
-                "display_name": "o3 mini",
-                "family": "o-series",
-                "provider_model_id": "o3-mini",
-                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
-              },
-              "gtc_o1": {
-                "display_name": "o1",
-                "family": "o-series",
-                "provider_model_id": "o1",
-                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
-              },
               "gtc_gpt_image_1": {
                 "display_name": "GPT Image 1",
                 "family": "GPT Image",
@@ -2285,9 +2267,6 @@
               "gtc_gpt_4_1_nano",
               "gtc_gpt_4o",
               "gtc_o4_mini",
-              "gtc_o3",
-              "gtc_o3_mini",
-              "gtc_o1",
               "gtc_ergo_1_0",
               "gtc_deepseek_v3",
               "gtc_deepseek_r1",
@@ -3350,6 +3329,9 @@
         "display_name": "Kling Video Extension",
         "icon": "Sparkles",
         "group": "create",
+        "deprecation": {
+          "deprecation_message": "Kling no longer serves video extension through Griptape Cloud, so this node can no longer run. To extend a clip, use LTX Video Extend, or Kling Omni Video Generation with the clip as a reference video."
+        },
         "tags": [
           "video",
           "extend",
@@ -4771,9 +4753,6 @@
               "gtc_gpt_4_1_nano",
               "gtc_gpt_4o",
               "gtc_o4_mini",
-              "gtc_o3",
-              "gtc_o3_mini",
-              "gtc_o1",
               "gtc_ergo_1_0",
               "gtc_deepseek_v3",
               "gtc_deepseek_r1",
@@ -4961,11 +4940,7 @@
               "gtc_gpt_4_1",
               "gtc_gpt_4_1_mini",
               "gtc_gpt_4_1_nano",
-              "gtc_gpt_4o",
-              "gtc_o4_mini",
-              "gtc_o3",
-              "gtc_o3_mini",
-              "gtc_o1"
+              "gtc_gpt_4o"
             ]
           }
         ]
@@ -5062,8 +5037,7 @@
               "gtc_gpt_4_1_mini",
               "gtc_gpt_4_1_nano",
               "gtc_gpt_4o",
-              "gtc_o4_mini",
-              "gtc_o3"
+              "gtc_o4_mini"
             ]
           }
         ]
