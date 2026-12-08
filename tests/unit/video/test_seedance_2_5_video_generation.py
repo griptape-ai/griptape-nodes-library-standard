@@ -777,6 +777,7 @@ def test_griptape_account_node_rejects_a_byok_reference() -> None:
         node._validate_parameters(node._get_parameters())
 
 
+@pytest.mark.usefixtures("byteplus_asset_secrets")
 def test_byok_node_accepts_a_matching_byok_reference() -> None:
     node = Seedance25VideoGeneration(name="Seedance25")
     node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
@@ -795,6 +796,7 @@ def test_byok_node_accepts_a_matching_byok_reference() -> None:
     node._validate_parameters(node._get_parameters())
 
 
+@pytest.mark.usefixtures("byteplus_asset_secrets")
 def test_liveness_face_reference_requires_byok() -> None:
     node = Seedance25VideoGeneration(name="Seedance25")
     node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)

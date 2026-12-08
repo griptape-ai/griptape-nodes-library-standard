@@ -877,6 +877,7 @@ def test_griptape_account_node_rejects_a_byok_reference() -> None:
         node._validate_parameters(node._get_parameters())
 
 
+@pytest.mark.usefixtures("byteplus_asset_secrets")
 def test_byok_node_accepts_a_matching_byok_reference() -> None:
     node = Seedance20VideoGeneration(name="Seedance20")
     node.set_parameter_value("model_id", "Seedance 2.0")
@@ -896,6 +897,7 @@ def test_byok_node_accepts_a_matching_byok_reference() -> None:
     node._validate_parameters(node._get_parameters())
 
 
+@pytest.mark.usefixtures("byteplus_asset_secrets")
 def test_liveness_face_reference_requires_byok() -> None:
     node = Seedance20VideoGeneration(name="Seedance20")
     node.set_parameter_value("model_id", "Seedance 2.0")
@@ -1015,6 +1017,7 @@ def test_byok_refuses_an_unregistered_reference_when_auto_register_is_off() -> N
         node._validate_parameters(node._get_parameters())
 
 
+@pytest.mark.usefixtures("byteplus_asset_secrets")
 def test_byok_allows_an_unregistered_reference_when_auto_register_is_on() -> None:
     node = Seedance20VideoGeneration(name="Seedance20")
     node.set_parameter_value("model_id", "Seedance 2.0")

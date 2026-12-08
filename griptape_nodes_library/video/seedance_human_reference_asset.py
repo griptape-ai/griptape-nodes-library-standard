@@ -85,6 +85,9 @@ _VERIFY_REAL_PERSON_URL = "https://console.byteplus.com/ark/region:ark+ap-southe
 # (group_id, group_type) for the sentinel choice: no group, a fresh AIGC one is found-or-created
 # at registration time.
 _SENTINEL_GROUP = ("", ASSET_GROUP_TYPE_AIGC)
+# group_type of a pick the in-memory lookup could not resolve. Distinct from the sentinel's AIGC
+# so the run refuses it instead of registering into a fresh virtual group.
+_UNRESOLVED_GROUP_TYPE = ""
 
 # ModelArk media limits for BYOK asset registration. Duration isn't checked here: ModelArk
 # rejects a bad duration itself, and the proxy already surfaces that rejection as a
@@ -456,7 +459,7 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
         elif parameter.name == "group":
             current = (
                 self.get_parameter_value("group_id") or "",
-                self.get_parameter_value("group_type") or ASSET_GROUP_TYPE_AIGC,
+                self.get_parameter_value("group_type") or _UNRESOLVED_GROUP_TYPE,
             )
             resolved = resolve_picked_label(
                 self._group_lookup, value, previous_label=self._previous_group_label, current=current
@@ -466,7 +469,7 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
                 # before any refresh) and does not actually know what this label names -- keeping
                 # the previous id would silently register into the wrong group.
                 self.set_parameter_value("group_id", "")
-                self.set_parameter_value("group_type", "")
+                self.set_parameter_value("group_type", _UNRESOLVED_GROUP_TYPE)
                 self._set_group_badge("Refresh the list, then choose again.", variant="warning")
             else:
                 # Not cleared here: `_apply_fetched_groups` may have set this badge for its own
@@ -516,6 +519,12 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
             exceptions.append(ValueError(access.detail))
 
         if self._byok.is_user_auth_enabled():
+            if self.get_parameter_value("group_type") == _UNRESOLVED_GROUP_TYPE:
+                msg = (
+                    "The selected ModelArk group could not be matched to a group in your account. "
+                    "Refresh the group list, then pick the group again."
+                )
+                exceptions.append(ValueError(msg))
             violation = self._check_media_limits()
             if violation:
                 exceptions.append(ValueError(violation))

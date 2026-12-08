@@ -422,7 +422,7 @@ class TestSavedWorkflowCompat:
 
         # The old params kept their saved values.
         assert node.get_parameter_value("asset_kind") == "Video"
-        assert node.get_parameter_value("video") == "https://example.com/clip.mp4"
+        assert node.get_parameter_value("video").value == "https://example.com/clip.mp4"
 
         # Params that didn't exist before this change take their defaults.
         assert node.get_parameter_value("api_key_provider") is False
@@ -607,3 +607,42 @@ class TestGriptapeAccountRun:
         assert get_provider_asset_byok(ref) is False
         assert get_registered_asset_id(ref) is None
         assert ref.value == "https://example.com/portrait.png"
+
+
+class TestUnresolvedGroupPick:
+    """A group pick the stale lookup can't resolve must block the run, not register as virtual."""
+
+    def _pick_unresolvable_group(self) -> SeedanceHumanReferenceAsset:
+        node = SeedanceHumanReferenceAsset(name="HRA")
+        node.set_parameter_value("api_key_provider", value=True)
+        node.set_parameter_value("image", "https://example.com/portrait.png")
+        # A reopened workflow: the dropdown still lists the saved label, the lookup does not.
+        node._update_option_choices(
+            "group", ["New virtual portrait group", "Real person: Alice"], "New virtual portrait group"
+        )
+        node.set_parameter_value("group", "Real person: Alice")
+        return node
+
+    def test_unresolvable_pick_blocks_the_run(self, granted: dict[str, int], no_group_fetch: dict[str, int]) -> None:
+        node = self._pick_unresolvable_group()
+
+        exceptions = node.validate_before_node_run()
+
+        assert exceptions
+        assert "Refresh the group list, then pick the group again" in str(exceptions[0])
+
+    def test_re_picking_the_same_label_stays_unresolved(
+        self, granted: dict[str, int], no_group_fetch: dict[str, int]
+    ) -> None:
+        node = self._pick_unresolvable_group()
+
+        node.set_parameter_value("group", "Real person: Alice")
+
+        assert node.validate_before_node_run()
+
+    def test_sentinel_pick_does_not_block(self, granted: dict[str, int], no_group_fetch: dict[str, int]) -> None:
+        node = self._pick_unresolvable_group()
+
+        node.set_parameter_value("group", "New virtual portrait group")
+
+        assert node.validate_before_node_run() is None
