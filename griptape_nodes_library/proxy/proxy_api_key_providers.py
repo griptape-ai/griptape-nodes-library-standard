@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 __all__ = [
+    "BYTEPLUS_MODELARK_ASSETS",
     "ProxyApiKeyProviderConfig",
+    "ProxyAuthConfig",
+    "ProxyKeyPairProviderConfig",
     "get_proxy_api_key_provider_config",
 ]
 
@@ -19,6 +23,38 @@ class ProxyApiKeyProviderConfig:
     api_key_url: str
     secret_label: str = "API key"
     parameter_display_name: str = "API Key Provider"
+
+    @property
+    def secret_names(self) -> tuple[str, ...]:
+        return (self.api_key_name,)
+
+    def auth_info(self, values: dict[str, str]) -> str:
+        """The X-GTC-PROXY-AUTH-INFO header value: the API key itself."""
+        return values[self.api_key_name]
+
+
+@dataclass(frozen=True)
+class ProxyKeyPairProviderConfig:
+    """A BYOK provider authenticated with an access/secret key pair instead of one API key."""
+
+    provider_id: str
+    access_key_name: str
+    secret_key_name: str
+    provider_name: str
+    api_key_url: str
+    secret_label: str = "access key and secret key"
+    parameter_display_name: str = "API Key Provider"
+
+    @property
+    def secret_names(self) -> tuple[str, ...]:
+        return (self.access_key_name, self.secret_key_name)
+
+    def auth_info(self, values: dict[str, str]) -> str:
+        """The X-GTC-PROXY-AUTH-INFO header value: the pair as JSON, per the asset API contract."""
+        return json.dumps({"access_key": values[self.access_key_name], "secret_key": values[self.secret_key_name]})
+
+
+ProxyAuthConfig = ProxyApiKeyProviderConfig | ProxyKeyPairProviderConfig
 
 
 BLACK_FOREST_LABS = ProxyApiKeyProviderConfig(
@@ -56,8 +92,21 @@ DASHSCOPE = ProxyApiKeyProviderConfig(
 SEED = ProxyApiKeyProviderConfig(
     provider_id="bytedance_seed",
     api_key_name="SEED_API_KEY",
-    provider_name="ByteDance Seed",
-    api_key_url="https://seed.bytedance.com/",
+    provider_name="BytePlus ModelArk",
+    api_key_url="https://console.byteplus.com/ark/region:ark+ap-southeast-1/apiKey",
+)
+# ModelArk private-asset routes (groups/library/create) are AK/SK-signed, not API-key
+# authenticated, so BYOK asset access needs its own credential pair. provider_id has no
+# catalog/policy entry today -- this config is not registered in _NODE_PROVIDER_CONFIGS,
+# since the asset node isn't a GriptapeProxyNode / model-catalog node.
+BYTEPLUS_MODELARK_ASSETS = ProxyKeyPairProviderConfig(
+    provider_id="byteplus_ark_asset",
+    access_key_name="BYTEPLUS_ACCESS_KEY",
+    secret_key_name="BYTEPLUS_SECRET_KEY",
+    provider_name="BytePlus ModelArk",
+    # Unconfirmed: no documented BytePlus console path for an IAM AK/SK pair was found during
+    # Phase 0. Flagged as an open item for the PR.
+    api_key_url="https://console.byteplus.com/iam/keymanage/",
 )
 TOPAZ = ProxyApiKeyProviderConfig(
     provider_id="topaz",
