@@ -421,3 +421,114 @@ class TestDeleteConfirmation:
         message = node.get_message_by_name_or_element_id(asset_library_module._DELETE_REVERIFY_MESSAGE_NAME)
         assert message is not None
         assert message.authored_ui_options().get("hide") is True
+
+
+def _gallery(node: ModelArkAssetLibrary) -> dict[str, Any]:
+    return node.get_parameter_value("gallery")
+
+
+class TestGallery:
+    def test_gallery_is_empty_before_any_fetch(self, credentials: None, stub_fetches: dict[str, int]) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        assert _gallery(node)["items"] == []
+
+    def test_gallery_is_never_saved(self) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        gallery_param = node.get_parameter_by_name("gallery")
+        assert gallery_param is not None
+        assert gallery_param.serializable is False
+
+    def test_fetch_shows_one_labelled_cell_per_asset(self, credentials: None, stub_fetches: dict[str, int]) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        node._apply_fetched_library(
+            _library_payload(
+                [
+                    _item("a1", "Alice"),
+                    _item("v1", "Clip", asset_type="Video", status="Processing"),
+                    _item("s1", "Voice", asset_type="Audio"),
+                ]
+            )
+        )
+
+        assert _gallery(node)["items"] == [
+            {"type": "image", "url": "https://example.com/a1", "label": "Alice · Active"},
+            {"type": "video", "url": "https://example.com/v1", "label": "Clip · Processing"},
+            {"type": "audio", "url": "https://example.com/s1", "label": "Voice · Active"},
+        ]
+        assert _gallery(node)["selected_indices"] == []
+
+    def test_asset_without_a_preview_gets_a_text_card(self, credentials: None, stub_fetches: dict[str, int]) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        clip = _item("v1", "Clip", asset_type="Video")
+        clip["preview_url"] = None
+        node._apply_fetched_library(_library_payload([clip]))
+
+        assert _gallery(node)["items"] == [{"type": "text", "value": "Video · no preview", "label": "Clip · Active"}]
+
+    def test_unrecognized_type_is_left_out_like_the_dropdown(
+        self, credentials: None, stub_fetches: dict[str, int]
+    ) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        weird = _item("w1", "Weird", asset_type="Model3D")
+        node._apply_fetched_library(_library_payload([weird, _item("a1", "Alice")]))
+
+        assert [cell["label"] for cell in _gallery(node)["items"]] == ["Alice · Active"]
+
+    def test_picking_an_asset_highlights_its_cell(self, credentials: None, stub_fetches: dict[str, int]) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        _fetch_and_pick(node, [_item("a1", "Alice"), _item("a2", "Bob")], "Bob")
+
+        assert _gallery(node)["selected_indices"] == [1]
+
+    def test_filter_change_replaces_the_gallery_with_the_new_page(
+        self, credentials: None, stub_fetches: dict[str, int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        node._apply_fetched_library(_library_payload([_item("a1", "Alice")]))
+
+        monkeypatch.setattr(
+            asset_library_module,
+            "fetch_modelark_library",
+            lambda **_kwargs: (_library_payload([_item("a2", "Bob", status="Failed")]), None),
+        )
+        node.set_parameter_value("status", "All")
+
+        assert [cell["label"] for cell in _gallery(node)["items"]] == ["Bob · Failed"]
+
+    def test_failed_fetch_keeps_the_gallery_matching_the_dropdown(
+        self, credentials: None, stub_fetches: dict[str, int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        node._apply_fetched_library(_library_payload([_item("a1", "Alice")]))
+
+        monkeypatch.setattr(asset_library_module, "fetch_modelark_library", lambda **_kwargs: (None, "boom"))
+        node.set_parameter_value("page", 2)
+
+        assert [cell["label"] for cell in _gallery(node)["items"]] == ["Alice · Active"]
+        asset_param = node.get_parameter_by_name("asset")
+        assert asset_param is not None
+        badge = asset_param.get_badge()
+        assert badge is not None
+        assert "boom" in badge.message
+
+    def test_delete_drops_the_asset_even_when_the_refresh_fails(
+        self, credentials: None, stub_fetches: dict[str, int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        _fetch_and_pick(node, [_item("a1", "Alice"), _item("a2", "Bob")], "Alice")
+
+        monkeypatch.setattr(asset_library_module, "fetch_modelark_library", lambda **_kwargs: (None, "boom"))
+        node._on_delete_clicked(None, None)  # type: ignore[arg-type]
+        node._on_delete_clicked(None, None)  # type: ignore[arg-type]
+
+        assert [cell["label"] for cell in _gallery(node)["items"]] == ["Bob · Active"]
+        assert _gallery(node)["selected_indices"] == []
+
+    def test_layout_the_user_chose_survives_a_fetch(self, credentials: None, stub_fetches: dict[str, int]) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        node.set_parameter_value("gallery", {**_gallery(node), "columns": 2, "layout": "masonry"})
+
+        node._apply_fetched_library(_library_payload([_item("a1", "Alice")]))
+
+        assert _gallery(node)["columns"] == 2
+        assert _gallery(node)["layout"] == "masonry"

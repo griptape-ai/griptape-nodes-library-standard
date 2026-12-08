@@ -9,12 +9,14 @@ from griptape_nodes.exe_types.core_types import BadgeVariantType, Parameter, Par
 from griptape_nodes.exe_types.node_types import DataNode
 from griptape_nodes.exe_types.param_types.parameter_audio import ParameterAudio
 from griptape_nodes.exe_types.param_types.parameter_button import ParameterButton
+from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
 from griptape_nodes.exe_types.param_types.parameter_image import ParameterImage
 from griptape_nodes.exe_types.param_types.parameter_int import ParameterInt
 from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
 from griptape_nodes.exe_types.param_types.parameter_video import ParameterVideo
 from griptape_nodes.traits.button import Button, ButtonDetailsMessagePayload
 from griptape_nodes.traits.options import Options
+from griptape_nodes.traits.widget import Widget
 
 from griptape_nodes_library.assets import (
     ASSET_GROUP_TYPE_AIGC,
@@ -49,6 +51,14 @@ _KIND_TO_PREVIEW_PARAM: dict[str, str] = {
     ASSET_KIND_VIDEO: "preview_video",
     ASSET_KIND_AUDIO: "preview_audio",
 }
+
+# asset_kind -> the SelectFromGrid widget's cell type for that kind.
+_KIND_TO_GALLERY_TYPE: dict[str, str] = {
+    ASSET_KIND_IMAGE: "image",
+    ASSET_KIND_VIDEO: "video",
+    ASSET_KIND_AUDIO: "audio",
+}
+_GALLERY_COLUMNS = 4
 
 _GROUP_TYPE_CHOICES = ["Virtual portraits", "Real people"]
 _GROUP_TYPE_LABEL_TO_VALUE: dict[str, str] = {
@@ -144,6 +154,7 @@ class ModelArkAssetLibrary(DataNode):
 
         self._add_credentials_message()
         self._add_filter_parameters()
+        self._add_gallery_parameter()
         self._add_asset_parameter()
         self._add_preview_parameters()
         self._add_status_message()
@@ -257,6 +268,27 @@ class ModelArkAssetLibrary(DataNode):
             value="Click Refresh to list assets.",
         )
         self.add_node_element(self._page_message)
+
+    def _add_gallery_parameter(self) -> None:
+        # Not serializable: preview URLs are signed and expire, so a saved workflow rebuilds the
+        # gallery from a fresh fetch instead of restoring dead links.
+        self.add_parameter(
+            ParameterDict(
+                name="gallery",
+                default_value={
+                    "items": [],
+                    "selected_indices": [],
+                    "columns": _GALLERY_COLUMNS,
+                    "layout": "grid",
+                    "settings": {"selectable": False},
+                },
+                tooltip="The assets on the current page. Choose one in the Asset dropdown below.",
+                allowed_modes={ParameterMode.PROPERTY},
+                ui_options={"display_name": "Assets"},
+                traits={Widget(name="SelectFromGrid", library="Griptape Nodes Library")},
+                serializable=False,
+            )
+        )
 
     def _add_asset_parameter(self) -> None:
         self.add_parameter(
@@ -455,6 +487,7 @@ class ModelArkAssetLibrary(DataNode):
         asset_id = self.get_parameter_value("asset_id") or ""
         item = next((i for i in self._last_items if str(i.get("asset_id") or "") == asset_id), None)
         self._update_preview_and_status(item)
+        self._update_gallery()
         self._publish_asset_reference()
 
     def _group_type_value(self) -> str:
@@ -627,6 +660,7 @@ class ModelArkAssetLibrary(DataNode):
         self._update_output_type()
         item = next((i for i in items if str(i.get("asset_id") or "") == asset_id), None)
         self._update_preview_and_status(item)
+        self._update_gallery()
         self._publish_asset_reference()
 
     # --- preview / status -----------------------------------------------------------------------
@@ -661,6 +695,36 @@ class ModelArkAssetLibrary(DataNode):
         status = item.get("status") or "Unknown"
         moderation = item.get("moderation_strategy") or ASSET_MODERATION_DEFAULT
         self._status_message.value = f"Status: {status} · Moderation: {moderation}"
+
+    # --- gallery ---------------------------------------------------------------------------------
+
+    @staticmethod
+    def _gallery_item(item: dict[str, Any]) -> dict[str, Any]:
+        name = item.get("name") or item.get("asset_id")
+        status = item.get("status") or "Unknown"
+        label = f"{name} · {status}"
+        preview_url = item.get("preview_url")
+        if not preview_url:
+            return {"type": "text", "value": f"{item['asset_type']} · no preview", "label": label}
+        return {"type": _KIND_TO_GALLERY_TYPE[item["asset_type"]], "url": preview_url, "label": label}
+
+    def _update_gallery(self) -> None:
+        """Show one cell per listed asset on the current page, highlighting the selected one.
+
+        Lists the same assets as the Asset dropdown: an unrecognized type is left out of both.
+        """
+        recognized = [item for item in self._last_items if item.get("asset_type") in ASSET_KINDS]
+        asset_id = self.get_parameter_value("asset_id") or ""
+        selected = [i for i, item in enumerate(recognized) if asset_id and str(item.get("asset_id") or "") == asset_id]
+        current = self.get_parameter_value("gallery") or {}
+        self.set_parameter_value(
+            "gallery",
+            {
+                **current,
+                "items": [self._gallery_item(item) for item in recognized],
+                "selected_indices": selected,
+            },
+        )
 
     # --- badges -----------------------------------------------------------------------------------
 
@@ -742,10 +806,12 @@ class ModelArkAssetLibrary(DataNode):
         with self._suspend_refetch():
             self._update_option_choices("asset", [_NO_ASSETS_LABEL], _NO_ASSETS_LABEL)
         self._asset_lookup = {_NO_ASSETS_LABEL: _NO_ASSET_VALUE}
+        self._last_items = [i for i in self._last_items if str(i.get("asset_id") or "") != asset_id]
         self._clear_asset_badge()
         self._update_preview_visibility()
         self._update_output_type()
         self._update_preview_and_status(None)
+        self._update_gallery()
         self._publish_asset_reference()
 
         self._refresh_library(clear_selection=True)
