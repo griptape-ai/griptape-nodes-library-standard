@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
+import json
 import logging
 from collections.abc import Callable
 from contextlib import suppress
@@ -35,6 +37,8 @@ from griptape_nodes_library.assets import (
     ASSET_PROJECT_DEFAULT,
     create_byok_provider_asset_reference,
     create_provider_asset_reference,
+    create_registered_provider_asset_reference,
+    get_registered_asset_id,
     reference_type_name_for_kind,
 )
 from griptape_nodes_library.assets.modelark_library_client import (
@@ -48,9 +52,13 @@ from griptape_nodes_library.proxy.provider_asset_access import (
     ProviderAssetAccess,
     ProviderAssetAccessOutcome,
     check_provider_asset_access,
+    missing_proxy_credential_error,
+    resolve_proxy_base,
+    resolve_proxy_credential,
 )
 from griptape_nodes_library.proxy.proxy_api_key_providers import BYTEPLUS_MODELARK_ASSETS
 from griptape_nodes_library.proxy.proxy_auth_provider_parameter import ProxyAuthProviderParameter
+from griptape_nodes_library.video.seedance_common import PrivateAssetRegistrationMixin
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -141,27 +149,28 @@ def _audio_subtype(media_value: str) -> str | None:
     return Path(media_value).suffix.lower().lstrip(".") or None
 
 
-class SeedanceHumanReferenceAsset(DataNode):
+class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
     """Package media as a private-asset reference for Seedance human-reference inputs.
 
     Use this node for human-reference inputs (e.g. AIGC virtual-portrait images) that should be
     registered as provider private assets, rather than plugging media directly into a Seedance
     node's reference inputs.
 
-    Choose the asset kind (Image/Video/Audio) and supply the matching media. The node outputs a
-    provider-asset reference carrying that media and kind; connect it into the matching reference
-    input on a Seedance video generation node (Reference Images, Reference Videos, or Reference
-    Audio). That node registers the asset with the provider at generation time and references it
-    via `asset://{asset_id}`.
+    Choose the asset kind (Image/Video/Audio) and supply the matching media, then connect the
+    output into the matching reference input on a Seedance video generation node (Reference
+    Images, Reference Videos, or Reference Audio). On the Griptape account the output carries the
+    media, and the Seedance node registers it with the provider at generation time.
 
     On the Griptape account (the customer-account toggle off), access to the provider-asset
     feature is org-gated: if the configured API key cannot use the provider-asset APIs, this node
     shows an error and asks an admin to request access from Foundry.
 
-    Turning on the customer-account toggle registers into the customer's own ModelArk account
-    instead (reusable across generations, browsable/deletable there) and exposes the group,
-    project, name, and moderation strategy to register with; off, the node's params and
-    behaviour are unchanged from the Griptape-account path above.
+    Turning on the customer-account toggle exposes the group, project, name, and moderation
+    strategy, and running the node registers the media once into the customer's own ModelArk
+    account (reusable across generations, browsable/deletable there). The output is then the
+    registered `asset://{asset_id}` reference. A re-run with the same media and settings reuses
+    that asset instead of registering another; off, the node's params and behaviour are unchanged
+    from the Griptape-account path above.
 
     Inputs:
         - asset_kind (str): "Image", "Video", or "Audio" (default: Image)
@@ -250,9 +259,11 @@ class SeedanceHumanReferenceAsset(DataNode):
         # The "group" dropdown's own value just before the set now in progress, captured in
         # before_value_set; see resolve_picked_label.
         self._previous_group_label: str | None = None
+        self._proxy_base = resolve_proxy_base()
         self._byok = ProxyAuthProviderParameter(node=self, provider_config=BYTEPLUS_MODELARK_ASSETS)
         self._byok.add_parameters()
         self._add_byok_parameters()
+        self._add_registration_parameters()
         self._update_byok_visibility()
 
     def _add_byok_parameters(self) -> None:
@@ -334,6 +345,27 @@ class SeedanceHumanReferenceAsset(DataNode):
                 href=_VERIFY_REAL_PERSON_URL,
             )
         )
+
+    def _add_registration_parameters(self) -> None:
+        """Add the hidden record of the asset this node last registered under BYOK.
+
+        OUTPUT mode is what carries a value set during a run back from a worker, so the record
+        survives save/reopen whichever process ran the node.
+        """
+        for name, tooltip in (
+            ("registered_asset_id", "Internal: the ModelArk asset id this node last registered."),
+            ("registered_fingerprint", "Internal: the media and settings that asset was registered with."),
+        ):
+            self.add_parameter(
+                ParameterString(
+                    name=name,
+                    default_value="",
+                    tooltip=tooltip,
+                    allowed_modes={ParameterMode.PROPERTY, ParameterMode.OUTPUT},
+                    hide=True,
+                    hide_property=True,
+                )
+            )
 
     def _update_byok_visibility(self) -> None:
         """Show the customer-account-only params only while the toggle is on."""
@@ -570,13 +602,21 @@ class SeedanceHumanReferenceAsset(DataNode):
         self._asset_reference_param.type = reference_type
         self._asset_reference_param.output_type = reference_type
 
-    def _build_asset_reference(self) -> UrlArtifact | None:
-        """Build the reference from the current kind + media inputs (None if no media)."""
+    def _current_media(self) -> tuple[str, str | None]:
+        """(asset kind, coerced media value) for the current inputs; the value is None without media."""
         kind = self.get_parameter_value("asset_kind") or ASSET_KIND_IMAGE
         param_name, coerce_kind = _KIND_TO_PARAM.get(kind, _KIND_TO_PARAM[ASSET_KIND_IMAGE])
-
         media = self.get_parameter_value(param_name)
         media_value = coerce_media_url_or_data_uri(media, kind=coerce_kind) if media is not None else None
+        return kind, media_value or None
+
+    def _build_asset_reference(self) -> UrlArtifact | None:
+        """Build the reference from the current kind + media inputs (None if no media).
+
+        Under BYOK, once this node has registered the current media and settings, this is the
+        registered reference; until then it is the unregistered one `aprocess` registers.
+        """
+        kind, media_value = self._current_media()
         if not media_value:
             logger.info("%s: no %s media provided; asset_reference is None", self.name, kind)
             return None
@@ -584,6 +624,15 @@ class SeedanceHumanReferenceAsset(DataNode):
         if not self._byok.is_user_auth_enabled():
             return create_provider_asset_reference(value=media_value, asset_kind=kind)
 
+        registered_asset_id = self.get_parameter_value("registered_asset_id")
+        if registered_asset_id and self.get_parameter_value("registered_fingerprint") == self._fingerprint(
+            kind, media_value
+        ):
+            return create_registered_provider_asset_reference(registered_asset_id, kind)
+
+        return self._build_byok_reference(kind, media_value)
+
+    def _build_byok_reference(self, kind: str, media_value: str) -> UrlArtifact:
         return create_byok_provider_asset_reference(
             value=media_value,
             asset_kind=kind,
@@ -594,6 +643,22 @@ class SeedanceHumanReferenceAsset(DataNode):
             project_name=self._project_name_value(),
         )
 
+    def _fingerprint(self, kind: str, media_value: str) -> str:
+        """Digest of everything the BYOK registration payload is built from.
+
+        Any change to these must register a new asset; an unchanged set reuses the last one.
+        """
+        fields = {
+            "media": media_value,
+            "kind": kind,
+            "group_id": self.get_parameter_value("group_id") or "",
+            "group_type": self.get_parameter_value("group_type") or ASSET_GROUP_TYPE_AIGC,
+            "project_name": self._project_name_value(),
+            "name": self.get_parameter_value("name") or "",
+            "moderation": self.get_parameter_value("moderation") or ASSET_MODERATION_DEFAULT,
+        }
+        return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
     def _project_name_value(self) -> str:
         return self.get_parameter_value("project_name") or ASSET_PROJECT_DEFAULT
 
@@ -601,8 +666,41 @@ class SeedanceHumanReferenceAsset(DataNode):
         """Compute and publish the output so connected nodes update without a run."""
         self.publish_update_to_parameter("asset_reference", self._build_asset_reference())
 
-    def process(self) -> None:
-        self.parameter_output_values["asset_reference"] = self._build_asset_reference()
+    async def aprocess(self) -> None:
+        kind, media_value = self._current_media()
+        reference = self._build_asset_reference()
+        if (
+            media_value is None
+            or reference is None
+            or get_registered_asset_id(reference)
+            or not self._is_byok_enabled()
+        ):
+            self.parameter_output_values["asset_reference"] = reference
+            return
+
+        fingerprint = self._fingerprint(kind, media_value)
+        try:
+            asset_id = await self._register_provider_asset(reference, asset_kind=kind)
+        finally:
+            await self._cleanup_pending_asset_uploads()
+
+        self.set_parameter_value("registered_asset_id", asset_id)
+        self.set_parameter_value("registered_fingerprint", fingerprint)
+        self.parameter_output_values["asset_reference"] = create_registered_provider_asset_reference(asset_id, kind)
+
+    # --- Host contract for PrivateAssetRegistrationMixin -------------------------------------
+
+    def _is_byok_enabled(self) -> bool:
+        return self._byok.is_user_auth_enabled()
+
+    def _validate_api_key(self) -> str:
+        credential = resolve_proxy_credential()
+        if not credential.value:
+            raise missing_proxy_credential_error(credential, attempted=f"register {self.name}'s asset")
+        return credential.value
+
+    def _log(self, message: str) -> None:
+        logger.info(message)
 
     # --- ModelArk group listing (customer account only) --------------------------------------
 

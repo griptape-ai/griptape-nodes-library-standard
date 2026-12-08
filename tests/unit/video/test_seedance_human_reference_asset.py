@@ -6,12 +6,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from griptape_nodes.exe_types.core_types import NodeError
 from PIL import Image
 
 import griptape_nodes_library.assets.modelark_library_client as modelark_client
 import griptape_nodes_library.video.seedance_human_reference_asset as asset_module
-from griptape_nodes_library.assets import get_provider_asset_byok, get_provider_asset_group
+from griptape_nodes_library.assets import get_provider_asset_byok, get_provider_asset_group, get_registered_asset_id
 from griptape_nodes_library.proxy.provider_asset_access import ProviderAssetAccess, ProviderAssetAccessOutcome
+from griptape_nodes_library.video import seedance_common
 from griptape_nodes_library.video.seedance_human_reference_asset import SeedanceHumanReferenceAsset
 
 
@@ -434,3 +436,174 @@ class TestSavedWorkflowCompat:
         ref = node._build_asset_reference()
         assert ref is not None
         assert get_provider_asset_byok(ref) is False
+
+
+class _AssetResponse:
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self._payload = payload
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict[str, Any]:
+        return self._payload
+
+
+class _AssetRoutes:
+    """An `httpx.AsyncClient` stand-in for proxy/v2/assets, recording every request."""
+
+    calls: list[tuple[str, str, dict[str, Any] | None]] = []  # noqa: RUF012
+    poll_reply: dict[str, Any] = {}  # noqa: RUF012
+
+    async def __aenter__(self) -> _AssetRoutes:
+        return self
+
+    async def __aexit__(self, *_: Any) -> None:
+        return None
+
+    async def post(self, url: str, *, json: dict[str, Any], **_: Any) -> _AssetResponse:
+        type(self).calls.append(("POST", url, json))
+        return _AssetResponse({"provider_asset_id": f"prov-{len(type(self).calls)}"})
+
+    async def get(self, url: str, **_: Any) -> _AssetResponse:
+        type(self).calls.append(("GET", url, None))
+        return _AssetResponse(type(self).poll_reply)
+
+
+@pytest.fixture
+def asset_routes(monkeypatch: pytest.MonkeyPatch, no_group_fetch: dict[str, int]) -> type[_AssetRoutes]:
+    """Mock the asset routes and every credential the registration resolves."""
+
+    async def _headers(token: str, *, attribution: bool) -> dict[str, str]:  # noqa: ARG001
+        return {"Authorization": f"Bearer {token}"}
+
+    monkeypatch.setattr(_AssetRoutes, "calls", [])
+    monkeypatch.setattr(_AssetRoutes, "poll_reply", {"status": "ACTIVE", "asset_id": "asset-1"})
+    monkeypatch.setattr(seedance_common.httpx, "AsyncClient", _AssetRoutes)
+    monkeypatch.setattr(seedance_common, "build_griptape_cloud_headers_async", _headers)
+    monkeypatch.setattr(seedance_common, "resolve_auth_info", lambda _config: "ak-sk")
+    monkeypatch.setattr(SeedanceHumanReferenceAsset, "_validate_api_key", lambda _self: "tok")
+    return _AssetRoutes
+
+
+def _byok_node() -> SeedanceHumanReferenceAsset:
+    node = SeedanceHumanReferenceAsset(name="HRA")
+    node.set_parameter_value("api_key_provider", value=True)
+    node.set_parameter_value("image", "https://example.com/portrait.png")
+    node.set_parameter_value("name", "Hero")
+    return node
+
+
+def _posts(routes: type[_AssetRoutes]) -> list[dict[str, Any] | None]:
+    return [body for method, _url, body in routes.calls if method == "POST"]
+
+
+class TestByokRegistersOnRun:
+    """Under BYOK the node registers its media once and outputs the registered reference."""
+
+    @pytest.mark.asyncio
+    async def test_run_registers_and_outputs_the_registered_reference(self, asset_routes: type[_AssetRoutes]) -> None:
+        node = _byok_node()
+        node.set_parameter_value("project_name", "studio-b")
+
+        await node.aprocess()
+
+        assert _posts(asset_routes) == [
+            {
+                "url": "https://example.com/portrait.png",
+                "provider": "byteplus_ark",
+                "provider_body": {"asset_type": "Image", "moderation": {"Strategy": "Default"}},
+                "group_type": "AIGC",
+                "project_name": "studio-b",
+                "name": "Hero",
+            }
+        ]
+        ref = node.parameter_output_values["asset_reference"]
+        assert get_registered_asset_id(ref) == "asset-1"
+        assert ref.value == "asset://asset-1"
+        assert get_provider_asset_byok(ref) is True
+        assert node.get_parameter_value("registered_asset_id") == "asset-1"
+
+    @pytest.mark.asyncio
+    async def test_unchanged_rerun_reuses_the_asset_without_calling_the_api(
+        self, asset_routes: type[_AssetRoutes]
+    ) -> None:
+        node = _byok_node()
+        await node.aprocess()
+        asset_routes.calls.clear()
+
+        await node.aprocess()
+
+        assert asset_routes.calls == []
+        assert get_registered_asset_id(node.parameter_output_values["asset_reference"]) == "asset-1"
+
+    @pytest.mark.asyncio
+    async def test_reopened_workflow_reuses_the_saved_asset(self, asset_routes: type[_AssetRoutes]) -> None:
+        node = _byok_node()
+        await node.aprocess()
+        saved = {
+            name: node.get_parameter_value(name)
+            for name in ("api_key_provider", "image", "name", "registered_asset_id", "registered_fingerprint")
+        }
+        asset_routes.calls.clear()
+
+        reopened = SeedanceHumanReferenceAsset(name="HRA")
+        for name, value in saved.items():
+            reopened.set_parameter_value(name, value, initial_setup=True)
+        await reopened.aprocess()
+
+        assert asset_routes.calls == []
+        assert get_registered_asset_id(reopened.parameter_output_values["asset_reference"]) == "asset-1"
+
+    @pytest.mark.parametrize(
+        ("param_name", "value"),
+        [
+            ("image", "https://example.com/other.png"),
+            ("name", "Villain"),
+            ("project_name", "studio-b"),
+            ("moderation", "Skip"),
+            ("group_id", "group-9"),
+            ("group_type", "LivenessFace"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_changing_a_registration_input_registers_again(
+        self, asset_routes: type[_AssetRoutes], param_name: str, value: str
+    ) -> None:
+        node = _byok_node()
+        await node.aprocess()
+        asset_routes.poll_reply = {"status": "ACTIVE", "asset_id": "asset-2"}
+
+        node.set_parameter_value(param_name, value)
+        assert get_registered_asset_id(node._build_asset_reference()) is None
+        await node.aprocess()
+
+        assert len(_posts(asset_routes)) == 2  # noqa: PLR2004
+        assert get_registered_asset_id(node.parameter_output_values["asset_reference"]) == "asset-2"
+
+    @pytest.mark.asyncio
+    async def test_failed_registration_surfaces_modelark_details(self, asset_routes: type[_AssetRoutes]) -> None:
+        asset_routes.poll_reply = {"status": "FAILED", "status_detail": {"details": "Face not detected."}}
+        node = _byok_node()
+
+        with pytest.raises(NodeError, match="Face not detected"):
+            await node.aprocess()
+
+        assert node.get_parameter_value("registered_asset_id") == ""
+
+
+class TestGriptapeAccountRun:
+    @pytest.mark.asyncio
+    async def test_run_outputs_the_unregistered_reference_without_calling_the_api(
+        self, asset_routes: type[_AssetRoutes], granted: dict[str, int]
+    ) -> None:
+        node = SeedanceHumanReferenceAsset(name="HRA")
+        node.set_parameter_value("image", "https://example.com/portrait.png")
+
+        await node.aprocess()
+
+        assert asset_routes.calls == []
+        ref = node.parameter_output_values["asset_reference"]
+        assert get_provider_asset_byok(ref) is False
+        assert get_registered_asset_id(ref) is None
+        assert ref.value == "https://example.com/portrait.png"
