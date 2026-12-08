@@ -97,7 +97,7 @@ class TestByokToggleOff:
 
     def test_byok_params_are_hidden_by_default(self, granted: dict[str, int]) -> None:
         node = SeedanceHumanReferenceAsset(name="HRA")
-        for param_name in ("group", "name", "moderation", "verify_real_person"):
+        for param_name in ("group", "project_name", "name", "moderation", "verify_real_person"):
             param = node.get_parameter_by_name(param_name)
             assert param is not None
             assert param.ui_options.get("hide") is True
@@ -110,6 +110,42 @@ class TestByokToggleOff:
         assert ref is not None
         assert get_provider_asset_byok(ref) is False
         assert get_provider_asset_group(ref) == (None, "AIGC")
+
+
+class TestProjectName:
+    """project_name scopes the group picker and rides along in the built reference."""
+
+    def test_default_is_the_default_project(self, granted: dict[str, int]) -> None:
+        node = SeedanceHumanReferenceAsset(name="HRA")
+        assert node.get_parameter_value("project_name") == "default"
+
+    def test_refresh_groups_uses_the_selected_project(
+        self, granted: dict[str, int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: dict[str, Any] = {}
+
+        def _fetch_modelark_groups(*, project_name: str, **_kwargs: Any) -> tuple[list[Any], None]:
+            captured["project_name"] = project_name
+            return [], None
+
+        monkeypatch.setattr(asset_module, "fetch_modelark_groups", _fetch_modelark_groups)
+
+        node = SeedanceHumanReferenceAsset(name="HRA")
+        node.set_parameter_value("api_key_provider", value=True)
+        assert captured["project_name"] == "default"
+
+        node.set_parameter_value("project_name", "studio-b")
+        assert captured["project_name"] == "studio-b"
+
+    def test_built_byok_reference_carries_the_selected_project(self, granted: dict[str, int]) -> None:
+        node = SeedanceHumanReferenceAsset(name="HRA")
+        node.set_parameter_value("api_key_provider", value=True)
+        node.set_parameter_value("project_name", "studio-b")
+        node.set_parameter_value("image", "https://example.com/a.png")
+
+        ref = node._build_asset_reference()
+        assert ref is not None
+        assert ref.meta["project_name"] == "studio-b"
 
 
 class TestByokGroupFetchTiming:
@@ -125,7 +161,7 @@ class TestByokGroupFetchTiming:
         node.set_parameter_value("api_key_provider", value=True)
         assert no_group_fetch["n"] == 1
 
-        for param_name in ("group", "name", "moderation", "verify_real_person"):
+        for param_name in ("group", "project_name", "name", "moderation", "verify_real_person"):
             param = node.get_parameter_by_name(param_name)
             assert param is not None
             assert not param.ui_options.get("hide")

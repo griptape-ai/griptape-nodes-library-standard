@@ -32,6 +32,7 @@ from griptape_nodes_library.assets import (
     ASSET_KINDS,
     ASSET_MODERATION_DEFAULT,
     ASSET_MODERATION_SKIP,
+    ASSET_PROJECT_DEFAULT,
     create_byok_provider_asset_reference,
     create_provider_asset_reference,
     reference_type_name_for_kind,
@@ -66,7 +67,7 @@ _KIND_TO_PARAM: dict[str, tuple[str, MediaKind]] = {
 _ACCESS_BADGE_TITLE = "Provider-asset access required"
 
 # BYOK-only params, shown together and only while the customer-account toggle is on.
-_BYOK_ONLY_PARAMS = ("group", "name", "moderation", "verify_real_person")
+_BYOK_ONLY_PARAMS = ("group", "project_name", "name", "moderation", "verify_real_person")
 
 _NEW_VIRTUAL_GROUP_LABEL = "New virtual portrait group"
 _MODERATION_CHOICES = [ASSET_MODERATION_DEFAULT, ASSET_MODERATION_SKIP]
@@ -159,14 +160,14 @@ class SeedanceHumanReferenceAsset(DataNode):
 
     Turning on the customer-account toggle registers into the customer's own ModelArk account
     instead (reusable across generations, browsable/deletable there) and exposes the group,
-    name, and moderation strategy to register with; off, the node's params and behaviour are
-    unchanged from the Griptape-account path above.
+    project, name, and moderation strategy to register with; off, the node's params and
+    behaviour are unchanged from the Griptape-account path above.
 
     Inputs:
         - asset_kind (str): "Image", "Video", or "Audio" (default: Image)
         - image/video/audio: The reference media for the selected kind
         - api_key_provider (bool): use the customer's own ModelArk account (default: off)
-        - group, name, moderation: customer-account only
+        - group, project_name, name, moderation: customer-account only
 
     Outputs:
         - asset_reference: The packaged provider-asset reference
@@ -299,6 +300,15 @@ class SeedanceHumanReferenceAsset(DataNode):
         )
         self.add_parameter(
             ParameterString(
+                name="project_name",
+                default_value=ASSET_PROJECT_DEFAULT,
+                tooltip="The ModelArk project to register this asset into",
+                allowed_modes={ParameterMode.PROPERTY},
+                ui_options={"display_name": "Project"},
+            )
+        )
+        self.add_parameter(
+            ParameterString(
                 name="name",
                 default_value="",
                 tooltip="The ModelArk asset name to register this media under",
@@ -420,6 +430,9 @@ class SeedanceHumanReferenceAsset(DataNode):
                 group_id, group_type = resolved
                 self.set_parameter_value("group_id", group_id)
                 self.set_parameter_value("group_type", group_type)
+        elif parameter.name == "project_name":
+            # Groups are scoped to a project, so a different project needs a fresh group list.
+            self._refresh_groups()
         elif parameter.name == self._byok.parameter_name:
             self._update_byok_visibility()
             # The engine restores a saved value with initial_setup=True, which never calls
@@ -430,9 +443,16 @@ class SeedanceHumanReferenceAsset(DataNode):
 
         # Recompute the reference output reactively so a downstream node can preview it
         # without first running this node.
-        if parameter.name in ("asset_kind", "image", "video", "audio", "group", "name", "moderation") or (
-            parameter.name == self._byok.parameter_name
-        ):
+        if parameter.name in (
+            "asset_kind",
+            "image",
+            "video",
+            "audio",
+            "group",
+            "project_name",
+            "name",
+            "moderation",
+        ) or (parameter.name == self._byok.parameter_name):
             self._publish_asset_reference()
 
         return super().after_value_set(parameter, value)
@@ -558,7 +578,11 @@ class SeedanceHumanReferenceAsset(DataNode):
             group_type=self.get_parameter_value("group_type") or ASSET_GROUP_TYPE_AIGC,
             asset_name=self.get_parameter_value("name") or None,
             moderation=self.get_parameter_value("moderation") or ASSET_MODERATION_DEFAULT,
+            project_name=self._project_name_value(),
         )
+
+    def _project_name_value(self) -> str:
+        return self.get_parameter_value("project_name") or ASSET_PROJECT_DEFAULT
 
     def _publish_asset_reference(self) -> None:
         """Compute and publish the output so connected nodes update without a run."""
@@ -624,7 +648,7 @@ class SeedanceHumanReferenceAsset(DataNode):
         failed request shows as a badge on `group`, leaving whatever choices/selection were
         already there untouched -- never as an exception at edit time.
         """
-        items, error = fetch_modelark_groups()
+        items, error = fetch_modelark_groups(project_name=self._project_name_value())
         if error is not None:
             self._set_group_badge(error, variant="warning")
             return

@@ -32,13 +32,17 @@ Off (default): the Griptape account, unchanged from before this setting existed.
 
 A dropdown of your ModelArk asset groups, labelled "Real person: &lt;name&gt;" for a verified real-person group or "Virtual: &lt;name&gt;" for a virtual-portrait group, plus "New virtual portrait group" (the default: registers into a fresh AIGC group found-or-created at generation time). Refresh re-lists your groups; a group deleted since your last selection is flagged rather than silently swapped for the default, so media is never registered into the wrong group. A real-person group can only be created by verifying in the [ModelArk console](https://console.byteplus.com/ark/region:ark+ap-southeast-1/) -- there is no API for it.
 
+### Project (customer account only)
+
+The ModelArk project this asset registers into (default `default`). The group list is scoped to this project, so changing it refreshes Group.
+
 ### Name / Moderation (customer account only)
 
 `Name` is the asset's display name in your ModelArk account. `Moderation` is `Default` or `Skip`, passed through to ModelArk as-is.
 
 ### asset_reference
 
-The wrapped media and its kind (and, on the customer account, the group/name/moderation to register it with). It updates as soon as you change the kind, media, or any customer-account param, so downstream nodes can preview it without running this node.
+The wrapped media and its kind (and, on the customer account, the group/project/name/moderation to register it with). It updates as soon as you change the kind, media, or any customer-account param, so downstream nodes can preview it without running this node.
 
 ## Media limits (customer account only)
 
