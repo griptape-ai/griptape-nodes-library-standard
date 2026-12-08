@@ -61,7 +61,10 @@ from griptape_nodes_library.proxy.provider_asset_access import (
 from griptape_nodes_library.proxy.proxy_api_key_providers import BYTEPLUS_MODELARK_ASSETS
 from griptape_nodes_library.proxy.proxy_auth_provider_parameter import ProxyAuthProviderParameter
 from griptape_nodes_library.utils.secret_utils import get_secret
-from griptape_nodes_library.video.seedance_common import PrivateAssetRegistrationMixin
+from griptape_nodes_library.video.seedance_common import (
+    PrivateAssetRegistrationMixin,
+    normalize_audio_data_uri_subtype,
+)
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -631,7 +634,7 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
         size_violation = cls._check_byte_size_limit(media_value, max_bytes=_AUDIO_MAX_BYTES, label="audio")
         if size_violation:
             return size_violation
-        subtype = _audio_subtype(media_value)
+        subtype = _audio_subtype(normalize_audio_data_uri_subtype(media_value))
         if subtype is not None and subtype not in _AUDIO_ALLOWED_SUBTYPES:
             return f"ModelArk only accepts wav or mp3 audio assets; this file looks like {subtype}."
         return None

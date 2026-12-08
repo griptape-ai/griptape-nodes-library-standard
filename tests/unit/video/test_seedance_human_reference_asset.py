@@ -396,6 +396,17 @@ class TestMediaLimits:
         assert violation is not None
         assert "wav or mp3" in violation
 
+    @pytest.mark.parametrize("subtype", ["mpeg", "x-wav", "wave", "vnd.wave", "MPEG"])
+    def test_audio_data_uri_alias_subtypes_are_accepted(self, subtype: str) -> None:
+        data_uri = f"data:audio/{subtype};base64,{base64.b64encode(b'0' * 1024).decode()}"
+        assert SeedanceHumanReferenceAsset._check_audio_limits(data_uri) is None
+
+    def test_audio_data_uri_unaccepted_subtype_is_rejected(self) -> None:
+        data_uri = f"data:audio/ogg;base64,{base64.b64encode(b'0' * 1024).decode()}"
+        violation = SeedanceHumanReferenceAsset._check_audio_limits(data_uri)
+        assert violation is not None
+        assert "ogg" in violation
+
     def test_audio_wav_within_limits_is_fine(self, tmp_path: Path) -> None:
         audio_path = tmp_path / "small.wav"
         audio_path.write_bytes(b"0" * 1024)
