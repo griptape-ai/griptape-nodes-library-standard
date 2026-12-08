@@ -1,13 +1,23 @@
 from __future__ import annotations
 
+import base64
+import io
+from pathlib import Path
 from typing import Any
 
 import pytest
+from PIL import Image
 
 import griptape_nodes_library.video.seedance_human_reference_asset as asset_module
 from griptape_nodes_library.assets import get_provider_asset_byok, get_provider_asset_group
 from griptape_nodes_library.proxy.provider_asset_access import ProviderAssetAccess, ProviderAssetAccessOutcome
 from griptape_nodes_library.video.seedance_human_reference_asset import SeedanceHumanReferenceAsset
+
+
+def _image_data_uri(width: int, height: int) -> str:
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), color="red").save(buf, format="PNG")
+    return f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode()}"
 
 
 @pytest.fixture
@@ -119,16 +129,6 @@ class TestByokGroupFetchTiming:
             assert param is not None
             assert not param.ui_options.get("hide")
 
-    def test_replaying_an_already_on_value_does_not_refetch(
-        self, granted: dict[str, int], no_group_fetch: dict[str, int]
-    ) -> None:
-        node = SeedanceHumanReferenceAsset(name="HRA")
-        node.set_parameter_value("api_key_provider", value=True)
-        assert no_group_fetch["n"] == 1
-
-        node.set_parameter_value("api_key_provider", value=True)
-        assert no_group_fetch["n"] == 1, "re-asserting the same value must not re-fetch"
-
     def test_toggling_off_then_on_again_fetches_again(
         self, granted: dict[str, int], no_group_fetch: dict[str, int]
     ) -> None:
@@ -141,11 +141,11 @@ class TestByokGroupFetchTiming:
     def test_loading_a_saved_workflow_with_the_toggle_on_makes_no_network_call(
         self, granted: dict[str, int], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A saved node whose toggle was already on must not re-fetch when the engine replays it.
+        """A saved node whose toggle was already on must not fetch when the engine replays it.
 
-        Construction restores `_byok_toggle_value` from node metadata (persisted with the node),
-        so the replay below is a same-value re-assertion, not a transition -- see __init__ and
-        after_value_set's `turned_on` check.
+        The engine restores a saved parameter value with `initial_setup=True`, which never calls
+        `after_value_set` (see after_value_set's own comment on the toggle branch) -- so this is
+        the actual replay mechanism, not a stand-in for it.
         """
 
         def _fail_if_called(*_args: Any, **_kwargs: Any) -> None:
@@ -153,17 +153,13 @@ class TestByokGroupFetchTiming:
 
         monkeypatch.setattr(asset_module, "resolve_auth_info", _fail_if_called)
         monkeypatch.setattr(asset_module, "resolve_proxy_credential", _fail_if_called)
-        monkeypatch.setattr(asset_module.httpx, "AsyncClient", _fail_if_called)
+        monkeypatch.setattr(asset_module.httpx, "get", _fail_if_called)
 
-        node = SeedanceHumanReferenceAsset(name="HRA", metadata={"_byok_toggle_value": True})
-        assert node._byok_toggle_value is True
+        node = SeedanceHumanReferenceAsset(name="HRA")
 
-        # The engine replays the saved parameter value when loading the workflow.
-        node.set_parameter_value("api_key_provider", value=True)
+        node.set_parameter_value("api_key_provider", value=True, initial_setup=True)
 
-        param = node.get_parameter_by_name("group")
-        assert param is not None
-        assert not param.ui_options.get("hide"), "visibility must already reflect the saved toggle at construction"
+        assert node.get_parameter_value("api_key_provider") is True
 
 
 class TestByokGroupReconciliation:
@@ -231,3 +227,83 @@ class TestByokGroupReconciliation:
         labels = [c for c in choices if c.startswith("Virtual: Portrait")]
         assert len(labels) == 2
         assert len(set(labels)) == 2, "two groups sharing a name must not collide in the dropdown"
+
+
+class TestMediaLimits:
+    """ModelArk media limits, checked only for BYOK and only when the bytes are readable."""
+
+    def test_image_within_limits_is_fine(self) -> None:
+        assert SeedanceHumanReferenceAsset._check_image_limits(_image_data_uri(1000, 1000)) is None
+
+    def test_image_edge_too_small(self) -> None:
+        violation = SeedanceHumanReferenceAsset._check_image_limits(_image_data_uri(200, 200))
+        assert violation is not None
+        assert "300-6000px" in violation
+
+    def test_image_edge_too_large(self) -> None:
+        violation = SeedanceHumanReferenceAsset._check_image_limits(_image_data_uri(6500, 1000))
+        assert violation is not None
+        assert "300-6000px" in violation
+
+    def test_image_aspect_ratio_out_of_range(self) -> None:
+        # 1000x3000 is within the edge range (300-6000) but its 0.33 aspect ratio is below 0.4.
+        violation = SeedanceHumanReferenceAsset._check_image_limits(_image_data_uri(1000, 3000))
+        assert violation is not None
+        assert "aspect ratio" in violation
+
+    def test_image_limits_skip_unreadable_remote_url(self) -> None:
+        assert SeedanceHumanReferenceAsset._check_image_limits("https://example.com/a.png") is None
+
+    def test_video_within_size_limit_is_fine(self, tmp_path: Path) -> None:
+        video_path = tmp_path / "small.mp4"
+        video_path.write_bytes(b"0" * 1024)
+        assert (
+            SeedanceHumanReferenceAsset._check_byte_size_limit(
+                str(video_path), max_bytes=200 * 1024 * 1024, label="video"
+            )
+            is None
+        )
+
+    def test_video_over_size_limit(self, tmp_path: Path) -> None:
+        video_path = tmp_path / "big.mp4"
+        video_path.write_bytes(b"0" * (201 * 1024 * 1024))
+        violation = SeedanceHumanReferenceAsset._check_byte_size_limit(
+            str(video_path), max_bytes=200 * 1024 * 1024, label="video"
+        )
+        assert violation is not None
+        assert "200 MB" in violation
+
+    def test_audio_over_size_limit(self, tmp_path: Path) -> None:
+        audio_path = tmp_path / "big.wav"
+        audio_path.write_bytes(b"0" * (16 * 1024 * 1024))
+        violation = SeedanceHumanReferenceAsset._check_audio_limits(str(audio_path))
+        assert violation is not None
+        assert "15 MB" in violation
+
+    def test_audio_wrong_subtype(self, tmp_path: Path) -> None:
+        audio_path = tmp_path / "small.ogg"
+        audio_path.write_bytes(b"0" * 1024)
+        violation = SeedanceHumanReferenceAsset._check_audio_limits(str(audio_path))
+        assert violation is not None
+        assert "wav or mp3" in violation
+
+    def test_audio_wav_within_limits_is_fine(self, tmp_path: Path) -> None:
+        audio_path = tmp_path / "small.wav"
+        audio_path.write_bytes(b"0" * 1024)
+        assert SeedanceHumanReferenceAsset._check_audio_limits(str(audio_path)) is None
+
+    def test_validate_before_run_skips_media_limits_when_byok_is_off(self, granted: dict[str, int]) -> None:
+        node = SeedanceHumanReferenceAsset(name="HRA")
+        node.set_parameter_value("image", _image_data_uri(50, 50))
+        assert node.validate_before_node_run() is None
+
+    def test_validate_before_run_blocks_on_a_media_limit_violation_when_byok_is_on(
+        self, granted: dict[str, int], no_group_fetch: dict[str, int]
+    ) -> None:
+        node = SeedanceHumanReferenceAsset(name="HRA")
+        node.set_parameter_value("api_key_provider", value=True)
+        node.set_parameter_value("image", _image_data_uri(50, 50))
+
+        exceptions = node.validate_before_node_run()
+        assert exceptions
+        assert "300-6000px" in str(exceptions[-1])

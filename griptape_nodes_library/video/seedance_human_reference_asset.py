@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-import asyncio
+import base64
+import io
 import logging
-import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from contextlib import suppress
+from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 
@@ -22,6 +23,7 @@ from griptape_nodes.exe_types.param_types.parameter_video import ParameterVideo
 from griptape_nodes.traits.button import Button
 from griptape_nodes.traits.options import Options
 from griptape_nodes.utils.artifact_normalization import normalize_artifact_input
+from PIL import Image
 
 from griptape_nodes_library.assets import (
     ASSET_GROUP_TYPE_AIGC,
@@ -47,7 +49,7 @@ from griptape_nodes_library.proxy.provider_asset_access import (
 )
 from griptape_nodes_library.proxy.proxy_api_key_providers import BYTEPLUS_MODELARK_ASSETS
 from griptape_nodes_library.proxy.proxy_auth_provider_parameter import ProxyAuthProviderParameter, resolve_auth_info
-from griptape_nodes_library.utils.griptape_cloud_headers import build_griptape_cloud_headers_async
+from griptape_nodes_library.utils.griptape_cloud_headers import build_griptape_cloud_headers
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -77,6 +79,68 @@ _GROUPS_FETCH_TIMEOUT_SECONDS = 30.0
 _SENTINEL_GROUP = ("", ASSET_GROUP_TYPE_AIGC)
 # Trailing characters of a group_id used to disambiguate two groups that share a display name.
 _DISAMBIGUATION_ID_CHARS = 5
+
+# ModelArk media limits for BYOK asset registration (see the plan's Current state section).
+# Duration isn't checked here: ModelArk rejects a bad duration itself, and the proxy already
+# surfaces that rejection as a user-actionable `details` message.
+_IMAGE_MIN_EDGE_PX = 300
+_IMAGE_MAX_EDGE_PX = 6000
+_IMAGE_MIN_ASPECT_RATIO = 0.4
+_IMAGE_MAX_ASPECT_RATIO = 2.5
+_VIDEO_MAX_BYTES = 200 * 1024 * 1024
+_AUDIO_MAX_BYTES = 15 * 1024 * 1024
+_AUDIO_ALLOWED_SUBTYPES = frozenset({"wav", "mp3"})
+_BYTES_PER_MB = 1024 * 1024
+
+
+def _local_image_size(media_value: str) -> tuple[int, int] | None:
+    """(width, height) if `media_value` is a readable local image file or data URI, else None.
+
+    A remote URL is never fetched here -- ModelArk validates it itself at registration time.
+    """
+    if media_value.startswith("data:image/"):
+        _header, separator, encoded = media_value.partition(";base64,")
+        if not separator:
+            return None
+        try:
+            with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
+                return image.size
+        except Exception:  # noqa: BLE001 - unreadable just means "can't check here"
+            return None
+    if media_value.startswith(("http://", "https://")):
+        return None
+    try:
+        with Image.open(media_value) as image:
+            return image.size
+    except Exception:  # noqa: BLE001 - unreadable just means "can't check here"
+        return None
+
+
+def _local_media_byte_size(media_value: str) -> int | None:
+    """The byte size of `media_value` if it is a readable local file or data URI, else None."""
+    if media_value.startswith("data:"):
+        _header, separator, encoded = media_value.partition(";base64,")
+        if not separator:
+            return None
+        return (len(encoded) * 3) // 4
+    if media_value.startswith(("http://", "https://")):
+        return None
+    try:
+        return Path(media_value).stat().st_size
+    except OSError:
+        return None
+
+
+def _audio_subtype(media_value: str) -> str | None:
+    """The audio subtype (e.g. "wav", "mpeg") named by `media_value`'s data URI or file extension."""
+    prefix = "data:audio/"
+    if media_value.startswith(prefix):
+        remainder = media_value[len(prefix) :]
+        subtype, _separator, _rest = remainder.partition(";")
+        return subtype.lower() or None
+    if media_value.startswith(("http://", "https://")):
+        return None
+    return Path(media_value).suffix.lower().lstrip(".") or None
 
 
 class SeedanceHumanReferenceAsset(DataNode):
@@ -112,7 +176,7 @@ class SeedanceHumanReferenceAsset(DataNode):
     """
 
     # Caches the badge the editor shows; process() looks the asset up itself.
-    attributes_outside_parameters = frozenset({"_access", "_access_probed", "_group_lookup", "_byok_toggle_value"})
+    attributes_outside_parameters = frozenset({"_access", "_access_probed", "_group_lookup"})
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -188,13 +252,6 @@ class SeedanceHumanReferenceAsset(DataNode):
         self._byok = ProxyAuthProviderParameter(node=self, provider_config=BYTEPLUS_MODELARK_ASSETS)
         self._byok.add_parameters()
         self._add_byok_parameters()
-
-        # Whether the toggle was last known to be on, read from node metadata rather than
-        # hardcoded False: metadata (unlike parameter values) is restored before __init__ runs,
-        # so a saved workflow's "on" survives here even if the replay that follows never calls
-        # after_value_set. The toggle-on group fetch below fires only on a real off->on
-        # transition, never when a replay re-asserts an unchanged value -- see after_value_set.
-        self._byok_toggle_value = bool(self.metadata.get("_byok_toggle_value", False))
         self._update_byok_visibility()
 
     def _add_byok_parameters(self) -> None:
@@ -346,12 +403,10 @@ class SeedanceHumanReferenceAsset(DataNode):
             self.set_parameter_value("group_type", group_type)
         elif parameter.name == self._byok.parameter_name:
             self._update_byok_visibility()
-            # A toggle-on fetches groups, but only on a genuine off->on transition: a replay
-            # of an already-on saved value (see __init__) must not fetch during a load.
-            turned_on = bool(value) and not self._byok_toggle_value
-            self._byok_toggle_value = bool(value)
-            self.metadata["_byok_toggle_value"] = bool(value)
-            if turned_on:
+            # The engine restores a saved value with initial_setup=True, which never calls
+            # after_value_set -- so reaching here with a truthy value is always a live toggle-on,
+            # never a workflow load replaying an already-on saved value.
+            if value:
                 self._refresh_groups()
 
         # Recompute the reference output reactively so a downstream node can preview it
@@ -364,7 +419,7 @@ class SeedanceHumanReferenceAsset(DataNode):
         return super().after_value_set(parameter, value)
 
     def validate_before_node_run(self) -> list[Exception] | None:
-        """Block the run only on a confirmed no-access (403) result.
+        """Block the run only on a confirmed no-access (403) result, or a ModelArk media limit.
 
         An indeterminate probe (auth error, server error, connectivity) is not treated as
         no-access: the run proceeds and the real failure surfaces from the actual API call
@@ -376,7 +431,76 @@ class SeedanceHumanReferenceAsset(DataNode):
         if access.is_denied:
             exceptions.append(ValueError(access.detail))
 
+        if self._byok.is_user_auth_enabled():
+            violation = self._check_media_limits()
+            if violation:
+                exceptions.append(ValueError(violation))
+
         return exceptions if exceptions else None
+
+    def _check_media_limits(self) -> str | None:
+        """One user-facing violation of ModelArk's media limits for the current media, or None.
+
+        Checked only when the bytes are locally readable (a file path or data URI); a remote URL
+        is never read here -- ModelArk validates it itself at registration time.
+        """
+        kind = self.get_parameter_value("asset_kind") or ASSET_KIND_IMAGE
+        param_name, coerce_kind = _KIND_TO_PARAM.get(kind, _KIND_TO_PARAM[ASSET_KIND_IMAGE])
+        media = self.get_parameter_value(param_name)
+        media_value = coerce_media_url_or_data_uri(media, kind=coerce_kind) if media is not None else None
+        if not media_value:
+            return None
+
+        # Dict dispatch, matching _KIND_TO_PARAM above: these are plain string constants, not a
+        # StrEnum, so match/case would bind each as a capture pattern rather than compare values.
+        checkers: dict[str, Callable[[str], str | None]] = {
+            ASSET_KIND_IMAGE: self._check_image_limits,
+            ASSET_KIND_VIDEO: lambda v: self._check_byte_size_limit(v, max_bytes=_VIDEO_MAX_BYTES, label="video"),
+            ASSET_KIND_AUDIO: self._check_audio_limits,
+        }
+        checker = checkers.get(kind)
+        return checker(media_value) if checker else None
+
+    @staticmethod
+    def _check_image_limits(media_value: str) -> str | None:
+        size = _local_image_size(media_value)
+        if size is None:
+            return None
+        width, height = size
+        if not (_IMAGE_MIN_EDGE_PX <= width <= _IMAGE_MAX_EDGE_PX) or not (
+            _IMAGE_MIN_EDGE_PX <= height <= _IMAGE_MAX_EDGE_PX
+        ):
+            return (
+                f"ModelArk requires each image edge to be {_IMAGE_MIN_EDGE_PX}-{_IMAGE_MAX_EDGE_PX}px; "
+                f"this image is {width}x{height}px."
+            )
+        aspect_ratio = width / height
+        if not (_IMAGE_MIN_ASPECT_RATIO <= aspect_ratio <= _IMAGE_MAX_ASPECT_RATIO):
+            return (
+                f"ModelArk requires an image aspect ratio between {_IMAGE_MIN_ASPECT_RATIO} and "
+                f"{_IMAGE_MAX_ASPECT_RATIO}; this image is {width}x{height}px ({aspect_ratio:.2f})."
+            )
+        return None
+
+    @staticmethod
+    def _check_byte_size_limit(media_value: str, *, max_bytes: int, label: str) -> str | None:
+        size_bytes = _local_media_byte_size(media_value)
+        if size_bytes is None or size_bytes <= max_bytes:
+            return None
+        return (
+            f"ModelArk allows {label} assets up to {max_bytes // _BYTES_PER_MB} MB; "
+            f"this file is {size_bytes // _BYTES_PER_MB} MB."
+        )
+
+    @classmethod
+    def _check_audio_limits(cls, media_value: str) -> str | None:
+        size_violation = cls._check_byte_size_limit(media_value, max_bytes=_AUDIO_MAX_BYTES, label="audio")
+        if size_violation:
+            return size_violation
+        subtype = _audio_subtype(media_value)
+        if subtype is not None and subtype not in _AUDIO_ALLOWED_SUBTYPES:
+            return f"ModelArk only accepts wav or mp3 audio assets; this file looks like {subtype}."
+        return None
 
     def _update_media_visibility(self) -> None:
         """Show only the media input matching the selected asset kind and retype the output."""
@@ -482,11 +606,13 @@ class SeedanceHumanReferenceAsset(DataNode):
         self._group_lookup = lookup
         self._update_option_choices("group", choices, default_label)
 
-    async def _refresh_groups_async(self) -> None:
+    def _refresh_groups(self) -> None:
         """GET proxy/v2/assets/groups and apply the result; never raises.
 
-        A missing credential or a failed request shows as a badge on `group`, leaving whatever
-        choices/selection were already there untouched -- never as an exception at edit time.
+        Synchronous, like the access probe this node already does (check_provider_asset_access):
+        a plain blocking call needs no dedicated thread or event loop. A missing credential or a
+        failed request shows as a badge on `group`, leaving whatever choices/selection were
+        already there untouched -- never as an exception at edit time.
         """
         try:
             auth_info = resolve_auth_info(BYTEPLUS_MODELARK_ASSETS)
@@ -503,41 +629,18 @@ class SeedanceHumanReferenceAsset(DataNode):
             return
 
         url = urljoin(resolve_proxy_base(), "assets/groups")
-        headers = await build_griptape_cloud_headers_async(credential.value, attribution=False)
+        headers = build_griptape_cloud_headers(credential.value, attribution=False)
         headers["X-GTC-PROXY-AUTH-INFO"] = auth_info
         try:
-            async with httpx.AsyncClient() as client:
-                response = await client.get(url, headers=headers, timeout=_GROUPS_FETCH_TIMEOUT_SECONDS)
-                response.raise_for_status()
-                data = response.json()
+            response = httpx.get(url, headers=headers, timeout=_GROUPS_FETCH_TIMEOUT_SECONDS)
+            response.raise_for_status()
+            data = response.json()
         except Exception as e:
             self._set_group_badge(f"Could not list ModelArk asset groups: {e}", variant="warning")
             return
 
         items = data.get("items") if isinstance(data, dict) else None
         self._apply_fetched_groups(items or [])
-
-    def _refresh_groups(self) -> None:
-        """Run the groups fetch on a dedicated thread/loop.
-
-        Mirrors GriptapeProxyNode._on_refresh_clicked: the caller (a button click, or
-        after_value_set on the toggle) may already be running inside an event loop, so this
-        gets a fresh one rather than risking "event loop is already running".
-        """
-        self._run_async(self._refresh_groups_async)
-
-    def _run_async(self, coro_factory: Callable[[], Awaitable[None]]) -> None:
-        def _runner() -> None:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            try:
-                loop.run_until_complete(coro_factory())
-            finally:
-                loop.close()
-
-        thread = threading.Thread(target=_runner, name=f"{self.name}-modelark-groups", daemon=True)
-        thread.start()
-        thread.join()
 
     def _on_groups_refresh_clicked(self, _button: Any, _details: Any) -> None:
         self._refresh_groups()
