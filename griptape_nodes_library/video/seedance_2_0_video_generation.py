@@ -37,6 +37,8 @@ from griptape_nodes_library.assets import (
 )
 from griptape_nodes_library.proxy import ArtifactKind
 from griptape_nodes_library.video.seedance_common import (
+    AUTO_REGISTER_PARAMETER,
+    AUTO_REGISTER_TOOLTIP,
     SeedanceProxyNode,
     coerce_video_url,
 )
@@ -350,6 +352,18 @@ class Seedance20VideoGeneration(SeedanceProxyNode):
             )
 
         self.add_node_element(settings_group)
+
+        # BYOK-only: hidden on the Griptape account, where registration always happens per run.
+        self.add_parameter(
+            ParameterBool(
+                name=AUTO_REGISTER_PARAMETER,
+                default_value=False,
+                tooltip=AUTO_REGISTER_TOOLTIP,
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                ui_options={"display_name": "Auto-Register References", "hide": True},
+            )
+        )
+        self._update_auto_register_visibility()
 
         # Outputs
         self.add_parameter(
@@ -681,6 +695,7 @@ class Seedance20VideoGeneration(SeedanceProxyNode):
         # gets a specific message before the account/kind checks.
         self._validate_private_asset_model(params)
         self._validate_private_asset_account(params)
+        self._validate_auto_register(params)
 
         # Private-asset reference kind must match the receiving input (early feedback; the
         # authoritative check happens at build time in _append_private_asset).

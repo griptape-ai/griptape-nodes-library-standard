@@ -21,6 +21,7 @@ from griptape_nodes_library.assets import (
     ASSET_KIND_VIDEO,
     create_byok_provider_asset_reference,
     create_provider_asset_reference,
+    create_registered_provider_asset_reference,
 )
 from griptape_nodes_library.proxy.griptape_proxy_node import GriptapeProxyNode
 from griptape_nodes_library.video.seedance_2_5_video_generation import (
@@ -779,6 +780,7 @@ def test_byok_node_accepts_a_matching_byok_reference() -> None:
     node = Seedance25VideoGeneration(name="Seedance25")
     node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
     node.set_parameter_value("api_key_provider", True)
+    node.set_parameter_value("auto_register", True)
     _set_parameter_list_values(
         node,
         "reference_images",
@@ -796,6 +798,7 @@ def test_liveness_face_reference_requires_byok() -> None:
     node = Seedance25VideoGeneration(name="Seedance25")
     node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
     node.set_parameter_value("api_key_provider", True)
+    node.set_parameter_value("auto_register", True)
     _set_parameter_list_values(
         node,
         "reference_images",
@@ -807,6 +810,65 @@ def test_liveness_face_reference_requires_byok() -> None:
                 group_id="grp_1",
             )
         ],
+    )
+
+    node._validate_parameters(node._get_parameters())
+
+
+# --- auto_register: BYOK-only visibility and the refusal when it's off ---------------------
+
+
+def test_auto_register_hidden_until_byok_is_enabled() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    auto_register = _parameter_by_name(node, "auto_register")
+    assert auto_register.ui_options.get("hide") is True
+
+    node.set_parameter_value("api_key_provider", True)
+    assert auto_register.ui_options.get("hide") is False
+
+    node.set_parameter_value("api_key_provider", False)
+    assert auto_register.ui_options.get("hide") is True
+
+
+def test_byok_refuses_an_unregistered_reference_when_auto_register_is_off() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
+    node.set_parameter_value("api_key_provider", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            create_byok_provider_asset_reference(
+                value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="Auto-Register References is off"):
+        node._validate_parameters(node._get_parameters())
+
+
+def test_byok_allows_an_already_registered_reference_when_auto_register_is_off() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
+    node.set_parameter_value("api_key_provider", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [create_registered_provider_asset_reference("asset_123", ASSET_KIND_IMAGE)],
+    )
+
+    node._validate_parameters(node._get_parameters())
+
+
+def test_griptape_account_ignores_auto_register() -> None:
+    """auto_register is BYOK-only: the Griptape account registers per run regardless of it."""
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [create_provider_asset_reference(value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE)],
     )
 
     node._validate_parameters(node._get_parameters())

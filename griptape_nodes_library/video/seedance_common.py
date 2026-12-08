@@ -48,6 +48,7 @@ from griptape_nodes_library.assets import (
     get_provider_asset_project,
     get_provider_asset_value,
     get_registered_asset_id,
+    is_provider_asset_reference,
 )
 from griptape_nodes_library.media import (
     coerce_media_url_or_data_uri,
@@ -71,6 +72,8 @@ __all__ = [
     "ASSET_STATUS_ACTIVE",
     "ASSET_STATUS_DELETED",
     "ASSET_STATUS_FAILED",
+    "AUTO_REGISTER_PARAMETER",
+    "AUTO_REGISTER_TOOLTIP",
     "SEEDANCE_AUDIO_SUBTYPE_ALIASES",
     "SEEDANCE_MAX_IMAGE_DIMENSION_PX",
     "SeedanceProxyNode",
@@ -93,6 +96,16 @@ ASSET_STATUS_DELETED = "DELETED"
 # Griptape-account moderation: content is already moderated upstream, so provider-side moderation
 # is skipped. BYOK registrations send the reference's own moderation strategy instead.
 ASSET_MODERATION = {"Strategy": "Skip"}
+
+# BYOK-only: whether to register a not-yet-registered reference automatically at generation time.
+# Hidden and ignored on the Griptape account, where registration always happens per run.
+AUTO_REGISTER_PARAMETER = "auto_register"
+AUTO_REGISTER_TOOLTIP = (
+    "Automatically register a connected reference that isn't registered yet. Each run registers "
+    "a new asset in your ModelArk account; turn this off to register a reference once with the "
+    "Seedance Human Reference Asset node, or pick an already-registered asset in the ModelArk "
+    "Asset Library."
+)
 
 # Artifact type name to wrap each asset kind in when uploading it for a public URL.
 _ASSET_KIND_ARTIFACT_TYPES = {
@@ -451,6 +464,47 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
     def _is_byok_enabled(self) -> bool:
         """Whether the node is configured to use the customer's own key (BYOK) instead of Griptape auth."""
         return bool(self._api_key_provider and self._api_key_provider.is_user_auth_enabled())
+
+    def after_value_set(self, parameter: Parameter, value: Any) -> None:
+        super().after_value_set(parameter, value)
+        if self._api_key_provider and parameter.name == self._api_key_provider.parameter_name:
+            self._update_auto_register_visibility()
+
+    def _update_auto_register_visibility(self) -> None:
+        """Show `auto_register` only while the customer-account toggle is on.
+
+        Hidden state round-trips through the parameter's own ui_options on save/load, the same as
+        every other BYOK-only parameter, so no load-time hook is needed here.
+        """
+        if self._is_byok_enabled():
+            self.show_parameter_by_name(AUTO_REGISTER_PARAMETER)
+        else:
+            self.hide_parameter_by_name(AUTO_REGISTER_PARAMETER)
+
+    def _iter_reference_asset_checks(self, params: dict[str, Any]) -> list[tuple[Any, str]]:  # noqa: ARG002
+        """List (reference value, expected kind) pairs across this node's reference inputs.
+
+        Each subclass overrides this for its own reference-parameter layout.
+        """
+        raise NotImplementedError
+
+    def _validate_auto_register(self, params: dict[str, Any]) -> None:
+        """Under BYOK with auto_register off, refuse a reference that still needs registering.
+
+        A reference already carrying a registered asset id needs no registration and is let
+        through either way; registration itself works on either account.
+        """
+        if not self._is_byok_enabled() or self.get_parameter_value(AUTO_REGISTER_PARAMETER):
+            return
+        for value, _expected_kind in self._iter_reference_asset_checks(params):
+            if is_provider_asset_reference(value) and not get_registered_asset_id(value):
+                msg = (
+                    "This reference isn't registered yet, and Auto-Register References is off. "
+                    "Register it first with the Seedance Human Reference Asset node, pick an "
+                    "already-registered asset in the ModelArk Asset Library, or turn on "
+                    "Auto-Register References."
+                )
+                raise ValueError(msg)
 
     async def _append_private_asset(self, ref: Any, *, expected_kind: str, label: str) -> str:
         """Resolve a private-asset reference to an `asset://{asset_id}` URL.
