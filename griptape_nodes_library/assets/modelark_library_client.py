@@ -29,6 +29,7 @@ logger = logging.getLogger("griptape_nodes")
 
 __all__ = [
     "MODELARK_FETCH_TIMEOUT_SECONDS",
+    "delete_modelark_asset",
     "disambiguate_labels",
     "fetch_modelark_groups",
     "fetch_modelark_library",
@@ -118,6 +119,28 @@ def fetch_modelark_library(
         return None, f"Could not list ModelArk assets: {e}"
 
     return (data if isinstance(data, dict) else {}), None
+
+
+def delete_modelark_asset(asset_id: str) -> str | None:
+    """DELETE proxy/v2/assets/library/<asset_id> in the customer's ModelArk account; never raises.
+
+    Returns a user-facing error message on failure, or ``None`` on success (including a 404,
+    which the contract treats as already-deleted).
+    """
+    resolved = _modelark_headers()
+    if isinstance(resolved, str):
+        return resolved
+    headers, auth_info = resolved
+    headers["X-GTC-PROXY-AUTH-INFO"] = auth_info
+
+    url = urljoin(resolve_proxy_base(), f"assets/library/{asset_id}")
+    try:
+        response = httpx.delete(url, headers=headers, timeout=MODELARK_FETCH_TIMEOUT_SECONDS)
+        if response.status_code != httpx.codes.NOT_FOUND:
+            response.raise_for_status()
+    except Exception as e:  # noqa: BLE001 - surfaced as a badge, not raised
+        return f"Could not delete the ModelArk asset: {e}"
+    return None
 
 
 def disambiguate_labels(

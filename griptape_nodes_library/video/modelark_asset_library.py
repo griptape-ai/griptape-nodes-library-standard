@@ -26,6 +26,7 @@ from griptape_nodes_library.assets import (
     reference_type_name_for_kind,
 )
 from griptape_nodes_library.assets.modelark_library_client import (
+    delete_modelark_asset,
     disambiguate_labels,
     fetch_modelark_groups,
     fetch_modelark_library,
@@ -65,6 +66,9 @@ _NO_ASSET_VALUE = ("", ASSET_KIND_IMAGE)
 _CREDENTIALS_MESSAGE_NAME = "credentials_message"
 _PAGE_MESSAGE_NAME = "page_message"
 _STATUS_MESSAGE_NAME = "status_message"
+_DELETE_REVERIFY_MESSAGE_NAME = "delete_reverify_message"
+
+_DELETE_BUTTON_LABEL = "Delete Asset"
 
 
 def _normalize_asset_kind(raw: str | None) -> str:
@@ -87,6 +91,10 @@ class ModelArkAssetLibrary(DataNode):
     name, then pick an asset from the results. Connect the output into a Seedance reference input
     to reuse it without re-registering it.
 
+    Deleting an asset takes two clicks on Delete Asset: the first arms it (the button names the
+    asset and turns destructive), the second actually deletes it. Any other change -- a different
+    filter, a different selection -- disarms it first.
+
     Inputs: none (all filters are node properties).
 
     Outputs:
@@ -107,12 +115,15 @@ class ModelArkAssetLibrary(DataNode):
         # The last successfully fetched page, so picking a different already-listed asset from
         # the dropdown can update the preview/status without a new network call.
         self._last_items: list[dict[str, Any]] = []
+        # True between the first and second Delete Asset click; see _arm_delete/_disarm_delete.
+        self._delete_armed = False
 
         self._add_credentials_message()
         self._add_filter_parameters()
         self._add_asset_parameter()
         self._add_preview_parameters()
         self._add_status_message()
+        self._add_delete_button()
         self._add_output_parameters()
 
         self._update_credentials_message()
@@ -184,7 +195,7 @@ class ModelArkAssetLibrary(DataNode):
             ParameterString(
                 name="name",
                 default_value="",
-                tooltip="Filter assets by name",
+                tooltip="Filter assets by name. Applies when you click Refresh, not as you type.",
                 allowed_modes={ParameterMode.PROPERTY},
                 ui_options={"display_name": "Name"},
             )
@@ -292,6 +303,28 @@ class ModelArkAssetLibrary(DataNode):
         )
         self.add_node_element(self._status_message)
 
+    def _add_delete_button(self) -> None:
+        self._delete_button = ParameterButton(
+            name="delete_asset",
+            label=_DELETE_BUTTON_LABEL,
+            icon="trash-2",
+            variant="secondary",
+            on_click=self._on_delete_clicked,
+        )
+        self.add_node_element(self._delete_button)
+        self.add_node_element(
+            ParameterMessage(
+                name=_DELETE_REVERIFY_MESSAGE_NAME,
+                variant="warning",
+                title="Real-person asset",
+                value=(
+                    "Deleting this asset means ModelArk will need this person to verify again in "
+                    "the console before you can re-add them."
+                ),
+                hide=True,
+            )
+        )
+
     def _add_output_parameters(self) -> None:
         initial_type = reference_type_name_for_kind(ASSET_KIND_IMAGE)
         self._asset_reference_param = Parameter(
@@ -309,6 +342,10 @@ class ModelArkAssetLibrary(DataNode):
     # --- filter / selection change handling ---------------------------------------------------
 
     def after_value_set(self, parameter: Parameter, value: Any) -> None:
+        # Delete is only ever clicked, never set via after_value_set, so any arrival here is a
+        # filter/selection change -- the Delete confirmation must not outlive it.
+        self._disarm_delete()
+
         if parameter.name == "group_type":
             self.set_parameter_value("group_id", "")
             self._update_option_choices("group", [_ALL_GROUPS_LABEL], _ALL_GROUPS_LABEL)
@@ -318,7 +355,7 @@ class ModelArkAssetLibrary(DataNode):
             group_id, _group_type = self._group_lookup.get(value, (self.get_parameter_value("group_id") or "", ""))
             self.set_parameter_value("group_id", group_id)
             self._refresh_library()
-        elif parameter.name in ("status", "name", "page"):
+        elif parameter.name in ("status", "page"):
             self._refresh_library()
         elif parameter.name == "asset":
             self._select_asset(value)
@@ -537,6 +574,52 @@ class ModelArkAssetLibrary(DataNode):
         asset_param = self.get_parameter_by_name("asset")
         if asset_param is not None:
             asset_param.clear_badge()
+
+    # --- delete -----------------------------------------------------------------------------------
+
+    def _selected_asset_name(self) -> str:
+        asset_id = self.get_parameter_value("asset_id") or ""
+        item = next((i for i in self._last_items if str(i.get("asset_id") or "") == asset_id), None)
+        if item is not None:
+            return str(item.get("name") or item.get("asset_id") or "this asset")
+        return "this asset"
+
+    def _on_delete_clicked(self, _button: Button, _details: ButtonDetailsMessagePayload) -> None:
+        if self._delete_armed:
+            self._disarm_delete()
+            self._perform_delete()
+        else:
+            self._arm_delete()
+
+    def _arm_delete(self) -> None:
+        asset_id = self.get_parameter_value("asset_id") or ""
+        if not asset_id:
+            return
+        self._delete_armed = True
+        self._delete_button.label = f'Delete "{self._selected_asset_name()}" permanently? Click again'
+        self._delete_button.variant = "destructive"
+        if self._group_type_value() == ASSET_GROUP_TYPE_LIVENESS_FACE:
+            self.show_message_by_name(_DELETE_REVERIFY_MESSAGE_NAME)
+
+    def _disarm_delete(self) -> None:
+        if not self._delete_armed:
+            return
+        self._delete_armed = False
+        self._delete_button.label = _DELETE_BUTTON_LABEL
+        self._delete_button.variant = "secondary"
+        self.hide_message_by_name(_DELETE_REVERIFY_MESSAGE_NAME)
+
+    def _perform_delete(self) -> None:
+        """Delete the selected asset; on success, clear the selection and refresh the listing."""
+        asset_id = self.get_parameter_value("asset_id") or ""
+        if not asset_id:
+            return
+        error = delete_modelark_asset(asset_id)
+        if error is not None:
+            self._set_asset_badge(error, variant="error", title="Delete failed")
+            return
+        self.set_parameter_value("asset_id", "")
+        self._refresh_library()
 
     # --- output ---------------------------------------------------------------------------------
 
