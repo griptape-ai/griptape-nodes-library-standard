@@ -173,9 +173,7 @@ class SeedanceHumanReferenceAsset(DataNode):
     """
 
     # Caches the badge the editor shows; process() looks the asset up itself.
-    attributes_outside_parameters = frozenset(
-        {"_access", "_access_probed", "_group_lookup", "_previous_group_label"}
-    )
+    attributes_outside_parameters = frozenset({"_access", "_access_probed", "_group_lookup", "_previous_group_label"})
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)

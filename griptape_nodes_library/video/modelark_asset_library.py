@@ -558,9 +558,7 @@ class ModelArkAssetLibrary(DataNode):
         name = item.get("name") or item.get("asset_id")
         return f"{name} · {item.get('asset_type')} · {item.get('status')}"
 
-    def _build_asset_choices(
-        self, items: list[dict[str, Any]]
-    ) -> tuple[list[str], dict[str, tuple[str, str]], int]:
+    def _build_asset_choices(self, items: list[dict[str, Any]]) -> tuple[list[str], dict[str, tuple[str, str]], int]:
         """Labels/lookup for the recognized items, plus how many items were left out.
 
         ModelArk's asset type is always exactly one of ASSET_KINDS; an item with anything else is

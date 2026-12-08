@@ -17,15 +17,22 @@ from griptape_nodes_library.proxy.provider_asset_access import ProxyCredential
 
 
 class _FakeResponse:
-    def __init__(self, *, status_code: int = 200, json_body: Any = None) -> None:
+    def __init__(
+        self, *, status_code: int = 200, json_body: Any = None, reason_phrase: str = "Error", raises: bool = False
+    ) -> None:
         self.status_code = status_code
+        self.reason_phrase = reason_phrase
         self._json_body = json_body
+        self._raises = raises
 
-    def raise_for_status(self) -> None:
-        if self.status_code >= httpx.codes.BAD_REQUEST:
-            raise httpx.HTTPStatusError("error", request=None, response=None)  # type: ignore[arg-type]
+    @property
+    def is_error(self) -> bool:
+        return self.status_code >= httpx.codes.BAD_REQUEST
 
     def json(self) -> Any:
+        if self._raises:
+            msg = "no JSON body"
+            raise ValueError(msg)
         return self._json_body
 
 
@@ -134,11 +141,14 @@ class TestDeleteModelarkAsset:
         monkeypatch.setattr(client_module.httpx, "delete", lambda *_a, **_k: _FakeResponse(status_code=204))
         assert delete_modelark_asset("a1") is None
 
-    def test_not_found_is_treated_as_already_deleted(self, credentials: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_not_found_is_reported_as_an_error_not_a_successful_delete(
+        self, credentials: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The cloud answers 204 for an asset that was already gone; a 404 means the route itself failed."""
         monkeypatch.setattr(
             client_module.httpx, "delete", lambda *_a, **_k: _FakeResponse(status_code=httpx.codes.NOT_FOUND)
         )
-        assert delete_modelark_asset("a1") is None
+        assert delete_modelark_asset("a1") is not None
 
     def test_server_error_returns_a_message(self, credentials: None, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
@@ -154,3 +164,64 @@ class TestDeleteModelarkAsset:
         monkeypatch.setattr(client_module.httpx, "delete", lambda *_a, **_k: pytest.fail("must not touch the network"))
         error = delete_modelark_asset("a1")
         assert error is not None
+
+
+class TestCloudErrorText:
+    """The cloud sends `{"error": "..."}` on a failing response; that text must reach the badge."""
+
+    def test_groups_surfaces_the_cloud_error_body(self, credentials: None, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            client_module.httpx,
+            "get",
+            lambda *_a, **_k: _FakeResponse(
+                status_code=400, json_body={"error": "ModelArk rejected the request: bad project_name"}
+            ),
+        )
+        _items, error = fetch_modelark_groups()
+        assert error is not None
+        assert "ModelArk rejected the request: bad project_name" in error
+
+    def test_library_surfaces_the_cloud_error_body(self, credentials: None, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            client_module.httpx,
+            "get",
+            lambda *_a, **_k: _FakeResponse(status_code=403, json_body={"error": "no access to this project"}),
+        )
+        _result, error = fetch_modelark_library(group_type="AIGC")
+        assert error is not None
+        assert "no access to this project" in error
+
+    def test_delete_surfaces_the_cloud_error_body(self, credentials: None, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            client_module.httpx,
+            "delete",
+            lambda *_a, **_k: _FakeResponse(status_code=400, json_body={"error": "asset is still processing"}),
+        )
+        error = delete_modelark_asset("a1")
+        assert error is not None
+        assert "asset is still processing" in error
+
+    def test_falls_back_to_the_status_line_without_a_body(
+        self, credentials: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            client_module.httpx,
+            "get",
+            lambda *_a, **_k: _FakeResponse(status_code=502, reason_phrase="Bad Gateway", raises=True),
+        )
+        _items, error = fetch_modelark_groups()
+        assert error is not None
+        assert "502" in error
+        assert "Bad Gateway" in error
+
+    def test_non_dict_error_field_falls_back_to_the_status_line(
+        self, credentials: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            client_module.httpx,
+            "get",
+            lambda *_a, **_k: _FakeResponse(status_code=500, reason_phrase="Internal Server Error", json_body={}),
+        )
+        _items, error = fetch_modelark_groups()
+        assert error is not None
+        assert "500" in error
