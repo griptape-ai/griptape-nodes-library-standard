@@ -51,12 +51,11 @@ from griptape_nodes_library.assets.modelark_library_client import (
 )
 from griptape_nodes_library.media import MediaKind, coerce_media_url_or_data_uri
 from griptape_nodes_library.proxy.provider_asset_access import (
+    API_KEY_NAME,
     ProviderAssetAccess,
     ProviderAssetAccessOutcome,
     check_provider_asset_access,
-    missing_proxy_credential_error,
     resolve_proxy_base,
-    resolve_proxy_credential,
 )
 from griptape_nodes_library.proxy.proxy_api_key_providers import BYTEPLUS_MODELARK_ASSETS
 from griptape_nodes_library.proxy.proxy_auth_provider_parameter import ProxyAuthProviderParameter
@@ -198,6 +197,7 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
 
     # Caches the badge the editor shows; process() looks the asset up itself.
     attributes_outside_parameters = frozenset({"_access", "_access_probed", "_group_lookup", "_previous_group_label"})
+    API_KEY_NAME = API_KEY_NAME
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -784,12 +784,6 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
 
     def _is_byok_enabled(self) -> bool:
         return self._byok.is_user_auth_enabled()
-
-    def _validate_api_key(self) -> str:
-        credential = resolve_proxy_credential()
-        if not credential.value:
-            raise missing_proxy_credential_error(credential, attempted=f"register {self.name}'s asset")
-        return credential.value
 
     def _log(self, message: str) -> None:
         logger.info(message)

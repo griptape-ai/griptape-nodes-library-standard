@@ -492,7 +492,7 @@ def asset_routes(monkeypatch: pytest.MonkeyPatch, no_group_fetch: dict[str, int]
     monkeypatch.setattr(seedance_common.httpx, "AsyncClient", _AssetRoutes)
     monkeypatch.setattr(seedance_common, "build_griptape_cloud_headers_async", _headers)
     monkeypatch.setattr(seedance_common, "resolve_auth_info", lambda _config: "ak-sk")
-    monkeypatch.setattr(SeedanceHumanReferenceAsset, "_validate_api_key", lambda _self: "tok")
+    monkeypatch.setattr(seedance_common, "require_proxy_credential", lambda _name, *, attempted: "tok")
     return _AssetRoutes
 
 

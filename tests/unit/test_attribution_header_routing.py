@@ -178,7 +178,7 @@ async def test_only_the_asset_registration_post_carries_attribution(
     }
 
     node = Seedance20VideoGeneration(name="Seedance20")
-    monkeypatch.setattr(type(node), "_validate_api_key", lambda self: "tok")
+    monkeypatch.setattr(f"{seedance}.require_proxy_credential", lambda _name, *, attempted: "tok")
     monkeypatch.setattr(
         type(node),
         "_resolve_public_url_for_asset",

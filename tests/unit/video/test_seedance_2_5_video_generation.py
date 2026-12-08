@@ -681,7 +681,7 @@ async def test_build_payload_registers_private_asset_references(monkeypatch: pyt
 
     monkeypatch.setattr(Seedance25VideoGeneration, "_create_provider_asset", fake_create_provider_asset)
     monkeypatch.setattr(Seedance25VideoGeneration, "_poll_provider_asset", fake_poll_provider_asset)
-    monkeypatch.setattr(Seedance25VideoGeneration, "_validate_api_key", lambda self: "test-key")
+    monkeypatch.setattr(seedance_common, "require_proxy_credential", lambda _name, *, attempted: "test-key")
 
     payload = await node._build_payload()
 
@@ -1556,6 +1556,7 @@ async def test_draft_deletes_uploads_made_only_for_private_asset_registration(
         register_private_asset=True,
     )
     monkeypatch.setattr(Seedance25VideoGeneration, "_validate_api_key", lambda self: "test-key")
+    monkeypatch.setattr(seedance_common, "require_proxy_credential", lambda _name, *, attempted: "test-key")
 
     await run.node._process_generation()
 

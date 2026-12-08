@@ -787,7 +787,7 @@ async def test_build_payload_registers_private_asset_reference_for_seedance_2_0(
 
     monkeypatch.setattr(Seedance20VideoGeneration, "_create_provider_asset", fake_create_provider_asset)
     monkeypatch.setattr(Seedance20VideoGeneration, "_poll_provider_asset", fake_poll_provider_asset)
-    monkeypatch.setattr(Seedance20VideoGeneration, "_validate_api_key", lambda self: "test-key")
+    monkeypatch.setattr(seedance_common, "require_proxy_credential", lambda _name, *, attempted: "test-key")
 
     payload = await node._build_payload()
 

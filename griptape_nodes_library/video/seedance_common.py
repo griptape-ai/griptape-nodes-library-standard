@@ -59,7 +59,7 @@ from griptape_nodes_library.media import (
 )
 from griptape_nodes_library.media.public_urls import adelete_uploaded_artifacts
 from griptape_nodes_library.proxy import GriptapeProxyNode
-from griptape_nodes_library.proxy.griptape_proxy_node import extract_proxy_error_message
+from griptape_nodes_library.proxy.griptape_proxy_node import extract_proxy_error_message, require_proxy_credential
 from griptape_nodes_library.proxy.proxy_api_key_providers import BYTEPLUS_MODELARK_ASSETS
 from griptape_nodes_library.proxy.proxy_auth_provider_parameter import resolve_auth_info
 from griptape_nodes_library.utils.griptape_cloud_headers import build_griptape_cloud_headers_async
@@ -339,13 +339,12 @@ class PrivateAssetRegistrationMixin(BaseNode):
 
     Shared by the Seedance generation nodes (registering at generation time) and the Seedance
     Human Reference Asset node (registering once, under BYOK). The host node supplies the proxy
-    base URL, the proxy credential, the account choice, and logging, typed below.
+    base URL, the proxy API key secret name, the account choice, and logging, typed below.
     """
 
     if TYPE_CHECKING:
         _proxy_base: str
-
-        def _validate_api_key(self) -> str: ...
+        API_KEY_NAME: str
 
         def _is_byok_enabled(self) -> bool: ...
 
@@ -370,7 +369,7 @@ class PrivateAssetRegistrationMixin(BaseNode):
         customer's AK/SK in the asset routes' auth header -- and polls until ACTIVE.
         """
         public_url = await self._resolve_public_url_for_asset(ref, asset_kind=asset_kind)
-        api_key = self._validate_api_key()
+        api_key = require_proxy_credential(self.API_KEY_NAME, attempted=f"register {self.name}'s asset")
         create_headers = await build_griptape_cloud_headers_async(api_key, attribution=True)
         # Built separately rather than reused: the status poll spends nothing, so it has nothing
         # to attribute. Free to build -- `attribution=False` skips the engine round trip.
