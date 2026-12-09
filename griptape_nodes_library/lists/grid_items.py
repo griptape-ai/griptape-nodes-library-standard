@@ -12,12 +12,9 @@ from griptape_nodes.retained_mode.events.artifact_events import (
     GetPreviewForArtifactResultSuccess,
 )
 from griptape_nodes.retained_mode.events.project_events import MacroPath
-from griptape_nodes.retained_mode.events.static_file_events import (
-    CreateStaticFileDownloadUrlFromPathRequest,
-    CreateStaticFileDownloadUrlFromPathResultSuccess,
-)
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 
+from griptape_nodes_library.media import BROWSER_URL_PREFIXES, browser_url
 from griptape_nodes_library.utils.macro_path_utils import resolve_to_macro_path
 from griptape_nodes_library.utils.preview_kind import PreviewKind, preview_kind, provider_for_path
 
@@ -306,11 +303,7 @@ class GridItemSerializer:
                     if isinstance(result.paths_to_preview, str)
                     else next(iter(result.paths_to_preview.values()))
                 )
-                url_result = GriptapeNodes.handle_request(
-                    CreateStaticFileDownloadUrlFromPathRequest(file_path=preview_path)
-                )
-                if isinstance(url_result, CreateStaticFileDownloadUrlFromPathResultSuccess):
-                    return url_result.url
+                return browser_url(preview_path, fallback="", warn=False)
         except Exception:
             pass
         return ""
@@ -319,7 +312,7 @@ class GridItemSerializer:
         """Resolve an image path to a browser URL via the engine's preview generator."""
         if not path:
             return ""
-        if path.startswith(("http://", "https://")):
+        if path.startswith(BROWSER_URL_PREFIXES):
             return path
         provider = self._provider_name(path, _IMAGE_PROVIDER)
         url = await self._resolve_preview_url_async(path, provider)
@@ -327,32 +320,8 @@ class GridItemSerializer:
             # Only the Image provider's files can be served as they are.
             return url
         # Fallback: serve the original file directly without preview generation
-        try:
-            resolved = File(path).resolve()
-        except Exception:
-            resolved = path
-        try:
-            url_result = GriptapeNodes.handle_request(CreateStaticFileDownloadUrlFromPathRequest(file_path=resolved))
-            if isinstance(url_result, CreateStaticFileDownloadUrlFromPathResultSuccess):
-                return url_result.url
-        except Exception:
-            pass
-        return path
+        return browser_url(path, warn=False)
 
     def _resolve_url_string(self, path: str) -> str:
         """Resolve a file path or macro:// URL to a browser-accessible HTTP URL."""
-        if not path:
-            return ""
-        if path.startswith(("http://", "https://")):
-            return path
-        try:
-            resolved = File(path).resolve()
-        except Exception:
-            resolved = path
-        try:
-            result = GriptapeNodes.handle_request(CreateStaticFileDownloadUrlFromPathRequest(file_path=resolved))
-            if isinstance(result, CreateStaticFileDownloadUrlFromPathResultSuccess):
-                return result.url
-        except Exception:
-            pass
-        return path
+        return browser_url(path, warn=False)
