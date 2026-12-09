@@ -92,12 +92,16 @@ class TestThePublishDialog:
             GriptapeNodes,
             "handle_request",
             Mock(
-                side_effect=lambda request: GetTopLevelFlowResultSuccess(flow_name="main", result_details="ok")
-                if request.__class__.__name__ == "GetTopLevelFlowRequest"
-                else GetConfigValueResultSuccess(value=WORKSPACE, result_details="ok")
+                side_effect=lambda request: (
+                    GetTopLevelFlowResultSuccess(flow_name="main", result_details="ok")
+                    if request.__class__.__name__ == "GetTopLevelFlowRequest"
+                    else GetConfigValueResultSuccess(value=WORKSPACE, result_details="ok")
+                )
             ),
         )
-        monkeypatch.setattr(GriptapeNodes, "FlowManager", Mock(return_value=Mock(get_flow_by_name=Mock(return_value=control_flow))))
+        monkeypatch.setattr(
+            GriptapeNodes, "FlowManager", Mock(return_value=Mock(get_flow_by_name=Mock(return_value=control_flow)))
+        )
 
         offered = _directory_offered(GetPublishOptionsRequest(workflow_name="wf", publisher_name="lib"))
 
