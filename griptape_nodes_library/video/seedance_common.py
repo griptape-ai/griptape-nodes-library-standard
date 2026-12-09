@@ -18,6 +18,7 @@ import base64
 import io
 import json as _json
 import logging
+import re
 from abc import ABC
 from collections.abc import Iterable
 from contextlib import suppress
@@ -51,7 +52,12 @@ from griptape_nodes_library.media import (
 from griptape_nodes_library.media.public_urls import adelete_uploaded_artifacts
 from griptape_nodes_library.proxy import GriptapeProxyNode
 from griptape_nodes_library.utils.griptape_cloud_headers import build_griptape_cloud_headers_async
-from griptape_nodes_library.utils.node_error_utils import error_fields, error_response, request_id_from_headers
+from griptape_nodes_library.utils.node_error_utils import (
+    FieldValue,
+    error_fields,
+    error_response,
+    request_id_from_headers,
+)
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -83,6 +89,10 @@ ASSET_STATUS_FAILED = "FAILED"
 ASSET_STATUS_DELETED = "DELETED"
 # Skip provider-side moderation on private-asset ingestion (content is already moderated upstream).
 ASSET_MODERATION = {"Strategy": "Skip"}
+# BytePlus moderation still rejects some inputs at registration, with a code like
+# `InputImageSensitiveContentDetected.PolicyViolation`. The middle word names the media kind.
+_MODERATION_CODE = re.compile(r"^Input(Image|Video|Audio)SensitiveContentDetected\b")
+_PROVIDER_REQUEST_ID = re.compile(r"\s*Request ID:\s*(\S+?)\.?\s*$")
 
 # Artifact type name to wrap each asset kind in when uploading it for a public URL.
 _ASSET_KIND_ARTIFACT_TYPES = {
@@ -279,6 +289,48 @@ def summarize_media_input(val: Any) -> str:
         return f"value_type={type(value_attr).__name__}"
 
     return repr(val)
+
+
+def provider_asset_failure(
+    provider_asset_id: str, status: str, status_detail: Any
+) -> tuple[str, dict[str, FieldValue]]:
+    """The message and fields for a private asset that ended FAILED or DELETED.
+
+    `status_detail.details` is the provider's `{"Code", "Message"}` error object when Griptape
+    Cloud passes it on, or a string. A moderation code gets a message that says a different
+    input is needed, since running again with the same one fails the same way.
+    """
+    error = details = None
+    if isinstance(status_detail, dict):
+        error = status_detail.get("error")
+        details = status_detail.get("details")
+    elif status_detail:
+        details = status_detail
+
+    code = request_id = None
+    if isinstance(details, dict):
+        code = details.get("Code") if isinstance(details.get("Code"), str) else None
+        reason = str(details.get("Message") or "")
+    else:
+        reason = str(details or error or "")
+    match = _PROVIDER_REQUEST_ID.search(reason)
+    if match:
+        request_id = match.group(1)
+        reason = reason[: match.start()]
+    reason = reason.strip().rstrip(".")
+    fields = error_fields(status=status, error_code=code, request_id=request_id)
+
+    moderation = _MODERATION_CODE.match(code or "")
+    if moderation:
+        kind = moderation.group(1).lower()
+        msg = f"The provider's content moderation rejected the reference {kind}"
+        msg = f"{msg}: {reason}." if reason else f"{msg}."
+        msg += f" Running again with the same {kind} will fail the same way; use a different {kind}."
+    elif reason or code:
+        msg = f"The provider could not register private asset {provider_asset_id}: {reason or code}."
+    else:
+        msg = f"Private asset {provider_asset_id} ended as {status} and the provider gave no reason."
+    return msg, fields
 
 
 class SeedanceProxyNode(GriptapeProxyNode, ABC):
@@ -670,17 +722,8 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
                     return str(asset_id)
 
                 if status in (ASSET_STATUS_FAILED, ASSET_STATUS_DELETED):
-                    detail = result_json.get("status_detail")
-                    if isinstance(detail, dict):
-                        reason = str(detail.get("details") or detail.get("error") or "")
-                    else:
-                        reason = str(detail or "")
-                    msg = (
-                        f"The provider could not register private asset {provider_asset_id}: {reason.rstrip('.')}."
-                        if reason
-                        else f"Private asset {provider_asset_id} ended as {status} and the provider gave no reason."
-                    )
-                    raise NodeError(msg, fields=error_fields(status=status), response=error_response(result_json))
+                    msg, fields = provider_asset_failure(provider_asset_id, status, result_json.get("status_detail"))
+                    raise NodeError(msg, fields=fields, response=error_response(result_json))
 
                 await asyncio.sleep(ASSET_POLL_INTERVAL)
 
