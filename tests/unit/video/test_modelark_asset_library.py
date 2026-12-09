@@ -161,6 +161,53 @@ class TestFetchTiming:
         assert stub_fetches["library"] == 1
 
 
+class TestPaging:
+    @pytest.fixture
+    def pages(self, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+        """Serve a 25-asset library at 10 per page and record each requested page."""
+        requested: list[int] = []
+
+        def _library(*, page: int, **_kwargs: Any) -> tuple[dict[str, Any], None]:
+            requested.append(page)
+            return {"items": [], "total": 25, "page": page, "page_size": 10}, None
+
+        monkeypatch.setattr(asset_library_module, "fetch_modelark_library", _library)
+        return requested
+
+    @pytest.mark.parametrize(("param_name", "value"), [("status", "Failed"), ("group_type", "Real people")])
+    def test_filter_change_goes_back_to_the_first_page(
+        self, credentials: None, stub_fetches: dict[str, int], pages: list[int], param_name: str, value: str
+    ) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        node.set_parameter_value("page", 3)
+        pages.clear()
+
+        node.set_parameter_value(param_name, value)
+
+        assert node.get_parameter_value("page") == 1
+        assert pages == [1]
+
+    def test_page_past_the_end_moves_to_the_last_page(
+        self, credentials: None, stub_fetches: dict[str, int], pages: list[int]
+    ) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        pages.clear()
+
+        node.set_parameter_value("page", 5)
+
+        assert node.get_parameter_value("page") == 3
+        assert pages == [5, 3]
+
+    def test_page_below_one_is_clamped(self, credentials: None, stub_fetches: dict[str, int], pages: list[int]) -> None:
+        node = ModelArkAssetLibrary(name="LIB")
+        pages.clear()
+
+        node.set_parameter_value("page", -1)
+
+        assert node.get_parameter_value("page") == 1
+        assert pages == [1]
+
+
 class TestAssetReconciliation:
     def test_default_selection_is_the_sentinel(self, credentials: None, stub_fetches: dict[str, int]) -> None:
         node = ModelArkAssetLibrary(name="LIB")

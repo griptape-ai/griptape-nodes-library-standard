@@ -92,6 +92,12 @@ _STALE_GROUP_MESSAGE = "The selected group isn't in the current results."
 _PICK_UNRESOLVED_MESSAGE = "Refresh the list, then choose again."
 
 
+def _total_pages(payload: dict[str, Any]) -> int:
+    total = payload.get("total") or 0
+    page_size = payload.get("page_size") or 1
+    return max(1, -(-total // page_size))
+
+
 class ModelArkAssetLibrary(DataNode):
     """Browse, preview, and reuse private assets already registered in your own ModelArk account.
 
@@ -260,6 +266,7 @@ class ModelArkAssetLibrary(DataNode):
             ParameterInt(
                 name="page",
                 default_value=1,
+                min_val=1,
                 tooltip="The page of results to show",
                 allowed_modes={ParameterMode.PROPERTY},
                 ui_options={"display_name": "Page"},
@@ -424,20 +431,29 @@ class ModelArkAssetLibrary(DataNode):
         # filter/selection change -- the Delete confirmation must not outlive it.
         self._disarm_delete()
 
-        if parameter.name in ("group_type", "project_name"):
-            with self._suspend_refetch():
-                self.set_parameter_value("group_id", "")
-                self._update_option_choices("group", [_ALL_GROUPS_LABEL], _ALL_GROUPS_LABEL)
-            self._group_lookup = {_ALL_GROUPS_LABEL: _ALL_GROUPS_VALUE}
-            self._refresh()
-        elif parameter.name == "group":
-            self._select_group(value)
-        elif parameter.name in ("status", "page"):
-            self._refresh_library()
-        elif parameter.name == "asset":
-            self._select_asset(value)
-        elif parameter.name == "gallery":
-            self._select_from_gallery(value)
+        match parameter.name:
+            case "group_type" | "project_name":
+                with self._suspend_refetch():
+                    self.set_parameter_value("group_id", "")
+                    self._update_option_choices("group", [_ALL_GROUPS_LABEL], _ALL_GROUPS_LABEL)
+                self._group_lookup = {_ALL_GROUPS_LABEL: _ALL_GROUPS_VALUE}
+                self._reset_page()
+                self._refresh()
+            case "group":
+                self._select_group(value)
+            case "status":
+                self._reset_page()
+                self._refresh_library()
+            case "page":
+                if not self._syncing_choices:
+                    self._refresh_library()
+            case "asset":
+                self._select_asset(value)
+            case "gallery":
+                self._select_from_gallery(value)
+            case _:
+                # Other parameters (name, hidden ids, outputs) do not drive a refetch.
+                pass
 
         return super().after_value_set(parameter, value)
 
@@ -470,7 +486,13 @@ class ModelArkAssetLibrary(DataNode):
             self.set_parameter_value("group_id", group_id)
             self._clear_group_badge()
         if not self._syncing_choices:
+            self._reset_page()
             self._refresh_library()
+
+    def _reset_page(self) -> None:
+        """A filter change shows its first page; the caller does the one refetch."""
+        with self._suspend_refetch():
+            self.set_parameter_value("page", 1)
 
     def _select_asset(self, label: str) -> None:
         """Apply an already-fetched asset choice: update hidden ids, preview, and the output."""
@@ -539,16 +561,24 @@ class ModelArkAssetLibrary(DataNode):
         if not self._has_credentials():
             return
         status = self.get_parameter_value("status") or _STATUS_DEFAULT
+        page = self.get_parameter_value("page") or 1
         payload, error = fetch_modelark_library(
             project_name=self._project_name_value(),
             group_type=self._group_type_value(),
             group_id=self.get_parameter_value("group_id") or None,
             status=None if status == _STATUS_ALL else status,
             name=self.get_parameter_value("name") or None,
-            page=self.get_parameter_value("page") or 1,
+            page=page,
         )
         if error is not None:
             self._set_asset_badge(error, variant="warning")
+            return
+        # A delete or a narrower name filter can leave the current page past the end.
+        last_page = _total_pages(payload or {})
+        if page > last_page:
+            with self._suspend_refetch():
+                self.set_parameter_value("page", last_page)
+            self._refresh_library(clear_selection=clear_selection)
             return
         self._apply_fetched_library(payload or {}, clear_selection=clear_selection)
 
@@ -659,9 +689,7 @@ class ModelArkAssetLibrary(DataNode):
 
         total = payload.get("total") or 0
         page = payload.get("page") or self.get_parameter_value("page") or 1
-        page_size = payload.get("page_size") or 1
-        total_pages = max(1, -(-total // page_size)) if page_size else 1
-        self._page_message.value = f"Page {page} of {total_pages} ({total} total)"
+        self._page_message.value = f"Page {page} of {_total_pages(payload)} ({total} total)"
 
         self._update_preview_visibility()
         self._update_output_type()
