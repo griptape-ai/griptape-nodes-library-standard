@@ -2,9 +2,8 @@
 
 The engine hands the node's values to the dialog and the publisher as ``configuration`` and writes
 back the ``configuration`` the publisher returns. A workflow published before the node existed kept
-its directory on the Start Flow node instead; the engine resolves either shape into the same
-``configuration`` field (see the engine's own tests for that), so this module only ever has to read
-one field.
+its directory on the Start Flow node's ``publish_config`` metadata instead; the engine does not
+resolve that legacy shape (it's each library's own fallback to read), so this module still does.
 """
 
 from __future__ import annotations
@@ -17,6 +16,7 @@ import pytest
 from griptape_nodes.exe_types.core_types import ParameterMode
 from griptape_nodes.exe_types.node_types import ConfigurationNode
 from griptape_nodes.retained_mode.events.config_events import GetConfigValueResultSuccess
+from griptape_nodes.retained_mode.events.flow_events import GetTopLevelFlowResultSuccess
 from griptape_nodes.retained_mode.events.workflow_events import (
     GetPublishOptionsRequest,
     PublishWorkflowResultSuccess,
@@ -77,6 +77,31 @@ class TestThePublishDialog:
         )
 
         assert offered == "/opt/chosen"
+
+    def test_opens_on_the_folder_a_legacy_start_node_remembered(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A workflow published before the Folder Configuration node existed kept its directory on
+
+        the Start Flow node's `publish_config` metadata. The engine does not read that shape back,
+        so this module falls back to it when there's no Configuration node value yet.
+        """
+        start_flow = Mock()
+        start_flow.__class__.__name__ = "StartFlow"
+        start_flow.metadata = {"publish_config": {PUBLISH_OUTPUT_DIRECTORY_FIELD: "/opt/legacy"}}
+        control_flow = Mock(nodes={"Start Flow": start_flow})
+        monkeypatch.setattr(
+            GriptapeNodes,
+            "handle_request",
+            Mock(
+                side_effect=lambda request: GetTopLevelFlowResultSuccess(flow_name="main", result_details="ok")
+                if request.__class__.__name__ == "GetTopLevelFlowRequest"
+                else GetConfigValueResultSuccess(value=WORKSPACE, result_details="ok")
+            ),
+        )
+        monkeypatch.setattr(GriptapeNodes, "FlowManager", Mock(return_value=Mock(get_flow_by_name=Mock(return_value=control_flow))))
+
+        offered = _directory_offered(GetPublishOptionsRequest(workflow_name="wf", publisher_name="lib"))
+
+        assert offered == "/opt/legacy"
 
 
 class TestThePublisher:
