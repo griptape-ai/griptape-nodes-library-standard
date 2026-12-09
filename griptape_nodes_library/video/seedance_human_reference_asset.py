@@ -492,46 +492,50 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
         if parameter.name == "asset_kind":
             self._update_media_visibility()
 
-        if parameter.name == "image":
-            artifact = normalize_artifact_input(value, ImageUrlArtifact, accepted_types=(ImageArtifact,))
-            if artifact != value:
-                self.set_parameter_value("image", artifact)
-        elif parameter.name == "audio":
-            artifact = normalize_artifact_input(value, AudioUrlArtifact, accepted_types=(AudioArtifact,))
-            if artifact != value:
-                self.set_parameter_value("audio", artifact)
-        elif parameter.name == "group":
-            current = (
-                self.get_parameter_value("group_id") or "",
-                self.get_parameter_value("group_type") or _UNRESOLVED_GROUP_TYPE,
-            )
-            resolved = resolve_picked_label(
-                self._group_lookup, value, previous_label=self._previous_group_label, current=current
-            )
-            if resolved is None:
-                # The in-memory lookup is stale (most commonly right after a workflow reopens,
-                # before any refresh) and does not actually know what this label names -- keeping
-                # the previous id would silently register into the wrong group.
-                self.set_parameter_value("group_id", "")
-                self.set_parameter_value("group_type", _UNRESOLVED_GROUP_TYPE)
-                self._set_group_badge("Refresh the list, then choose again.", variant="warning")
-            else:
-                # Not cleared here: `_apply_fetched_groups` may have set this badge for its own
-                # reason (a saved group missing from the fetch) immediately before this re-entrant
-                # call, via `_update_option_choices`, and that decision must win.
-                group_id, group_type = resolved
-                self.set_parameter_value("group_id", group_id)
-                self.set_parameter_value("group_type", group_type)
-        elif parameter.name == "project_name":
-            # Groups are scoped to a project, so a different project needs a fresh group list.
-            self._refresh_groups()
-        elif parameter.name == self._byok.parameter_name:
-            self._update_byok_visibility()
-            # The engine restores a saved value with initial_setup=True, which never calls
-            # after_value_set -- so reaching here with a truthy value is always a live toggle-on,
-            # never a workflow load replaying an already-on saved value.
-            if value:
+        match parameter.name:
+            case "image":
+                artifact = normalize_artifact_input(value, ImageUrlArtifact, accepted_types=(ImageArtifact,))
+                if artifact != value:
+                    self.set_parameter_value("image", artifact)
+            case "audio":
+                artifact = normalize_artifact_input(value, AudioUrlArtifact, accepted_types=(AudioArtifact,))
+                if artifact != value:
+                    self.set_parameter_value("audio", artifact)
+            case "group":
+                current = (
+                    self.get_parameter_value("group_id") or "",
+                    self.get_parameter_value("group_type") or _UNRESOLVED_GROUP_TYPE,
+                )
+                resolved = resolve_picked_label(
+                    self._group_lookup, value, previous_label=self._previous_group_label, current=current
+                )
+                if resolved is None:
+                    # The in-memory lookup is stale (most commonly right after a workflow reopens,
+                    # before any refresh) and does not actually know what this label names -- keeping
+                    # the previous id would silently register into the wrong group.
+                    self.set_parameter_value("group_id", "")
+                    self.set_parameter_value("group_type", _UNRESOLVED_GROUP_TYPE)
+                    self._set_group_badge("Refresh the list, then choose again.", variant="warning")
+                else:
+                    # Not cleared here: `_apply_fetched_groups` may have set this badge for its own
+                    # reason (a saved group missing from the fetch) immediately before this re-entrant
+                    # call, via `_update_option_choices`, and that decision must win.
+                    group_id, group_type = resolved
+                    self.set_parameter_value("group_id", group_id)
+                    self.set_parameter_value("group_type", group_type)
+            case "project_name":
+                # Groups are scoped to a project, so a different project needs a fresh group list.
                 self._refresh_groups()
+            case _ if parameter.name == self._byok.parameter_name:
+                self._update_byok_visibility()
+                # The engine restores a saved value with initial_setup=True, which never calls
+                # after_value_set -- so reaching here with a truthy value is always a live toggle-on,
+                # never a workflow load replaying an already-on saved value.
+                if value:
+                    self._refresh_groups()
+            case _:
+                # The remaining parameters need no handling of their own here.
+                pass
 
         # Recompute the reference output reactively so a downstream node can preview it
         # without first running this node.
@@ -732,7 +736,16 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
         registered_asset_id = get_registered_asset_id(reference)
         if registered_asset_id:
             group_id = self.get_parameter_value("registered_group_id") or None
-            item = await asyncio.to_thread(self._find_library_item, registered_asset_id, group_id)
+            try:
+                item = await asyncio.to_thread(self._find_library_item, registered_asset_id, group_id)
+            except NodeError as e:
+                # Only a listing that answers without this asset proves it is gone.
+                self.parameter_output_values["asset_reference"] = reference
+                self.parameter_output_values["asset_id"] = registered_asset_id
+                self.parameter_output_values["registration_status"] = (
+                    f"Already registered in your ModelArk account; its listing is unavailable: {e}"
+                )
+                return
             if item is not None:
                 self.parameter_output_values["asset_reference"] = reference
                 self._show_listed_asset(registered_asset_id, item, reused=True)
@@ -745,6 +758,9 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
         self.publish_update_to_parameter("registration_status", "Registering in your ModelArk account...")
         try:
             active_asset = await self._register_provider_asset(reference, asset_kind=kind)
+        except Exception as e:
+            self.publish_update_to_parameter("registration_status", f"Registration failed: {e}")
+            raise
         finally:
             await self._cleanup_pending_asset_uploads()
 

@@ -702,15 +702,20 @@ class TestByokRegistersOnRun:
         assert "ak-account-1" not in node._fingerprint("Image", "https://example.com/portrait.png")
 
     @pytest.mark.asyncio
-    async def test_rerun_fails_when_the_listing_errors(self, asset_routes: type[_AssetRoutes]) -> None:
+    async def test_rerun_reuses_the_asset_when_the_listing_errors(self, asset_routes: type[_AssetRoutes]) -> None:
         node = _byok_node()
         await node.aprocess()
         asset_routes.library_reply = (None, "Could not list ModelArk assets: HTTP 503 Service Unavailable")
 
-        with pytest.raises(NodeError, match="Could not list ModelArk assets: HTTP 503"):
-            await node.aprocess()
+        await node.aprocess()
 
         assert len(_posts(asset_routes)) == 1
+        assert get_registered_asset_id(node.parameter_output_values["asset_reference"]) == "asset-1"
+        assert node.parameter_output_values["asset_id"] == "asset-1"
+        assert node.parameter_output_values["registration_status"] == (
+            "Already registered in your ModelArk account; its listing is unavailable: "
+            "Could not list ModelArk assets: HTTP 503 Service Unavailable"
+        )
 
     @pytest.mark.asyncio
     async def test_fresh_registration_reports_an_unavailable_listing(self, asset_routes: type[_AssetRoutes]) -> None:
@@ -734,6 +739,8 @@ class TestByokRegistersOnRun:
             await node.aprocess()
 
         assert node.get_parameter_value("registered_asset_id") == ""
+        assert node.parameter_output_values["registration_status"].startswith("Registration failed:")
+        assert "Face not detected" in node.parameter_output_values["registration_status"]
 
 
 class TestGriptapeAccountRun:
