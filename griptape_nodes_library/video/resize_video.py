@@ -23,11 +23,11 @@ from griptape_nodes.traits.slider import Slider
 from static_ffmpeg import run  # type: ignore[import-untyped]
 
 from griptape_nodes_library.image.image_preview import ImagePreviewMixin
+from griptape_nodes_library.media import validate_url
 from griptape_nodes_library.utils.divisible_size import AnchorDimension, Rounding
 from griptape_nodes_library.utils.video_utils import (
     detect_video_format,
     to_video_artifact,
-    validate_url,
 )
 
 

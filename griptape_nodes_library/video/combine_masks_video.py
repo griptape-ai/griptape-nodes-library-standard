@@ -14,6 +14,7 @@ from griptape_nodes.exe_types.param_types.parameter_video import ParameterVideo
 from griptape_nodes.files.file import File
 from PIL import Image, ImageChops
 
+from griptape_nodes_library.media import validate_url
 from griptape_nodes_library.utils.ffmpeg_utils import describe_ffmpeg_failure, is_quarter_turned
 
 
@@ -239,8 +240,6 @@ class CombineMasksVideo(DataNode):
 
     def _validate_url_safety(self, url: str) -> None:
         """Validate that the URL is safe for ffmpeg processing."""
-        from griptape_nodes_library.utils.video_utils import validate_url
-
         if not validate_url(url):
             msg = f"The mask video URL is invalid or unsafe: {url}"
             raise ValueError(msg)
