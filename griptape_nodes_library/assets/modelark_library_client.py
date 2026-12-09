@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 import httpx
 
@@ -100,7 +100,10 @@ def fetch_modelark_groups(
     if response.is_error:
         return None, _error_message(response, "Could not list ModelArk asset groups")
 
-    data = response.json()
+    try:
+        data = response.json()
+    except ValueError:
+        return None, "Could not list ModelArk asset groups: the response was not JSON."
     items = data.get("items") if isinstance(data, dict) else None
     return items or [], None
 
@@ -140,7 +143,10 @@ def fetch_modelark_library(
     if response.is_error:
         return None, _error_message(response, "Could not list ModelArk assets")
 
-    data = response.json()
+    try:
+        data = response.json()
+    except ValueError:
+        return None, "Could not list ModelArk assets: the response was not JSON."
     return (data if isinstance(data, dict) else {}), None
 
 
@@ -157,7 +163,7 @@ def delete_modelark_asset(asset_id: str, *, project_name: str = ASSET_PROJECT_DE
     if isinstance(headers, str):
         return headers
 
-    url = urljoin(resolve_proxy_base(), f"assets/library/{asset_id}")
+    url = urljoin(resolve_proxy_base(), f"assets/library/{quote(asset_id, safe='')}")
     try:
         response = httpx.delete(
             url, headers=headers, params={"project_name": project_name}, timeout=MODELARK_FETCH_TIMEOUT_SECONDS

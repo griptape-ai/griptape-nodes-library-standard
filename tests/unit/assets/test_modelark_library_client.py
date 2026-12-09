@@ -115,6 +115,12 @@ class TestFetchModelarkGroups:
         assert items is None
         assert error is not None and "boom" in error
 
+    def test_non_json_success_returns_an_error(self, credentials: None, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(client_module.httpx, "get", lambda *_a, **_k: _FakeResponse(raises=True))
+        items, error = fetch_modelark_groups()
+        assert items is None
+        assert error == "Could not list ModelArk asset groups: the response was not JSON."
+
 
 class TestFetchModelarkLibrary:
     def test_success_returns_the_payload(self, credentials: None, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -134,6 +140,12 @@ class TestFetchModelarkLibrary:
         result, error = fetch_modelark_library(group_type="AIGC")
         assert result is None
         assert error is not None and "server exploded" in error
+
+    def test_non_json_success_returns_an_error(self, credentials: None, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(client_module.httpx, "get", lambda *_a, **_k: _FakeResponse(raises=True))
+        result, error = fetch_modelark_library(group_type="AIGC")
+        assert result is None
+        assert error == "Could not list ModelArk assets: the response was not JSON."
 
 
 class TestDeleteModelarkAsset:
@@ -164,6 +176,17 @@ class TestDeleteModelarkAsset:
         monkeypatch.setattr(client_module.httpx, "delete", lambda *_a, **_k: pytest.fail("must not touch the network"))
         error = delete_modelark_asset("a1")
         assert error is not None
+
+    def test_asset_id_cannot_escape_its_path_segment(self, credentials: None, monkeypatch: pytest.MonkeyPatch) -> None:
+        urls: list[str] = []
+
+        def _delete(url: str, **_k: Any) -> _FakeResponse:
+            urls.append(url)
+            return _FakeResponse(status_code=204)
+
+        monkeypatch.setattr(client_module.httpx, "delete", _delete)
+        delete_modelark_asset("../groups/g1")
+        assert urls[0].endswith("assets/library/..%2Fgroups%2Fg1")
 
 
 class TestCloudErrorText:
