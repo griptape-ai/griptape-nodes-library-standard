@@ -2732,6 +2732,27 @@
       }
     },
     {
+      "class_name": "ModelArkAssetLibrary",
+      "file_path": "griptape_nodes_library/video/modelark_asset_library.py",
+      "metadata": {
+        "category": "video/seedance",
+        "description": "Browse, preview, and reuse private assets registered in your own ModelArk account.",
+        "display_name": "ModelArk Asset Library",
+        "icon": "Library",
+        "group": "create",
+        "tags": [
+          "seedance",
+          "modelark",
+          "byteplus",
+          "reference",
+          "asset",
+          "image",
+          "video",
+          "audio"
+        ]
+      }
+    },
+    {
       "class_name": "GrokVideoGeneration",
       "file_path": "griptape_nodes_library/video/grok_video_generation.py",
       "metadata": {

@@ -31,6 +31,8 @@ from griptape_nodes_library.assets import (
 )
 from griptape_nodes_library.proxy import ArtifactKind, griptape_proxy_node
 from griptape_nodes_library.video.seedance_common import (
+    AUTO_REGISTER_PARAMETER,
+    AUTO_REGISTER_TOOLTIP,
     SeedanceProxyNode,
     coerce_video_url,
 )
@@ -508,6 +510,18 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
 
         self.add_node_element(settings_group)
 
+        # BYOK-only: hidden on the Griptape account, where registration always happens per run.
+        self.add_parameter(
+            ParameterBool(
+                name=AUTO_REGISTER_PARAMETER,
+                default_value=False,
+                tooltip=AUTO_REGISTER_TOOLTIP,
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                ui_options={"display_name": "Auto-Register References", "hide": True},
+            )
+        )
+        self._update_auto_register_visibility()
+
         # Outputs
         self.add_parameter(
             ParameterString(
@@ -840,9 +854,10 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
             self._validate_resolution(params)
         self._validate_ratio_and_duration(params, task, constraints)
 
-        # Private-asset references require Griptape auth (not BYOK). Gate first so the user gets a
-        # specific message before the per-kind check.
-        self._validate_private_asset_auth(params)
+        # Account match and LivenessFace-needs-BYOK, before the per-kind check.
+        self._validate_private_asset_account(params)
+        self._validate_auto_register(params)
+        self._validate_byok_asset_credential(params)
 
         # Private-asset reference kind must match the receiving input (early feedback; the
         # authoritative check happens at build time in _append_private_asset).
@@ -977,23 +992,6 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
             for item in params.get(parameter_name) or []
         ]
 
-    def _validate_private_asset_auth(self, params: dict[str, Any]) -> None:
-        """Raise if a private-asset reference is connected while the node uses BYOK auth.
-
-        Provider assets are registered through the Griptape Cloud proxy on the org's behalf, so
-        they are unavailable when the user brings their own provider key.
-        """
-        if not self._is_byok_enabled():
-            return
-        for value, _ in self._iter_reference_asset_checks(params):
-            if is_provider_asset_reference(value):
-                msg = (
-                    "Private-asset references (Seedance Human Reference Asset) require "
-                    "Griptape authentication and are not available when using your own provider key. "
-                    "Switch off the customer key option, or remove the private-asset reference inputs."
-                )
-                raise ValueError(msg)
-
     def _validate_private_asset_kinds(self, params: dict[str, Any]) -> None:
         """Raise if a private-asset reference's kind doesn't match its receiving input."""
         for value, expected_kind in self._iter_reference_asset_checks(params):
@@ -1007,17 +1005,12 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                     )
                     raise ValueError(msg)
 
-    def _is_byok_enabled(self) -> bool:
-        """Whether the node is configured to use the customer's own key (BYOK) instead of Griptape auth."""
-        return bool(self._api_key_provider and self._api_key_provider.is_user_auth_enabled())
-
     def _private_assets_active(self) -> bool:
-        """Whether private-asset registration applies for this run.
+        """Whether private-asset registration applies for this run: the model must support it.
 
-        Requires Griptape auth: provider assets are registered through the Griptape Cloud proxy on
-        the org's behalf, which does not apply when the user brings their own provider key (BYOK).
+        Registration itself (`_append_private_asset`) works on either account, Griptape or BYOK.
         """
-        return SUPPORTS_PRIVATE_ASSETS and not self._is_byok_enabled()
+        return SUPPORTS_PRIVATE_ASSETS
 
     async def _build_payload(self) -> dict[str, Any]:
         """Build the request payload for the Seedance 2.5 API."""
