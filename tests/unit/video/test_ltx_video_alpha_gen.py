@@ -40,8 +40,8 @@ def _hidden(node: LTXVideoAlphaGen, name: str) -> bool:
     return bool(_param(node, name).ui_options.get("hide"))
 
 
-def _probed(width: int, height: int, frames: int = 100, duration: float = 4.0) -> Any:
-    return alpha_module._ProbeResult(width, height, frames, duration)
+def _probed(width: int, height: int, frames: int = 100, duration: float = 4.0, fps: float = 0.0) -> Any:
+    return alpha_module._ProbeResult(width, height, frames, duration, fps)
 
 
 def _stub_probe(node: LTXVideoAlphaGen, monkeypatch: pytest.MonkeyPatch, result: Any) -> MagicMock:
@@ -87,6 +87,16 @@ async def test_payload_requires_a_video() -> None:
     [
         (1920, 1080, 3072, None),
         (1920, 1080, 3073, "3073 frames"),
+        # Below 1080 is still the 1080 tier.
+        (1280, 720, 3072, None),
+        (1280, 720, 3073, "3073 frames"),
+        (2560, 1440, 2800, None),
+        (2560, 1440, 2801, "2801 frames"),
+        (1440, 2560, 2801, "2801 frames"),
+        (3840, 2160, 720, None),
+        (3840, 2160, 721, "721 frames"),
+        # Portrait uses the short side too.
+        (2160, 3840, 721, "721 frames"),
         (3840, 2160, 100, None),
         (3842, 1080, 100, "long side is 3842"),
         (1080, 3842, 100, "long side is 3842"),
@@ -111,6 +121,52 @@ def test_validation_boundaries(
     with pytest.raises(NodeError, match=message) as excinfo:
         node._validate_video_input(VIDEO_URL)
     assert "'input video'" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("fps", "message"),
+    [
+        (1.0, None),
+        (24.0, None),
+        (0.99, "0.99 fps"),
+        (0.5, "0.5 fps"),
+        # An unknown rate (ffprobe reported none) is not rejected.
+        (0.0, None),
+    ],
+)
+def test_minimum_frame_rate(monkeypatch: pytest.MonkeyPatch, fps: float, message: str | None) -> None:
+    node = _node()
+    _stub_probe(node, monkeypatch, _probed(1920, 1080, frames=10, duration=10.0, fps=fps))
+
+    if message is None:
+        node._validate_video_input(VIDEO_URL)
+        return
+    with pytest.raises(NodeError, match=message) as excinfo:
+        node._validate_video_input(VIDEO_URL)
+    assert "at least 1" in str(excinfo.value)
+    assert "'input video'" in str(excinfo.value)
+
+
+def test_frame_limit_message_names_the_resolution_and_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node()
+    _stub_probe(node, monkeypatch, _probed(3840, 2160, frames=744))
+
+    with pytest.raises(NodeError) as excinfo:
+        node._validate_video_input(VIDEO_URL)
+
+    assert "3840x2160" in str(excinfo.value)
+    assert "744 frames" in str(excinfo.value)
+    assert "up to 720" in str(excinfo.value)
+
+
+def test_probe_reports_the_frame_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = {"width": 1920, "height": 1080, "nb_frames": "48", "duration": "2.0", "avg_frame_rate": "24/1"}
+    _patch_ffprobe(monkeypatch, _ffprobe_output(stream))
+
+    probed = _node()._probe_video(VIDEO_URL)
+
+    assert probed is not None
+    assert probed.fps == 24.0
 
 
 def _ffprobe_output(stream: dict[str, Any], duration: str | None = None) -> MagicMock:
@@ -252,7 +308,7 @@ def test_direct_download_is_used_whenever_the_prores_is_not_requested() -> None:
 
 def test_direct_download_urls_keep_mask_then_prores_order() -> None:
     node = _node()
-    result = {"result": {"rgba_video_url": PRORES_URL, "video_url": MASK_URL}}
+    result = {"result": {"cutout_video_url": PRORES_URL, "matte_video_url": MASK_URL}}
 
     assert node._direct_download_result_urls(result) == [
         (ArtifactKind.VIDEO, MASK_URL),
@@ -263,10 +319,10 @@ def test_direct_download_urls_keep_mask_then_prores_order() -> None:
 @pytest.mark.parametrize(
     ("result", "expected"),
     [
-        ({"result": {"video_url": MASK_URL}}, [(ArtifactKind.VIDEO, MASK_URL)]),
+        ({"result": {"matte_video_url": MASK_URL}}, [(ArtifactKind.VIDEO, MASK_URL)]),
         # No matte: report nothing rather than let the ProRes take the matte's position.
-        ({"result": {"rgba_video_url": PRORES_URL}}, []),
-        ({"result": {"video_url": "", "rgba_video_url": None}}, []),
+        ({"result": {"cutout_video_url": PRORES_URL}}, []),
+        ({"result": {"matte_video_url": "", "cutout_video_url": None}}, []),
         ({"result": "nope"}, []),
         ({}, []),
     ],
@@ -494,17 +550,8 @@ async def test_real_selection_saves_matte_and_prores_to_their_own_outputs(monkey
     assert saved == {"matte": MASK_URL, "rgba": PRORES_URL}
 
 
-def test_direct_download_reads_the_live_result_keys() -> None:
-    """The live API's keys differ from the preview docs (seen on a real job, 2026-11-05)."""
-    result = {"result": {"matte_video_url": MASK_URL, "cutout_video_url": PRORES_URL}}
+def test_direct_download_ignores_the_retired_result_keys() -> None:
+    """LTX's docs name only matte_video_url and cutout_video_url, so the pre-launch names are not read."""
+    result = {"result": {"video_url": MASK_URL, "rgba_video_url": PRORES_URL}}
 
-    assert _node()._direct_download_result_urls(result) == [
-        (ArtifactKind.VIDEO, MASK_URL),
-        (ArtifactKind.VIDEO, PRORES_URL),
-    ]
-
-
-def test_direct_download_prefers_live_keys_when_both_spellings_are_present() -> None:
-    result = {"result": {"matte_video_url": MASK_URL, "video_url": "https://other/old.mp4"}}
-
-    assert _node()._direct_download_result_urls(result) == [(ArtifactKind.VIDEO, MASK_URL)]
+    assert _node()._direct_download_result_urls(result) == []
