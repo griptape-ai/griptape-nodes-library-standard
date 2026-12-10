@@ -7,6 +7,7 @@ values feed the nodes that do run.
 """
 
 import json
+import re
 import shutil
 from typing import Any
 
@@ -18,11 +19,14 @@ from griptape_nodes_library.llm.agent_state import AgentState
 from griptape_nodes_library.llm.image_generation import ImageGenerationConfig, ImageProvider
 from griptape_nodes_library.llm.model_config import DEFAULT_BASE_URLS, ModelConfig, ModelProvider
 from griptape_nodes_library.llm.tools import build_toolset
+from griptape_nodes_library.utils.cloud_legacy_models import CLOUD_LEGACY_MODEL_VALUES
 
+from .fixture_tools import rewrite_pickled_strings
 from .harness import (
     FIXTURES,
     CompatEnv,
     FakeLLM,
+    fixture_source,
     load,
     materialize,
     node,
@@ -48,9 +52,30 @@ def model(node_name: str) -> ModelConfig:
     return config
 
 
+_MODEL_LIST_REPAIR = re.compile(
+    r"The saved workflow listed (.+), which this node no longer offers, so the list was replaced"
+)
+
+
+def _repairs_only_retired_models(line: str) -> bool:
+    """Whether ``line`` is the engine's model-list repair warning naming only models the library retired."""
+    match = _MODEL_LIST_REPAIR.search(line)
+    if match is None:
+        return False
+    named = re.findall(r"'([^']*)'", match.group(1))
+    return all(model in CLOUD_LEGACY_MODEL_VALUES for model in named)
+
+
 @pytest.mark.parametrize("name", ALL)
 async def test_fixture_loads_cleanly(name: str, compat_engine: CompatEnv, tmp_path) -> None:
-    assert await load(materialize(name, tmp_path)) == []
+    lines = await load(materialize(name, tmp_path))
+    assert [line for line in lines if not _repairs_only_retired_models(line)] == []
+
+
+async def test_fixture_with_retired_model_repairs_its_model_list(compat_engine: CompatEnv, tmp_path) -> None:
+    lines = await load(materialize("agent_memory", tmp_path))
+    assert any("node 'a2'" in line and "'gemini-3.5-flash'" in line for line in lines)
+    assert all(_repairs_only_retired_models(line) for line in lines)
 
 
 @pytest.mark.parametrize("name", ALL)
@@ -280,6 +305,20 @@ async def test_prompt_config_feeds_agent(node_type: str, compat_engine: CompatEn
     assert out("show", "text") == out("a2", "output")
 
 
+async def test_openai_prompt_keeps_unlisted_saved_model(compat_engine: CompatEnv, tmp_path) -> None:
+    path = tmp_path / "prompt_OpenAiPrompt.py"
+    path.write_text(rewrite_pickled_strings(fixture_source("prompt_OpenAiPrompt"), {"gpt-4.1": "gpt-3.5-turbo"}))
+    await load(path)
+
+    config = node("config")
+    exceptions = config.validate_before_workflow_run()
+
+    assert config.get_parameter_value("model") == "gpt-3.5-turbo"
+    assert exceptions is not None
+    assert len(exceptions) == 1
+    assert "'gpt-3.5-turbo'" in str(exceptions[0])
+
+
 class TestMcpAndAgentTools:
     async def test_fresh(self, compat_engine: CompatEnv, tmp_path, fake_llm: FakeLLM) -> None:
         await load(materialize("mcp_and_agent_tools", tmp_path))
@@ -329,7 +368,7 @@ class TestImageGeneration:
                 "gen_gtc",
                 ImageGenerationConfig(
                     provider=ImageProvider.GRIPTAPE_CLOUD,
-                    model="gpt-image-1-mini",
+                    model="gpt-image-2",
                     image_size="1024x1536",
                     quality="low",
                 ),
@@ -342,7 +381,6 @@ class TestImageGeneration:
                     model="gpt-image-1",
                     image_size="1024x1024",
                     quality="low",
-                    style="vivid",
                     background="transparent",
                     moderation="low",
                     output_format="png",  # main sends compression only for jpeg
@@ -384,7 +422,7 @@ class TestImageGeneration:
         ((config, prompt),) = compat_engine.image_requests
         assert (config.provider, config.model, config.image_size) == (
             ImageProvider.GRIPTAPE_CLOUD,
-            "gpt-image-1-mini",
+            "gpt-image-2",
             "1536x1024",
         )
         assert prompt.startswith("FAKE#")  # enhanced by the model

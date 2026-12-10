@@ -429,8 +429,6 @@ async def build_workflow() -> None:
                                 "openai",
                                 "gpt-image",
                                 "gpt-image-2",
-                                "gpt-image-1",
-                                "gpt-image-1.5",
                             ],
                             "icon": "sparkles",
                             "color": None,
@@ -441,8 +439,6 @@ async def build_workflow() -> None:
                                 {
                                     "type": "model_usage",
                                     "model_ids": [
-                                        "gtc_gpt_image_1",
-                                        "gtc_gpt_image_1_5",
                                         "gtc_gpt_image_2",
                                         "gtc_gpt_image_2_5_sunburst",
                                         "gtc_gpt_image_2_5_flare",

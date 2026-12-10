@@ -4,7 +4,7 @@ import json
 from typing import Any, ClassVar
 
 from griptape.artifacts.video_url_artifact import VideoUrlArtifact
-from griptape_nodes.exe_types.core_types import Parameter, ParameterGroup, ParameterMode
+from griptape_nodes.exe_types.core_types import NodeError, Parameter, ParameterGroup, ParameterMode
 from griptape_nodes.exe_types.param_components.model_access_component import ModelAccessComponent
 from griptape_nodes.exe_types.param_components.project_file_parameter import ProjectFileParameter
 from griptape_nodes.exe_types.param_types.parameter_bool import ParameterBool
@@ -15,8 +15,18 @@ from griptape_nodes.exe_types.param_types.parameter_string import ParameterStrin
 from griptape_nodes.exe_types.param_types.parameter_video import ParameterVideo
 from griptape_nodes.traits.options import Options
 
-from griptape_nodes_library.media import prepare_media_data_uri
+from griptape_nodes_library.media import (
+    coerce_media_url_or_data_uri,
+    is_public_https_domain_url,
+    prepare_media_data_uri,
+)
 from griptape_nodes_library.proxy import ArtifactKind, GriptapeProxyNode
+from griptape_nodes_library.video.ltx_video_vfx_base import (
+    MAX_IMAGE_DATA_URI_SIZE_BYTES,
+    MAX_IMAGE_FILE_SIZE_BYTES,
+    LTXVideoVfxBase,
+)
+from griptape_nodes_library.video.public_video_url_mixin import PublicVideoUrlMixin, decoded_data_uri_size
 
 __all__ = ["LTXImageToVideoGeneration"]
 
@@ -47,12 +57,14 @@ CAMERA_MOTION_OPTIONS = [
     "focus_shift",
 ]
 
+MB = 1024 * 1024
 
-class LTXImageToVideoGeneration(GriptapeProxyNode):
+
+class LTXImageToVideoGeneration(PublicVideoUrlMixin, GriptapeProxyNode):
     """Generate a video from an image using LTX AI models via Griptape Cloud model proxy.
 
     Inputs:
-        - image (ImageArtifact|ImageUrlArtifact|str): Input image (required, base64 data URI format)
+        - image (ImageArtifact|ImageUrlArtifact|str): Input image (required; uploaded to a public URL, else sent as a data URI)
         - last_frame (ImageArtifact|ImageUrlArtifact|str): Optional last frame image to interpolate toward
         - prompt (str): Text prompt for video generation (required)
         - model (str): Model to use (LTX 2 Pro, LTX 2 Fast, LTX 2.3 Pro, LTX 2.3 Fast, LTX 2.5 Pro, or LTX 2.5 Fast)
@@ -371,15 +383,17 @@ class LTXImageToVideoGeneration(GriptapeProxyNode):
                 self.set_parameter_value("duration", available_durations[0])
 
     async def _process_generation(self) -> None:
-        await super()._process_generation()
+        """Wrap generation with public-URL upload cleanup (delete scratch artifacts after run)."""
+        self._reset_video_uploads()
+        try:
+            await super()._process_generation()
+        finally:
+            await self._cleanup_video_uploads()
 
-    async def _get_parameters_async(self) -> dict[str, Any]:
-        """Get and process all parameters, including image conversion."""
+    def _get_parameters(self) -> dict[str, Any]:
         return {
             "prompt": self.get_parameter_value("prompt") or "",
             "model": self.get_parameter_value("model") or "ltx-2-fast",
-            "image_uri": await self._prepare_image_data_url_async(self.get_parameter_value("image")),
-            "last_frame_uri": await self._prepare_image_data_url_async(self.get_parameter_value("last_frame")),
             "resolution": self.get_parameter_value("resolution") or "1920x1080",
             "duration": self.get_parameter_value("duration") or 6,
             "fps": self.get_parameter_value("fps") or 25,
@@ -432,13 +446,56 @@ class LTXImageToVideoGeneration(GriptapeProxyNode):
 
     async def _prepare_image_data_url_async(self, image_input: Any) -> str | None:
         """Convert image input to a base64 data URL."""
-        return await prepare_media_data_uri(image_input, kind="image", node_name=self.name, fallback_mime="image/jpeg")
+        return await prepare_media_data_uri(image_input, kind="image", node_name=self.name, fallback_mime="image/png")
+
+    async def _resolve_image_uri(self, image_input: Any, *, label: str) -> str:
+        """Return the value for an image URI field: a public URL, else a base64 data URI within LTX's limit.
+
+        Applies the LTX VFX nodes' image checks. A public https URL passes through after a check of its
+        extension. Any other image is judged by its bytes for format and size, then uploaded to Griptape
+        Cloud so LTX fetches it by URL. Where the upload can't run, it is sent as a data URI, which LTX
+        caps at 7 MB encoded, so a larger one is rejected before submitting.
+        """
+        image_value = coerce_media_url_or_data_uri(image_input, kind="image")
+        if image_value and is_public_https_domain_url(image_value):
+            LTXVideoVfxBase._check_image_url_extension(image_value, label=label)
+            return image_value
+
+        source = await self._prepare_image_data_url_async(image_input)
+        if not source:
+            msg = f"Could not read the image in '{label}'. Check that it exists and is a supported format."
+            raise ValueError(msg)
+        mime_type, encoded = LTXVideoVfxBase._inspect_image(source, label=label)
+        data_uri = f"data:{mime_type};base64,{encoded}"
+
+        decoded_size = decoded_data_uri_size(data_uri)
+        if decoded_size > MAX_IMAGE_FILE_SIZE_BYTES:
+            msg = (
+                f"The image in '{label}' is {decoded_size / MB:.1f} MB, over LTX's "
+                f"{MAX_IMAGE_FILE_SIZE_BYTES // MB} MB limit for images. Reduce its size or save it as JPEG and try again."
+            )
+            raise ValueError(msg)
+
+        public_url = await self._upload_media_to_public_url(data_uri, kind="image")
+        if public_url:
+            return public_url
+
+        if decoded_size > MAX_IMAGE_DATA_URI_SIZE_BYTES:
+            msg = (
+                f"The image in '{label}' is {decoded_size / MB:.1f} MB. It could not be uploaded to Griptape "
+                "Cloud, so it would be sent inside the request, where LTX accepts images up to 7 MB encoded "
+                f"(about {MAX_IMAGE_DATA_URI_SIZE_BYTES / MB:.1f} MB). Check your Griptape Cloud API key, "
+                "or reduce its size or save it as JPEG, and try again."
+            )
+            raise ValueError(msg)
+        return data_uri
 
     async def _build_payload(self) -> dict[str, Any]:
         """Build the request payload for LTX API."""
-        params = await self._get_parameters_async()
+        params = self._get_parameters()
 
-        if not params["image_uri"]:
+        image = self.get_parameter_value("image")
+        if not image:
             msg = "Connect an image to 'Input Image'."
             raise ValueError(msg)
 
@@ -454,7 +511,7 @@ class LTXImageToVideoGeneration(GriptapeProxyNode):
         model_id = params["model"]
 
         payload: dict[str, Any] = {
-            "image_uri": params["image_uri"],
+            "image_uri": await self._resolve_image_uri(image, label="Input Image"),
             "prompt": params["prompt"].strip(),
             "model": model_id,
             "duration": int(params["duration"]),
@@ -463,8 +520,9 @@ class LTXImageToVideoGeneration(GriptapeProxyNode):
             "camera_motion": params["camera_motion"],
             "generate_audio": bool(params["generate_audio"]),
         }
-        if params["last_frame_uri"]:
-            payload["last_frame_uri"] = params["last_frame_uri"]
+        last_frame = self.get_parameter_value("last_frame")
+        if last_frame:
+            payload["last_frame_uri"] = await self._resolve_image_uri(last_frame, label="Last Frame Image")
 
         return payload
 
@@ -511,7 +569,8 @@ class LTXImageToVideoGeneration(GriptapeProxyNode):
         return ""
 
     def _handle_payload_build_error(self, e: Exception) -> None:
-        if isinstance(e, ValueError):
+        # NodeError and ValueError messages are written for the user, so show them as they are.
+        if isinstance(e, (NodeError, ValueError)):
             self._set_safe_defaults()
             self._set_status_results(was_successful=False, result_details=str(e))
             self._handle_failure_exception(e)

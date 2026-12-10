@@ -4,16 +4,24 @@ import re
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 from griptape_nodes.exe_types.core_types import NodeError
+from griptape_nodes.retained_mode.events.connection_events import (
+    CreateConnectionRequest,
+    ListConnectionsForNodeRequest,
+    ListConnectionsForNodeResultSuccess,
+)
+from griptape_nodes.retained_mode.events.flow_events import CreateFlowRequest
+from griptape_nodes.retained_mode.events.node_events import CreateNodeRequest
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
+from griptape_nodes.traits.button import Button, ButtonDetailsMessagePayload
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
 
 from griptape_nodes_library.files import extract_pdf_images
 from griptape_nodes_library.files.extract_pdf_images import ExtractPdfImages, OutputFormat, Rotation
+from griptape_nodes_library.utils.directory_settings import reject_connected_file_destination
 
 RED = (255, 0, 0)
 BLUE = (0, 0, 255)
@@ -22,6 +30,25 @@ BLUE = (0, 0, 255)
 @pytest.fixture
 def node(griptape_nodes: GriptapeNodes) -> ExtractPdfImages:  # noqa: ARG001
     return ExtractPdfImages(name="test_extract_pdf_images")
+
+
+@pytest.fixture
+def real_graph(open_workflow: None, tmp_path: Path) -> ExtractPdfImages:
+    """A real ExtractPdfImages node in a real flow, with outputs routed under tmp_path.
+
+    `DirectoryDestination.create()` does real engine work (next-version lookup, mkdir, mapping the
+    created path back to project-macro form) through the node's bound `WorkflowRuntime`, which only
+    a node actually built by the engine -- not a stand-in object -- has.
+    """
+    GriptapeNodes.ConfigManager().workspace_path = tmp_path
+    result = GriptapeNodes.handle_request(CreateFlowRequest(parent_flow_name=None, flow_name="TestFlow"))
+    assert result.succeeded(), result.result_details
+    result = GriptapeNodes.handle_request(CreateNodeRequest(node_type="ExtractPdfImages", node_name="epi"))
+    assert result.succeeded(), result.result_details
+    found = GriptapeNodes.ObjectManager().attempt_get_object_by_name("epi")
+    assert found is not None
+    assert type(found).__name__ == "ExtractPdfImages"
+    return found
 
 
 def _scan(size: tuple[int, int]) -> Image.Image:
@@ -100,8 +127,11 @@ def test_perform_extraction_saves_numbered_images_in_the_output_folder(
     pdf_path = tmp_path / "scan.pdf"
     pdf_path.write_bytes(_pdf([_scan((120, 160)), _scan((80, 100))]))
     out_dir = tmp_path / "extracted_v001"
-    monkeypatch.setattr(node, "_resolve_output_dir", lambda: out_dir)
-    monkeypatch.setattr(node, "_build_preview_url", lambda _path: "")
+    monkeypatch.setattr(
+        node._directory_param,
+        "build_directory",
+        lambda **_kwargs: SimpleNamespace(create=lambda: SimpleNamespace(resolve=lambda: out_dir)),
+    )
     node.set_parameter_value("path", str(pdf_path))
 
     node._perform_extraction()
@@ -118,8 +148,11 @@ def test_prefix_padding_and_format_name_the_files(
 ) -> None:
     pdf_path = tmp_path / "scan.pdf"
     pdf_path.write_bytes(_pdf([_scan((40, 40))]))
-    monkeypatch.setattr(node, "_resolve_output_dir", lambda: tmp_path)
-    monkeypatch.setattr(node, "_build_preview_url", lambda _path: "")
+    monkeypatch.setattr(
+        node._directory_param,
+        "build_directory",
+        lambda **_kwargs: SimpleNamespace(create=lambda: SimpleNamespace(resolve=lambda: tmp_path)),
+    )
     node.set_parameter_value("path", str(pdf_path))
     node.set_parameter_value("file_prefix", "scan")
     node.set_parameter_value("number_padding", "2")
@@ -183,92 +216,21 @@ def test_encrypted_pdf_needs_the_password(node: ExtractPdfImages) -> None:
     assert len(node._extract_images(buffer.getvalue(), "secret", Rotation.NONE)) == 1
 
 
-def test_setting_path_publishes_a_preview_of_the_first_image(
-    node: ExtractPdfImages, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pdf_path = tmp_path / "scan.pdf"
-    pdf_path.write_bytes(_pdf([_scan((120, 160))]))
-    monkeypatch.setattr(node, "_build_preview_url", lambda path: f"http://static/{Path(path).name}.jpg")
-
-    node.set_parameter_value("path", str(pdf_path))
-    node.after_value_set(node.path, str(pdf_path))
-
-    assert node.get_parameter_value("rotation_preview") == {
-        "operation": "rotate",
-        "media": "image",
-        "image_url": "http://static/scan.pdf.jpg",
-    }
-
-
-def test_changing_rotation_does_not_rebuild_the_preview_image(
-    node: ExtractPdfImages, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(node, "_build_preview_url", lambda _path: "http://static/first.jpg")
-    node.set_parameter_value("path", "/some/scan.pdf")
-    node.after_value_set(node.path, "/some/scan.pdf")
-    before = node.get_parameter_value("rotation_preview")
-    monkeypatch.setattr(node, "_build_preview_url", lambda _path: pytest.fail("rebuilt the preview image"))
-
-    node.set_parameter_value("rotation", Rotation.CLOCKWISE_90)
-    node.after_value_set(node.get_parameter_by_name("rotation"), Rotation.CLOCKWISE_90)  # type: ignore[arg-type]
-
-    assert node.get_parameter_value("rotation_preview") == before
-
-
-def test_preview_is_the_shared_rotate_preview_driven_by_the_rotation_setting(node: ExtractPdfImages) -> None:
+def test_viewer_takes_its_rotation_and_password_from_the_node(node: ExtractPdfImages) -> None:
     preview = node.get_parameter_by_name("rotation_preview")
     assert preview is not None
-    assert preview.ui_options["widget"] == "ImageProcessorPreview"
-    assert preview.ui_options["synced_parameters"] == ["rotation"]
-    assert node.get_parameter_by_name("rotation") is not None
-    assert node.get_parameter_value("rotation_preview")["operation"] == "rotate"
-    # The preview shows the PDF's first image, so the path stays editable.
+    assert preview.ui_options["widget"] == "PdfPageViewer"
+    assert preview.ui_options["synced_parameters"] == ["rotation", "password"]
+    # The viewer shows the PDF itself, so the path stays editable.
     assert not node.path.hide_property
 
 
-def test_loading_a_saved_path_builds_the_preview(
-    node: ExtractPdfImages, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pdf_path = tmp_path / "scan.pdf"
-    pdf_path.write_bytes(_pdf([_scan((120, 160))]))
-    monkeypatch.setattr(node, "_build_preview_url", lambda path: f"http://static/{Path(path).name}.jpg")
-
-    node.set_parameter_value("path", str(pdf_path), initial_setup=True)
-
-    assert node.get_parameter_value("rotation_preview")["image_url"] == "http://static/scan.pdf.jpg"
-
-
-def test_the_preview_knows_every_rotation_the_node_offers() -> None:
-    operations = (Path(__file__).parents[3] / "widgets" / "ImageProcessorPreview" / "_operations.js").read_text()
-    table = re.search(r"const QUARTER_TURNS = \{(.*?)\};", operations, re.DOTALL)
+def test_the_viewer_turns_pages_by_the_same_amount_as_extraction() -> None:
+    widget = (Path(__file__).parents[3] / "widgets" / "PdfPageViewer" / "PdfPageViewer.js").read_text()
+    table = re.search(r"const ROTATION_DEGREES = \{(.*?)\};", widget, re.DOTALL)
     assert table is not None
-    for rotation in Rotation:
-        assert f'"{rotation.value}"' in table.group(1) or f"{rotation.value}:" in table.group(1), rotation
-
-
-def test_build_preview_url_saves_a_small_copy_of_the_first_image(
-    node: ExtractPdfImages, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pdf_path = tmp_path / "scan.pdf"
-    pdf_path.write_bytes(_pdf([_scan((2000, 3000))]))
-    requested: list[Path] = []
-
-    class FakeStaticUrl:
-        url = "http://static/preview.jpg"
-
-    def fake_handle_request(request: Any) -> FakeStaticUrl:
-        requested.append(Path(request.file_path))
-        return FakeStaticUrl()
-
-    # Serving the file is the engine's job. Stub it so this test does not start static file machinery.
-    monkeypatch.setattr(extract_pdf_images, "CreateStaticFileDownloadUrlFromPathResultSuccess", FakeStaticUrl)
-    monkeypatch.setattr(extract_pdf_images, "GriptapeNodes", SimpleNamespace(handle_request=fake_handle_request))
-
-    url = node._build_preview_url(str(pdf_path))
-
-    assert url == "http://static/preview.jpg"
-    preview = _decode(requested[0].read_bytes())
-    assert max(preview.size) == 1000  # noqa: PLR2004
+    turns = {label: int(degrees) for label, degrees in re.findall(r'"([^"]+)":\s*(\d+)', table.group(1))}
+    assert turns == {rotation.value: degrees for rotation, degrees in extract_pdf_images.CLOCKWISE_DEGREES.items()}
 
 
 @pytest.mark.parametrize("output_format", [OutputFormat.ORIGINAL, OutputFormat.PNG])
@@ -290,28 +252,6 @@ def test_stored_jpeg_is_not_passed_through_as_png(node: ExtractPdfImages) -> Non
     assert _decode(result[0].data).format == "PNG"
 
 
-def test_entering_the_password_after_the_path_builds_the_preview(
-    node: ExtractPdfImages, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pdf_path = tmp_path / "protected.pdf"
-    pdf_path.write_bytes(_pdf([_scan((60, 80))]))
-    password = {"value": ""}
-
-    def build(_path: str) -> str:
-        return "http://static/preview.jpg" if password["value"] == "secret" else ""
-
-    monkeypatch.setattr(node, "_build_preview_url", build)
-    node.set_parameter_value("path", str(pdf_path))
-    node.after_value_set(node.path, str(pdf_path))
-    assert node.get_parameter_value("rotation_preview")["image_url"] == ""
-
-    password["value"] = "secret"
-    node.set_parameter_value("password", "secret")
-    node.after_value_set(node.get_parameter_by_name("password"), "secret")  # type: ignore[arg-type]
-
-    assert node.get_parameter_value("rotation_preview")["image_url"] == "http://static/preview.jpg"
-
-
 def test_failure_raises_when_failed_is_unwired(node: ExtractPdfImages) -> None:
     node.set_parameter_value("path", "unused.pdf")
     node._perform_extraction = lambda: (_ for _ in ()).throw(NodeError("No embedded images found"))  # type: ignore[method-assign]
@@ -327,3 +267,56 @@ def test_failure_follows_failed_when_wired(node: ExtractPdfImages) -> None:
     node._run_extraction()
     assert node.parameter_output_values["was_successful"] is False
     assert "No embedded images" in node.parameter_output_values["result_details"]
+
+
+def test_a_typed_folder_name_creates_a_versioned_folder(real_graph: ExtractPdfImages, tmp_path: Path) -> None:
+    real_graph.set_parameter_value("directory", "scans")
+
+    # Each resolve actually creates the folder, so the next one takes the next version.
+    first = real_graph._directory_param.build_directory().create().resolve()
+    second = real_graph._directory_param.build_directory().create().resolve()
+
+    assert first == tmp_path / "outputs" / "scans_v001"
+    assert second == tmp_path / "outputs" / "scans_v002"
+
+
+def test_old_default_directory_value_is_migrated_on_load(node: ExtractPdfImages) -> None:
+    """A saved workflow holding the pre-redesign default is rewritten to the new default."""
+    node.set_parameter_value("directory", "{outputs}/extracted_v{###}", initial_setup=True)
+
+    assert node.get_parameter_value("directory") == "extracted"
+
+
+def test_a_file_settings_node_connected_to_directory_raises(real_graph: ExtractPdfImages) -> None:
+    result = GriptapeNodes.handle_request(CreateNodeRequest(node_type="FileOutputSettings", node_name="fos"))
+    assert result.succeeded(), result.result_details
+    result = GriptapeNodes.handle_request(
+        CreateConnectionRequest(
+            source_node_name="fos",
+            source_parameter_name="file_destination",
+            target_node_name=real_graph.name,
+            target_parameter_name="directory",
+        )
+    )
+    assert result.succeeded(), result.result_details
+
+    with pytest.raises(NodeError, match="names a file, not a folder"):
+        reject_connected_file_destination(real_graph)
+
+
+def test_the_gear_button_connects_a_directory_settings_node_that_names_the_folder(
+    real_graph: ExtractPdfImages, tmp_path: Path
+) -> None:
+    result = real_graph._directory_param._on_configure_button_clicked(
+        Button(), ButtonDetailsMessagePayload(label="", variant="secondary", size="icon", state="normal")
+    )
+    assert result.success, result.details
+    connections = GriptapeNodes.handle_request(ListConnectionsForNodeRequest(node_name=real_graph.name))
+    assert isinstance(connections, ListConnectionsForNodeResultSuccess)
+    (connection,) = [c for c in connections.incoming_connections if c.target_parameter_name == "directory"]
+
+    settings = GriptapeNodes.ObjectManager().attempt_get_object_by_name(connection.source_node_name)
+    assert settings is not None
+    assert type(settings).__name__ == "DirectoryOutputSettings"
+    assert settings.get_parameter_value("dirname") == "extracted"
+    assert real_graph._directory_param.build_directory().create().resolve() == tmp_path / "outputs" / "extracted_v001"

@@ -12,55 +12,6 @@ This directory contains integration tests for the Seedance video generation node
 
 ## Test Files
 
-### `test_seedance_video_generation.py`
-
-Basic integration test for all Seedance models.
-
-**Usage:**
-
-```bash
-# Test default model (Seedance 2.0 Fast)
-python tests/integration/test_seedance_video_generation.py
-
-# Test with custom prompt
-python tests/integration/test_seedance_video_generation.py --prompt "A cat walking"
-
-# Test a specific model
-python tests/integration/test_seedance_video_generation.py --model "Seedance 2.0"
-
-# Test all models
-python tests/integration/test_seedance_video_generation.py --test-all
-
-# Test with GTC storage backend
-python tests/integration/test_seedance_video_generation.py --storage-backend gtc
-```
-
-### `test_seedance_2_0_features.py`
-
-Comprehensive tests for Seedance 2.0 specific features.
-
-**Usage:**
-
-```bash
-# Run all 2.0 feature tests
-python tests/integration/test_seedance_2_0_features.py --test all
-
-# Test basic text-to-video
-python tests/integration/test_seedance_2_0_features.py --test text-to-video
-
-# Test Seedance 2.0 Fast
-python tests/integration/test_seedance_2_0_features.py --test fast
-
-# Test audio generation
-python tests/integration/test_seedance_2_0_features.py --test audio
-
-# Test smart duration (-1)
-python tests/integration/test_seedance_2_0_features.py --test smart-duration
-
-# Test with GTC storage backend
-python tests/integration/test_seedance_2_0_features.py --storage-backend gtc --test all
-```
-
 ### `test_seedance_2_5.py`
 
 Text-to-video test for the dedicated `Seedance25VideoGeneration` node. Seedance 2.5 has a single
@@ -127,7 +78,7 @@ python tests/integration/test_seedance_2_5_first_frame.py --storage-backend gtc
 - ✓ Text to Video task
 - ✓ First/Last Frame task, `ratio` locked to adaptive
 - ✓ `mov` output format (2.5 only)
-- ✓ 480p/720p/1080p resolution (no 4k)
+- ✓ 480p/720p/1080p/4k resolution
 - ✓ Duration 4-30 seconds
 - ✓ Smart duration (-1)
 - ✓ `omni_reference_task_type` declared for the three reference subtasks
@@ -209,7 +160,7 @@ make up
 sleep 10
 
 # Run tests
-python tests/integration/test_seedance_2_0_features.py --test all --storage-backend local
+python tests/integration/test_seedance_2_0.py --storage-backend local
 
 # Cleanup
 make down

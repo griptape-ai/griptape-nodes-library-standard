@@ -17,6 +17,7 @@ from griptape_nodes.exe_types.param_components.artifact_url.public_artifact_url_
     PublicArtifactUrlParameter,
 )
 
+from griptape_nodes_library.proxy import proxy_auth_provider_parameter
 from griptape_nodes_library.video import seedance_common
 
 if TYPE_CHECKING:
@@ -65,7 +66,10 @@ def upload_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> UploadEnv:
         self._parameter = artifact_url_parameter
         self._disclaimer_message = disclaimer_message
         self._request_timeout = request_timeout
+        self._base_url = "https://cloud.griptape.ai"
         self._storage_driver = env  # type: ignore[assignment] - fake stands in for GriptapeCloudStorageDriver
+        # The component reuses its driver only for the credential it was built with.
+        self._storage_driver_credential = self._credential()
 
     monkeypatch.setattr(PublicArtifactUrlParameter, "__init__", fake_init)
 
@@ -84,3 +88,17 @@ def upload_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> UploadEnv:
     static_file.parent.mkdir(parents=True, exist_ok=True)
     static_file.write_bytes(b"\x89PNG style bytes")
     return env
+
+
+@pytest.fixture
+def byteplus_asset_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer the customer's ModelArk AK/SK secrets so a BYOK registration check can resolve them."""
+    stub_values = {"BYTEPLUS_ACCESS_KEY": "test-access-key", "BYTEPLUS_SECRET_KEY": "test-secret-key"}
+    real_get_secret = proxy_auth_provider_parameter.get_secret
+
+    def fake_get_secret(name: str, *, error_on_missing: bool = True) -> str | None:
+        if name in stub_values:
+            return stub_values[name]
+        return real_get_secret(name, error_on_missing=error_on_missing)
+
+    monkeypatch.setattr(proxy_auth_provider_parameter, "get_secret", fake_get_secret)

@@ -12,7 +12,7 @@ from griptape_nodes.retained_mode.events.parameter_events import (
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 from griptape_nodes.traits.file_system_picker import FileSystemPicker
 
-from griptape_nodes_library.utils.video_utils import validate_url
+from griptape_nodes_library.media.local_files import validate_url
 
 
 def default_extract_url_from_artifact_value(
@@ -420,6 +420,10 @@ class ArtifactPathTethering:
             tooltip=tooltip,
             ui_options={"display_name": display_name},
             allowed_modes={ParameterMode.PROPERTY, ParameterMode.OUTPUT},
+            # Project directories such as {outputs} are workflow variables, so substitution would
+            # write an absolute path out of process() and the saved workflow would lose its macro.
+            # Macro paths are resolved where the file is read.
+            allow_variable_substitution=False,
         )
 
         # Add file system picker trait

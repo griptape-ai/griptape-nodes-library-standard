@@ -45,12 +45,24 @@ RGBA_FILE_PARAMETER = "rgba_video_file"
 INPUT_PARAMETER_LABEL = "input video"
 
 # Input limits per the LTX alpha generation docs.
-MAX_FRAMES = 3072
+# The frame cap falls as resolution rises. Each entry is (largest short side it covers, frame cap),
+# and anything above the last short side takes the final cap.
+FRAME_CAPS_BY_SHORT_SIDE = ((1080, 3072), (1440, 2800))
+MAX_FRAMES_ABOVE_1440 = 720
+MIN_FPS = 1.0
 MAX_LONG_SIDE = 3840
 MAX_SHORT_SIDE = 2160
 # Longest allowed long:short aspect ratio, 32:9.
 MAX_ASPECT_LONG = 32
 MAX_ASPECT_SHORT = 9
+
+
+def _max_frames_for_short_side(short_side: int) -> int:
+    """Return the frame cap LTX applies to an input with this short side."""
+    for largest_short_side, cap in FRAME_CAPS_BY_SHORT_SIDE:
+        if short_side <= largest_short_side:
+            return cap
+    return MAX_FRAMES_ABOVE_1440
 
 
 class _ProbeResult(NamedTuple):
@@ -65,14 +77,15 @@ class _ProbeResult(NamedTuple):
     height: int
     frames: int
     duration_seconds: float
+    # 0.0 when ffprobe reports no usable frame rate. The fps minimum is only enforced for a known rate.
+    fps: float = 0.0
 
 
-def _first_url(result: dict[str, Any], keys: tuple[str, ...]) -> str | None:
-    """Return the first non-empty string URL in ``result`` among ``keys``."""
-    for key in keys:
-        url = result.get(key)
-        if isinstance(url, str) and url:
-            return url
+def _result_url(result: dict[str, Any], key: str) -> str | None:
+    """Return ``result[key]`` when it is a non-empty string URL."""
+    url = result.get(key)
+    if isinstance(url, str) and url:
+        return url
     return None
 
 
@@ -124,10 +137,12 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
             ParameterVideo(
                 name="video",
                 tooltip=(
-                    "Video to generate an alpha matte for. Up to 3,072 frames, 3840 pixels on the long side "
+                    "Video to generate an alpha matte for. At least 1 fps, 3840 pixels on the long side "
                     "and 2160 on the short side, an aspect ratio of at most 32:9, and 200 MB. "
-                    "Billed per second of video by its short side: up to 1080 pixels $0.25/s, "
-                    "up to 1440 pixels $0.50/s, up to 2160 pixels $1.00/s."
+                    "Frames are capped by short side: up to 1080 pixels 3,072, up to 1440 pixels 2,800, "
+                    "above that 720. "
+                    "Billed per second of video by its short side: up to 1080 pixels $0.10/s, "
+                    "up to 1440 pixels $0.25/s, up to 2160 pixels $1.00/s."
                 ),
                 allowed_modes={ParameterMode.INPUT},
                 hide_property=True,
@@ -329,7 +344,7 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
             if duration <= 0 and frames > 0 and fps > 0:
                 duration = frames / fps
 
-            return _ProbeResult(width, height, frames, duration)
+            return _ProbeResult(width, height, frames, duration, fps)
         except (
             subprocess.TimeoutExpired,
             subprocess.CalledProcessError,
@@ -383,16 +398,10 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
         if probed is None:
             return
 
-        width, height, frames, _ = probed
+        width, height, frames, _, fps = probed
         long_side = max(width, height)
         short_side = min(width, height)
 
-        if frames > MAX_FRAMES:
-            msg = (
-                f"The video in '{label}' has {frames} frames, but alpha generation accepts up to "
-                f"{MAX_FRAMES}. Trim the video and try again."
-            )
-            raise NodeError(msg)
         if long_side > MAX_LONG_SIDE:
             msg = (
                 f"The video in '{label}' is {width}x{height}. Its long side is {long_side} pixels, "
@@ -409,6 +418,20 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
             msg = (
                 f"The video in '{label}' is {width}x{height}, a wider aspect ratio than the "
                 f"{MAX_ASPECT_LONG}:{MAX_ASPECT_SHORT} that alpha generation accepts. Crop it and try again."
+            )
+            raise NodeError(msg)
+        if 0 < fps < MIN_FPS:
+            msg = (
+                f"The video in '{label}' runs at {fps:g} fps, but alpha generation needs at least "
+                f"{MIN_FPS:g}. Re-encode it at a higher frame rate and try again."
+            )
+            raise NodeError(msg)
+        # The frame cap depends on resolution, so it is checked once the dimensions are known to be in range.
+        max_frames = _max_frames_for_short_side(short_side)
+        if frames > max_frames:
+            msg = (
+                f"The video in '{label}' is {width}x{height} and has {frames} frames, but alpha generation "
+                f"accepts up to {max_frames} at that resolution. Trim the video and try again."
             )
             raise NodeError(msg)
 
@@ -458,15 +481,13 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
         result = result_json.get("result") if isinstance(result_json, dict) else None
         if not isinstance(result, dict):
             return []
-        # The live API returns matte_video_url / cutout_video_url; the preview docs (as of 2026-11-05)
-        # still say video_url / rgba_video_url. Accept both, live spelling first.
-        mask_url = _first_url(result, ("matte_video_url", "video_url"))
+        mask_url = _result_url(result, "matte_video_url")
         if not mask_url:
             # Both outputs are videos told apart by position. Without the matte, the ProRes would land
             # at position 0 and be saved as the matte, so report no outputs and let the matte save fail.
             return []
         urls: list[tuple[str, str]] = [(ArtifactKind.VIDEO, mask_url)]
-        rgba_url = _first_url(result, ("cutout_video_url", "rgba_video_url"))
+        rgba_url = _result_url(result, "cutout_video_url")
         if rgba_url:
             urls.append((ArtifactKind.VIDEO, rgba_url))
         return urls
