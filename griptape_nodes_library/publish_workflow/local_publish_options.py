@@ -1,9 +1,11 @@
 """Publish-time options provider for the local folder publisher.
 
 Called by the engine when the frontend opens the publish dialog. Returns a
-single field for the destination directory. If a previous publish saved a
-config under the StartFlow node's metadata, that value pre-populates the
-field.
+single field for the destination directory, pre-populated from the workflow's
+Folder Configuration node via ``request.configuration``. A workflow published
+before that node existed instead kept its directory on the Start Flow node's
+``publish_config`` metadata; the engine does not read that legacy shape back
+(it's each library's own fallback), so this module still checks for it.
 """
 
 from __future__ import annotations
@@ -37,6 +39,14 @@ def _find_start_flow_node():  # noqa: ANN202
     return None
 
 
+def _get_legacy_publish_config() -> dict | None:
+    start_flow = _find_start_flow_node()
+    if start_flow is None:
+        return None
+    saved = start_flow.metadata.get("publish_config")
+    return saved if isinstance(saved, dict) else None
+
+
 def _get_workspace_directory() -> str:
     result = GriptapeNodes.handle_request(GetConfigValueRequest(category_and_key="workspace_directory"))
     if isinstance(result, GetConfigValueResultSuccess) and result.value:
@@ -46,14 +56,7 @@ def _get_workspace_directory() -> str:
 
 def get_local_publish_options(request: GetPublishOptionsRequest) -> GetPublishOptionsResultSuccess:
     """Build the list of fields for the local folder publish dialog."""
-    current: dict = request.current_selections or {}
-
-    if not current:
-        start_flow = _find_start_flow_node()
-        if start_flow is not None:
-            saved = start_flow.metadata.get("publish_config")
-            if isinstance(saved, dict):
-                current = saved
+    current: dict = request.current_selections or request.configuration or _get_legacy_publish_config() or {}
 
     default_directory = current.get(PUBLISH_OUTPUT_DIRECTORY_FIELD) or _get_workspace_directory()
 

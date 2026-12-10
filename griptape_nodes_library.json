@@ -39,7 +39,7 @@
     "author": "Griptape, Inc",
     "description": "Default nodes for Griptape Nodes",
     "library_version": "0.93.0",
-    "engine_version": "0.114.1",
+    "engine_version": "0.116.0",
     "tags": [
       "Griptape",
       "AI"
@@ -6832,6 +6832,20 @@
         "tags": [
           "workflow",
           "execution"
+        ]
+      }
+    },
+    {
+      "class_name": "FolderConfiguration",
+      "file_path": "griptape_nodes_library/publish_workflow/folder_configuration.py",
+      "metadata": {
+        "category": "workflows",
+        "description": "Remembers where this workflow was last published to a folder. Added by Publish to Folder.",
+        "display_name": "Folder Configuration",
+        "hidden_from_library": true,
+        "tags": [
+          "workflow",
+          "publish"
         ]
       }
     },

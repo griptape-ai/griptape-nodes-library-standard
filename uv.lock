@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = "==3.12.*"
 
 [[package]]
@@ -673,7 +673,7 @@ loaders-pdf = [
 
 [[package]]
 name = "griptape-nodes-engine"
-version = "0.114.1"
+version = "0.116.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -693,7 +693,7 @@ dependencies = [
     { name = "portalocker" },
     { name = "pydantic" },
     { name = "pydantic-ai-harness", extra = ["skills"] },
-    { name = "pydantic-ai-slim", extra = ["mcp", "openai"] },
+    { name = "pydantic-ai-slim", extra = ["anthropic", "mcp", "openai"] },
     { name = "python-dotenv" },
     { name = "rich" },
     { name = "ruamel-yaml" },
@@ -709,9 +709,9 @@ dependencies = [
     { name = "websockets" },
     { name = "xdg-base-dirs" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2c/73/bdccb3b28bd3fe912ce2ec242b2bc386668193bc58bca48608c2b8fa6cb2/griptape_nodes_engine-0.114.1.tar.gz", hash = "sha256:a86c26bc7029df2271e28fec92202000d281d7668992c593cfa82039a40c2e18", size = 1827641, upload-time = "2026-12-03T18:28:49.731Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7b/0c/ee3c0ee83f8e7266378d9354bbc323ab1cdd5d0e19d137b631074bd2d34a/griptape_nodes_engine-0.116.0.tar.gz", hash = "sha256:a9f56a835076b16dc4fddef062ae4bbd7c680f2260e3850ffa5f89b2538a6338", size = 1862850, upload-time = "2026-12-09T20:29:13.668Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6b/9a/c827ea0cb367fa508d9fd5153282fadafd89c7ad31313e0e86dc0b4a9347/griptape_nodes_engine-0.114.1-py3-none-any.whl", hash = "sha256:210cbaeaf64cabf5a0a45bb71ac232355cd848c1e150692370ffa1dec32c34da", size = 2132646, upload-time = "2026-12-03T18:28:47.813Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/17/650a5b71d09024d4b77c71d79f67790b2201283fa8a0f0588aa36094bd7f/griptape_nodes_engine-0.116.0-py3-none-any.whl", hash = "sha256:55f000f0e1d8de946c1a136cef30c502a8beaeff73f762b2ad943c313fd4ed5f", size = 2175183, upload-time = "2026-12-09T20:29:11.893Z" },
 ]
 
 [[package]]
@@ -774,7 +774,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "griptape-nodes-engine", specifier = ">=0.114.1" },
+    { name = "griptape-nodes-engine", specifier = ">=0.116.0" },
     { name = "lxml-stubs", specifier = ">=0.5.1" },
     { name = "pyright", specifier = ">=1.1.396" },
     { name = "pytest" },
