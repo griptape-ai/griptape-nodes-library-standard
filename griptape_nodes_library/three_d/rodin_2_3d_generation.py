@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -16,11 +17,12 @@ from griptape_nodes.exe_types.param_types.parameter_image import ParameterImage
 from griptape_nodes.exe_types.param_types.parameter_int import ParameterInt
 from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
 from griptape_nodes.exe_types.param_types.parameter_three_d import Parameter3D
-from griptape_nodes.files.file import File, FileLoadError
 from griptape_nodes.files.project_file import ProjectFileDestination
+from griptape_nodes.traits.file_format import FileFormat, FileFormatKind
 from griptape_nodes.traits.options import Options
 from griptape_nodes.utils.artifact_normalization import normalize_artifact_input, normalize_artifact_list
 
+from griptape_nodes_library.media import prepare_media_data_uri
 from griptape_nodes_library.proxy import GriptapeProxyNode
 from griptape_nodes_library.three_d.three_d_artifact import ThreeDUrlArtifact
 
@@ -30,6 +32,11 @@ __all__ = ["Rodin23DGeneration"]
 
 # Maximum number of input images supported
 MAX_INPUT_IMAGES = 5
+
+# Hyper3D takes exactly three whole-number bounding-box dimensions, each 1-2048
+BBOX_DIMENSIONS = 3
+BBOX_MIN = 1
+BBOX_MAX = 2048
 
 # Output format options
 GLB_FORMAT = "glb"
@@ -114,6 +121,9 @@ class Rodin23DGeneration(GriptapeProxyNode):
         self.add_parameter(
             ParameterList(
                 name="input_images",
+                item_converters=[
+                    partial(normalize_artifact_input, artifact_type=ImageUrlArtifact, accepted_types=(ImageArtifact,))
+                ],
                 input_types=[
                     "ImageArtifact",
                     "ImageUrlArtifact",
@@ -148,7 +158,7 @@ class Rodin23DGeneration(GriptapeProxyNode):
                 default_value=DEFAULT_GEOMETRY_FORMAT,
                 tooltip="Output 3D file format",
                 allow_output=False,
-                traits={Options(choices=GEOMETRY_FORMAT_OPTIONS)},
+                traits={Options(choices=GEOMETRY_FORMAT_OPTIONS), FileFormat(kind=FileFormatKind.THREE_D)},
                 ui_options={"display_name": "File Format"},
             )
         )
@@ -230,7 +240,10 @@ class Rodin23DGeneration(GriptapeProxyNode):
             ParameterString(
                 name="bbox_condition",
                 default_value="",
-                tooltip="Bounding box dimensions as comma-separated values: Width(Y), Height(Z), Length(X). Example: 1.0,2.0,3.0",
+                tooltip=(
+                    "Bounding box dimensions as three comma-separated whole numbers from "
+                    f"{BBOX_MIN} to {BBOX_MAX}: Width(Y), Height(Z), Length(X). Example: 100,200,300"
+                ),
                 allow_output=False,
                 hide=True,
                 ui_options={"display_name": "Bounding Box (Y,Z,X)"},
@@ -332,29 +345,23 @@ class Rodin23DGeneration(GriptapeProxyNode):
         super().after_value_set(parameter, value)
         self._seed_parameter.after_value_set(parameter, value)
 
-        # Convert string paths to ImageUrlArtifact by uploading to static storage
-        # Handle both the list parameter itself and individual child parameters
-        is_input_images = parameter.name == "input_images"
-        is_child_of_input_images = (
-            hasattr(parameter, "parent_container_name") and parameter.parent_container_name == "input_images"
-        )
-
-        if is_input_images and isinstance(value, list):
-            # Normalize the entire list when it's set as a whole
-            updated_list = normalize_artifact_list(value, ImageUrlArtifact, accepted_types=(ImageArtifact,))
-            if updated_list != value:
-                self.set_parameter_value("input_images", updated_list)
-        elif is_child_of_input_images and value is not None:
-            # Normalize individual items when they're added to the list
-            normalized_value = normalize_artifact_input(value, ImageUrlArtifact, accepted_types=(ImageArtifact,))
-            if normalized_value != value:
-                # Update the child parameter value
-                if parameter.name in self.parameter_values:
-                    self.parameter_values[parameter.name] = normalized_value
-                self.publish_update_to_parameter(parameter.name, normalized_value)
-
     def preprocess(self) -> None:
         self._seed_parameter.preprocess()
+
+    def validate_before_node_run(self) -> list[Exception] | None:
+        exceptions = super().validate_before_node_run() or []
+        params = self._get_parameters()
+
+        image_count = len(params["input_images"])
+        if image_count > MAX_INPUT_IMAGES:
+            exceptions.append(ValueError(self._too_many_images_message(image_count)))
+
+        try:
+            parse_bbox_condition(params["bbox_condition"])
+        except ValueError as e:
+            exceptions.append(e)
+
+        return exceptions or None
 
     async def _process_generation(self) -> None:
         self.preprocess()
@@ -446,18 +453,15 @@ class Rodin23DGeneration(GriptapeProxyNode):
 
     def _add_bbox_condition(self, payload: dict[str, Any], params: dict[str, Any]) -> None:
         """Parse and add bounding box condition to payload."""
-        bbox_condition = params.get("bbox_condition", "").strip()
-        if not bbox_condition:
-            return
+        values = parse_bbox_condition(params.get("bbox_condition", ""))
+        if values is not None:
+            payload["bbox_condition"] = values
 
-        try:
-            # Parse comma-separated values: Width(Y), Height(Z), Length(X)
-            values = [int(float(v.strip())) for v in bbox_condition.split(",")]
-            bbox_dimensions = 3
-            if len(values) == bbox_dimensions:
-                payload["bbox_condition"] = values
-        except ValueError:
-            self._log(f"Invalid bbox_condition format: {bbox_condition}")
+    def _too_many_images_message(self, image_count: int) -> str:
+        return (
+            f"Rodin Gen-2 accepts at most {MAX_INPUT_IMAGES} input images and {image_count} are connected. "
+            "Remove some from 'Input Images'."
+        )
 
     async def _process_images_for_payload(self, params: dict[str, Any]) -> list[str]:
         """Process input images into base64 data URIs for JSON payload."""
@@ -465,51 +469,20 @@ class Rodin23DGeneration(GriptapeProxyNode):
         if not isinstance(input_images_list, list):
             input_images_list = [input_images_list] if input_images_list else []
 
+        if len(input_images_list) > MAX_INPUT_IMAGES:
+            raise ValueError(self._too_many_images_message(len(input_images_list)))
+
         images: list[str] = []
         for image_input in input_images_list:
-            if len(images) >= MAX_INPUT_IMAGES:
-                break
-
             data_uri = await self._prepare_image_data_uri(image_input)
             if data_uri:
                 images.append(data_uri)
 
         return images
 
-    def _extract_image_value(self, image_input: Any) -> str | None:
-        """Extract a string value (URL, file path, or base64) from an image input."""
-        if isinstance(image_input, str):
-            return image_input
-
-        try:
-            if hasattr(image_input, "value"):
-                value = getattr(image_input, "value", None)
-                if isinstance(value, str):
-                    return value
-
-            if hasattr(image_input, "base64"):
-                b64 = getattr(image_input, "base64", None)
-                if isinstance(b64, str) and b64:
-                    return b64
-        except Exception:
-            return None
-
-        return None
-
     async def _prepare_image_data_uri(self, image_input: Any) -> str | None:
-        """Convert an image input to a data URI via File."""
-        if not image_input:
-            return None
-
-        image_value = self._extract_image_value(image_input)
-        if not image_value:
-            return None
-
-        try:
-            return await File(image_value).aread_data_uri(fallback_mime="image/png")
-        except FileLoadError:
-            logger.debug("%s failed to load image value: %s", self.name, image_value)
-            return None
+        """Convert an image input to a base64 data URI."""
+        return await prepare_media_data_uri(image_input, kind="image", node_name=self.name)
 
     async def _parse_result(self, result_json: dict[str, Any], generation_id: str) -> None:
         params = self._get_parameters()
@@ -802,3 +775,34 @@ class Rodin23DGeneration(GriptapeProxyNode):
         self._set_safe_defaults()
         self._set_status_results(was_successful=False, result_details=str(e))
         self._handle_failure_exception(e)
+
+
+def parse_bbox_condition(text: str) -> list[int] | None:
+    """Parse a "Width,Height,Length" string into the three integers Hyper3D accepts.
+
+    Returns None for an empty string. Values like "100.0" are accepted as whole
+    numbers; anything fractional, non-numeric, out of range, or not exactly three
+    values raises ValueError rather than being rounded or dropped.
+    """
+    text = text.strip()
+    if not text:
+        return None
+
+    parts = [part.strip() for part in text.split(",")]
+    invalid = ValueError(
+        f"Bounding Box must be {BBOX_DIMENSIONS} comma-separated whole numbers from {BBOX_MIN} to {BBOX_MAX}, "
+        f"such as 100,200,300. Got: {text!r}"
+    )
+    if len(parts) != BBOX_DIMENSIONS:
+        raise invalid
+
+    values: list[int] = []
+    for part in parts:
+        try:
+            number = float(part)
+        except ValueError:
+            raise invalid from None
+        if not number.is_integer() or not BBOX_MIN <= number <= BBOX_MAX:
+            raise invalid
+        values.append(int(number))
+    return values

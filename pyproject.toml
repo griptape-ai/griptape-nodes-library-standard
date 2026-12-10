@@ -7,7 +7,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
   # Artifacts, loaders, and chunkers only. LLM work goes through pydantic-ai.
   "griptape[loaders-image,loaders-pdf]>=1.11.0",
-  "pydantic-ai-slim[anthropic,bedrock,cohere,mcp,openai]>=2.48.0",
+  "pydantic-ai-slim[anthropic,bedrock,cohere,mcp,openai]>=2.77.0",
   "ddgs>=9.0.0",
   "exa-py>=2.0.0",
   "trafilatura>=2.0",
@@ -62,7 +62,7 @@ line-ending = "auto"
 
 [dependency-groups]
 dev = [
-  "griptape-nodes-engine>=0.104.0",
+  "griptape-nodes-engine>=0.114.1",
   "pyright>=1.1.396",
   "pytest-asyncio>=0.21.0",
   "ruff>=0.8.0",
@@ -72,14 +72,17 @@ dev = [
 ]
 
 [tool.pyright]
+# .venv-dev, not .venv: the dev group lives there, while .venv holds only the runtime
+# dependencies the engine installs from the manifest. See CONTRIBUTING.md for why.
 venvPath = "."
-venv = ".venv"
+venv = ".venv-dev"
 include = ["."]
 exclude = [
   "**/templates/*",
   "tests/unit/compat/fixtures",
   "tests/integration/*",
   ".venv",
+  ".venv-dev",
   "**/node_modules",
   "**/__pycache__",
   "**/.*",

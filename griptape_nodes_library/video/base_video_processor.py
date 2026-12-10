@@ -21,17 +21,18 @@ from griptape_nodes.retained_mode.events.artifact_events import (
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 from griptape_nodes.traits.options import Options
 
-from griptape_nodes_library.utils.ffmpeg_utils import describe_ffmpeg_failure
+from griptape_nodes_library.image.image_preview import ImagePreviewMixin
+from griptape_nodes_library.media import validate_url
+from griptape_nodes_library.utils.ffmpeg_utils import describe_ffmpeg_failure, is_quarter_turned
 from griptape_nodes_library.utils.file_utils import generate_filename
 from griptape_nodes_library.utils.video_utils import (
     detect_video_format,
     dict_to_video_url_artifact,
     to_video_artifact,
-    validate_url,
 )
 
 
-class BaseVideoProcessor(SuccessFailureNode, ABC):
+class BaseVideoProcessor(ImagePreviewMixin, SuccessFailureNode, ABC):
     """Base class for video processing nodes with common functionality."""
 
     # Default video properties constants
@@ -55,6 +56,9 @@ class BaseVideoProcessor(SuccessFailureNode, ABC):
     # Frame rate tolerance for comparison (in fps)
     FRAME_RATE_TOLERANCE: ClassVar[float] = 0.01
 
+    # A subclass that names a PREVIEW_OPERATION previews it on a frame of the video it can scrub through
+    PREVIEW_IMAGES: ClassVar[dict[str, str]] = {"video": "video_url"}
+
     def __init__(self, name: str, metadata: dict[Any, Any] | None = None) -> None:
         super().__init__(name, metadata)
         self.add_parameter(
@@ -69,6 +73,8 @@ class BaseVideoProcessor(SuccessFailureNode, ABC):
                 converters=[self._convert_video_input],
             )
         )
+
+        self._add_preview_parameter()
 
         self._setup_custom_parameters()
 
@@ -92,12 +98,7 @@ class BaseVideoProcessor(SuccessFailureNode, ABC):
 
         self._register_primary_output_parameter()
 
-        self._output_file = ProjectFileParameter(
-            node=self,
-            name="output_file",
-            default_filename=self._get_output_file_default_filename(),
-        )
-        self._output_file.add_parameter()
+        self._setup_output_file_parameter()
 
         self._setup_logging_group()
 
@@ -121,6 +122,22 @@ class BaseVideoProcessor(SuccessFailureNode, ABC):
                 ui_options={"pulse_on_run": True, "expander": True, "display_name": "Processed Video"},
             )
         )
+
+    def _setup_output_file_parameter(self) -> None:
+        """Add the project file path that _save_video_artifact writes to."""
+        self._output_file = ProjectFileParameter(
+            node=self,
+            name="output_file",
+            default_filename=self._get_output_file_default_filename(),
+        )
+        self._output_file.add_parameter()
+
+    @staticmethod
+    def _swap_filename_extension(filename: Any, new_extension: str) -> str:
+        if not isinstance(filename, str) or not filename:
+            return f"output.{new_extension}"
+        path = Path(filename)
+        return str(path.with_suffix(f".{new_extension}"))
 
     def _get_output_file_default_filename(self) -> str:
         """Default filename for the project file save path; subclasses may set OUTPUT_FILE_DEFAULT_FILENAME."""
@@ -234,9 +251,12 @@ class BaseVideoProcessor(SuccessFailureNode, ABC):
                 else:
                     frame_rate = float(fps_str)
 
-                # Get resolution
+                # Get resolution as displayed. ffmpeg auto-rotates on decode, so a clip stored
+                # landscape with a 90/270 degree rotation tag reaches filters as portrait.
                 width = int(video_stream.get("width", self.DEFAULT_WIDTH))
                 height = int(video_stream.get("height", self.DEFAULT_HEIGHT))
+                if is_quarter_turned(video_stream):
+                    width, height = height, width
 
                 # Get duration
                 duration_str = video_stream.get("duration", "0")

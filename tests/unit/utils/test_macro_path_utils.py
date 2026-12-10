@@ -92,6 +92,7 @@ class TestResolveToMacroPath:
     @pytest.mark.skipif(
         sys.platform.startswith("win"), reason="symlink creation requires elevated privileges on Windows"
     )
+    @pytest.mark.usefixtures("open_workflow")
     def test_absolute_path_through_symlinked_workspace_resolves_to_real_path(
         self,
         monkeypatch,

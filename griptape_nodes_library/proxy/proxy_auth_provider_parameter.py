@@ -4,13 +4,52 @@ from typing import Any
 
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMessage
 from griptape_nodes.exe_types.param_types.parameter_bool import ParameterBool
-from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 from griptape_nodes.traits.button import Button
 
-from griptape_nodes_library.proxy.proxy_api_key_providers import ProxyApiKeyProviderConfig
+from griptape_nodes_library.proxy.proxy_api_key_providers import ProxyAuthConfig
 from griptape_nodes_library.utils.node_error_utils import missing_secret_error, missing_secret_message
+from griptape_nodes_library.utils.secret_utils import get_secret
 
-__all__ = ["ProxyAuthProviderParameter"]
+__all__ = ["ProxyAuthProviderParameter", "resolve_auth_info", "secrets_set"]
+
+
+def secrets_set(config: ProxyAuthConfig) -> bool:
+    """Whether every secret `config` needs is set to a non-blank value."""
+    return all(_secret_is_set(secret_name) for secret_name in config.secret_names)
+
+
+def _secret_is_set(secret_name: str) -> bool:
+    secret_value = get_secret(secret_name, error_on_missing=False)
+    if secret_value is None:
+        return False
+    if isinstance(secret_value, str):
+        return bool(secret_value.strip())
+    return bool(secret_value)
+
+
+def resolve_auth_info(config: ProxyAuthConfig, *, off_label: str = "Griptape") -> str:
+    """Read every secret `config` needs and return its X-GTC-PROXY-AUTH-INFO header value.
+
+    Raises:
+        MissingSecretError: naming the first unset secret, with a link to Settings and to
+            `config.api_key_url`.
+    """
+    values: dict[str, str] = {}
+    for secret_name in config.secret_names:
+        secret_value = get_secret(secret_name)
+        if not secret_value:
+            msg = (
+                f"{missing_secret_message(secret_name)} Or switch "
+                f"{config.parameter_display_name} to {off_label} to use Griptape's key."
+            )
+            raise missing_secret_error(
+                secret_name,
+                message=msg,
+                key_url=config.api_key_url,
+                key_url_label=f"Get a {config.provider_name} {config.secret_label}",
+            )
+        values[secret_name] = secret_value
+    return config.auth_info(values)
 
 
 class ProxyAuthProviderParameter:
@@ -18,7 +57,7 @@ class ProxyAuthProviderParameter:
         self,
         *,
         node: Any,
-        provider_config: ProxyApiKeyProviderConfig,
+        provider_config: ProxyAuthConfig,
         parameter_name: str = "api_key_provider",
         on_label: str = "Customer",
         off_label: str = "Griptape",
@@ -31,14 +70,12 @@ class ProxyAuthProviderParameter:
         self.message_name = f"{parameter_name}_message"
 
     @property
-    def secret_name(self) -> str:
-        return self._provider_config.api_key_name
-
-    @property
     def provider_id(self) -> str:
         return self._provider_config.provider_id
 
     def add_parameters(self) -> None:
+        settings_link = f"#settings-secrets?filter={self._provider_config.secret_names[0]}"
+        secret_names = " and ".join(self._provider_config.secret_names)
         self._node.add_parameter(
             ParameterBool(
                 name=self.parameter_name,
@@ -53,7 +90,7 @@ class ProxyAuthProviderParameter:
                     Button(
                         icon="key",
                         tooltip="Open secrets settings",
-                        button_link=f"#settings-secrets?filter={self.secret_name}",
+                        button_link=settings_link,
                     )
                 },
             )
@@ -67,10 +104,10 @@ class ProxyAuthProviderParameter:
                     f"To use your own {self._provider_config.provider_name} "
                     f"{self._provider_config.secret_label}, visit:\n{self._provider_config.api_key_url}\n"
                     f"to obtain a valid credential.\n\n"
-                    f"Then set {self.secret_name} in "
-                    f"[Settings → Secrets](#settings-secrets?filter={self.secret_name})."
+                    f"Then set {secret_names} in "
+                    f"[Settings → Secrets]({settings_link})."
                 ),
-                button_link=f"#settings-secrets?filter={self.secret_name}",
+                button_link=settings_link,
                 button_text="Open Secrets",
                 button_icon="key",
                 markdown=True,
@@ -83,7 +120,7 @@ class ProxyAuthProviderParameter:
             return
 
         if value:
-            if not self._check_secret_set(self.secret_name):
+            if not self._all_secrets_set():
                 self._node.show_message_by_name(self.message_name)
         else:
             self._node.hide_message_by_name(self.message_name)
@@ -97,28 +134,7 @@ class ProxyAuthProviderParameter:
     def get_user_auth_info(self) -> str | None:
         if not self.is_user_auth_enabled():
             return None
-        return self._get_secret(self.secret_name)
+        return resolve_auth_info(self._provider_config, off_label=self.off_label)
 
-    def _check_secret_set(self, secret_name: str) -> bool:
-        secret_value = GriptapeNodes.SecretsManager().get_secret(secret_name)
-        if secret_value is None:
-            return False
-        if isinstance(secret_value, str):
-            return bool(secret_value.strip())
-        return bool(secret_value)
-
-    def _get_secret(self, secret_name: str) -> str:
-        secret_value = GriptapeNodes.SecretsManager().get_secret(secret_name)
-        if not secret_value:
-            config = self._provider_config
-            msg = (
-                f"{missing_secret_message(secret_name)} Or switch "
-                f"{config.parameter_display_name} to {self.off_label} to use Griptape's key."
-            )
-            raise missing_secret_error(
-                secret_name,
-                message=msg,
-                key_url=config.api_key_url,
-                key_url_label=f"Get a {config.provider_name} {config.secret_label}",
-            )
-        return secret_value
+    def _all_secrets_set(self) -> bool:
+        return secrets_set(self._provider_config)

@@ -33,6 +33,7 @@ LIBRARY_ROOT = Path(__file__).parents[3] / "griptape_nodes_library"
 # dict, which is invisible on the wire and caught by no other test.
 # `llm/models.py` hands the dict to the OpenAI client as `default_headers` for Griptape Cloud chat.
 CLOUD_HEADER_CALLS = {
+    ("assets/modelark_library_client.py", "_modelark_headers"): (False,),
     ("llm/image_generation.py", "_generate_griptape_cloud"): (True,),
     ("llm/models.py", "build_model"): (True,),
     ("proxy/griptape_proxy_node.py", "_fetch_generation_result"): (False,),
@@ -43,7 +44,7 @@ CLOUD_HEADER_CALLS = {
     ("proxy/provider_asset_access.py", "check_provider_asset_access"): (False,),
     ("tools/file_manager_tool.py", "get_bucket_list"): (False,),
     ("video/omnihuman_video_generation.py", "_auto_detect_masks"): (True,),
-    ("video/seedance_common.py", "_append_private_asset"): (True, False),
+    ("video/seedance_common.py", "_register_provider_asset"): (True, False),
 }
 
 # The two spellings of the factory. Which one a call site must use is a structural rule,
@@ -384,10 +385,9 @@ def _sync_helpers_that_attribute() -> _Reach:
     Seeded on the *sites that attribute* rather than on the factory's name, which is the
     difference between this and a call graph rooted at `build_griptape_cloud_headers`. Rooting
     it at the name counts `get_bucket_list` and `check_provider_asset_access`, both of which
-    build with `attribution=False` and therefore dispatch nothing. That over-count is invisible
-    while the consumer only asks about `process` bodies -- neither is reachable from one -- and
-    produces three bogus entries the moment the consumer asks about lifecycle hooks, where both
-    are reached from an `__init__` or an `after_value_set`. The seed is the honest root: a stall starts where a dispatch does.
+    build with `attribution=False` and therefore dispatch nothing. That over-count produces
+    three bogus entries wherever either is reached: `get_bucket_list` from a `process`, and
+    `check_provider_asset_access` from an `after_value_set`. The seed is the honest root: a stall starts where a dispatch does.
     """
     functions = _library_functions()
     by_name = collections.Counter(function.name for function in functions.values())
@@ -535,13 +535,13 @@ LOOP_ENTRY_POINTS = frozenset(
 # visibility -- a build site is a call to a helper's helper, and nothing at the entry point
 # names it. Asserted whole so an eighth arrives as a failing test.
 SYNC_ENTRY_POINTS_THAT_BLOCK = {
-    "agents/agent.py:511 (process)": "build_agent_from_state -> build_model",
+    "agents/agent.py:479 (process)": "build_agent_from_state -> build_model",
     "agents/memory/summarize_agent_memory.py:46 (process)": "prompt_model -> build_model",
-    "image/create_image.py:190 (process)": "prompt_model -> build_model; generate_image -> _generate_griptape_cloud",
-    "image/describe_image.py:386 (process)": "build_agent_from_state -> build_model",
+    "image/create_image.py:202 (process)": "prompt_model -> build_model; generate_image -> _generate_griptape_cloud",
+    "image/describe_image.py:404 (process)": "build_agent_from_state -> build_model",
     "tasks/mcp_task.py:296 (process)": "build_agent -> build_model",
-    "text/random_text.py:280 (after_value_set)": "_get_random_selection -> prompt_model -> build_model",
-    "text/random_text.py:308 (process)": "_get_random_selection -> prompt_model -> build_model",
+    "text/random_text.py:323 (after_value_set)": "_get_random_selection -> prompt_model -> build_model",
+    "text/random_text.py:345 (process)": "_get_random_selection -> prompt_model -> build_model",
 }
 
 
@@ -571,7 +571,7 @@ def test_a_free_build_is_not_a_stall() -> None:
     """Pins the flag-awareness of the seed, which is otherwise invisible in the maps above.
 
     A census rooted at the factory's name rather than at the attributing call sites reports
-    three entry points that dispatch nothing -- an `__init__` reaching `get_bucket_list`, and
+    three entry points that dispatch nothing -- a `process` reaching `get_bucket_list`, and
     the `seedance_human_reference_asset` probe pair reaching `check_provider_asset_access`. All
     three build with `attribution=False`. They are the
     difference between a map that says where the loop stalls and one that says where a dict

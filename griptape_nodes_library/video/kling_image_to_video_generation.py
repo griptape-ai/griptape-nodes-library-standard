@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
@@ -9,7 +10,7 @@ from typing import Any, ClassVar
 
 from griptape.artifacts import ImageArtifact, ImageUrlArtifact
 from griptape.artifacts.video_url_artifact import VideoUrlArtifact
-from griptape_nodes.exe_types.core_types import Parameter, ParameterGroup, ParameterMode
+from griptape_nodes.exe_types.core_types import Parameter, ParameterGroup, ParameterList, ParameterMode
 from griptape_nodes.exe_types.param_components.model_access_component import ModelAccessComponent
 from griptape_nodes.exe_types.param_components.project_file_parameter import ProjectFileParameter
 from griptape_nodes.exe_types.param_types.parameter_bool import ParameterBool
@@ -19,13 +20,13 @@ from griptape_nodes.exe_types.param_types.parameter_image import ParameterImage
 from griptape_nodes.exe_types.param_types.parameter_int import ParameterInt
 from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
 from griptape_nodes.exe_types.param_types.parameter_video import ParameterVideo
-from griptape_nodes.files.file import File, FileLoadError
 from griptape_nodes.traits.options import Options
 from griptape_nodes.traits.widget import Widget
 from griptape_nodes.utils.artifact_normalization import normalize_artifact_input
 
-from griptape_nodes_library.media import coerce_media_url_or_data_uri
+from griptape_nodes_library.media import prepare_media_data_uri
 from griptape_nodes_library.proxy import ArtifactKind, GriptapeProxyNode
+from griptape_nodes_library.video import kling_4
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -50,8 +51,8 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
 
     Inputs:
         - image (ImageArtifact|ImageUrlArtifact|str): Start frame image (required)
-        - image_tail (ImageArtifact|ImageUrlArtifact|str): End frame image (optional, v2.1+ pro mode only)
-        - model_name (str): Model to use (default: Kling v2.6)
+        - image_tail (ImageArtifact|ImageUrlArtifact|str): End frame image (optional, pro mode only)
+        - model_name (str): Model to use (default: Kling v3.0)
         - multi_shot (bool): Enable multi-shot mode (Kling v3.0 only)
         - shot_type (str): Multi-shot type (customize/intelligence, Kling v3.0 only when multi_shot=true)
         - prompt (str): Text prompt for video generation (max 2500 chars)
@@ -73,30 +74,31 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
         - result_details (str): Details about the generation result or error
     """
 
-    # Migrates values saved before the dropdown stored the provider's own model id (old
-    # display labels and catalog keys), plus models Kling has discontinued. Kling returns
-    # 404 for kling-v1-6, kling-v2-master, and kling-v2-1-master, so a saved workflow
-    # referencing one migrates to kling-v2-6 rather than calling through.
+    # Migrates old display labels and catalog keys to provider IDs. Image-to-video
+    # models Kling has retired resolve to v2.6 so saved 5/10s durations still work.
     LEGACY_MODEL_VALUES: ClassVar[dict[str, str]] = {
-        "Kling v1": "kling-v1",
-        "Kling v1.5": "kling-v1-5",
+        "Kling v1": "kling-v2-6",
+        "Kling v1.5": "kling-v2-6",
         "Kling v1.6": "kling-v2-6",
         "Kling v2 Master": "kling-v2-6",
-        "Kling v2.1": "kling-v2-1",
+        "Kling v2.1": "kling-v2-6",
         "Kling v2.1 Master": "kling-v2-6",
         "Kling v2.5 Turbo": "kling-v2-5-turbo",
         "Kling v2.6": "kling-v2-6",
         "Kling v3.0": "kling-v3",
-        "gtc_kling_v1": "kling-v1",
-        "gtc_kling_v1_5": "kling-v1-5",
+        "gtc_kling_v1": "kling-v2-6",
+        "gtc_kling_v1_5": "kling-v2-6",
         "gtc_kling_v1_6": "kling-v2-6",
-        "gtc_kling_v2_1": "kling-v2-1",
+        "gtc_kling_v2_1": "kling-v2-6",
         "gtc_kling_v2_1_master": "kling-v2-6",
         "gtc_kling_v2_5_turbo": "kling-v2-5-turbo",
         "gtc_kling_v2_6": "kling-v2-6",
         "gtc_kling_v2_master": "kling-v2-6",
         "gtc_kling_v3": "kling-v3",
+        "kling-v1": "kling-v2-6",
+        "kling-v1-5": "kling-v2-6",
         "kling-v1-6": "kling-v2-6",
+        "kling-v2-1": "kling-v2-6",
         "kling-v2-1-master": "kling-v2-6",
         "kling-v2-master": "kling-v2-6",
     }
@@ -104,32 +106,24 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
     # Model capability definitions
     # modes: [] means no mode selection (model has a single fixed quality tier)
     MODEL_CAPABILITIES: ClassVar[dict[str, Any]] = {
+        kling_4.KLING_4_0: {
+            "modes": [],
+            "durations": kling_4.KLING_4_CAPABILITIES[kling_4.KLING_4_0].durations,
+            "supports_sound": False,
+            "supports_tail_frame": True,
+        },
+        kling_4.KLING_4_0_FLASH: {
+            "modes": [],
+            "durations": kling_4.KLING_4_CAPABILITIES[kling_4.KLING_4_0_FLASH].durations,
+            "supports_sound": False,
+            "supports_tail_frame": False,
+        },
         "kling-v3": {
             "modes": V3_MODE_CHOICES,
             "durations": list(range(3, 16)),
             "supports_sound": False,
             "supports_tail_frame": True,
             "supports_multi_shot": True,
-        },
-        "kling-v1": {
-            "modes": BASE_MODE_CHOICES,
-            "durations": [5, 10],
-            "supports_sound": False,
-            "supports_tail_frame": True,
-            # tail frame only works at 5s — enforced in validation
-            "tail_frame_durations": [5],
-        },
-        "kling-v1-5": {
-            "modes": BASE_MODE_CHOICES,
-            "durations": [5, 10],
-            "supports_sound": False,
-            "supports_tail_frame": True,  # pro mode only — enforced by existing pro-mode validation
-        },
-        "kling-v2-1": {
-            "modes": BASE_MODE_CHOICES,
-            "durations": [5, 10],
-            "supports_sound": False,
-            "supports_tail_frame": True,  # pro mode only
         },
         "kling-v2-5-turbo": {
             "modes": BASE_MODE_CHOICES,
@@ -163,16 +157,18 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
             node=self,
             parameter=model_name_param,
             model_choices=[
+                kling_4.KLING_4_0,
+                kling_4.KLING_4_0_FLASH,
                 "kling-v3",
                 "kling-v2-6",
                 "kling-v2-5-turbo",
-                "kling-v2-1",
-                "kling-v1-5",
-                "kling-v1",
             ],
             default_model="kling-v3",
             deprecated_values=self.LEGACY_MODEL_VALUES,
         )
+        # Restored workflows replay their saved dropdown after construction, including
+        # retired choices. Repair it after the component migrates the stored value.
+        model_name_param.add_converter(self._repair_replayed_model_dropdown)
 
         # Prompts
         self.add_parameter(
@@ -277,6 +273,31 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
                 ui_options={"display_name": "End Frame"},
             )
         )
+        self.add_parameter(
+            ParameterList(
+                name="middle_frames",
+                item_converters=[
+                    functools.partial(
+                        normalize_artifact_input, artifact_type=ImageUrlArtifact, accepted_types=(ImageArtifact,)
+                    )
+                ],
+                input_types=[
+                    "ImageArtifact",
+                    "ImageUrlArtifact",
+                    "str",
+                    "list[ImageArtifact]",
+                    "list[ImageUrlArtifact]",
+                    "list[str]",
+                ],
+                default_value=[],
+                tooltip=(
+                    "Keyframes between the start and end frame, in the order they appear (Kling 4.0 only). "
+                    "Referenced in the prompt as @frame_2, @frame_3 and so on; the start frame is @frame_1."
+                ),
+                allowed_modes={ParameterMode.INPUT},
+                ui_options={"expander": True, "display_name": "Middle Frames", "hide_property": True, "hide": True},
+            )
+        )
 
         # Generation Settings Group
         with ParameterGroup(name="Generation Settings") as gen_settings_group:
@@ -306,6 +327,23 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
                 tooltip="Generate native audio with the video (kling-v2-6 only)",
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 traits={Options(choices=["on", "off"])},
+                ui_options={"hide": True},
+            )
+            ParameterString(
+                name="resolution",
+                default_value=kling_4.RESOLUTION_1080P,
+                tooltip="Output resolution (Kling 4.0 models). Kling 4.0 Flash is 720p only.",
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                traits={Options(choices=[kling_4.RESOLUTION_720P, kling_4.RESOLUTION_1080P, kling_4.RESOLUTION_4K])},
+                ui_options={"hide": True},
+            )
+
+            ParameterString(
+                name="dynamic_range",
+                default_value=kling_4.DYNAMIC_RANGE_SDR,
+                tooltip="Dynamic range (Kling 4.0 at 1080p and 4k). HDR renders 10-bit HDR video for an extra per-second fee.",
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                traits={Options(choices=kling_4.DYNAMIC_RANGES)},
                 ui_options={"hide": True},
             )
         self.add_node_element(gen_settings_group)
@@ -379,30 +417,50 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
 
         self.set_initial_node_size(height=1145)
 
+    def _repair_replayed_model_dropdown(self, value: Any) -> Any:
+        """Replace restored dropdown choices and rows with the current model list."""
+        parameter = self.get_parameter_by_name("model_name")
+        if parameter is None or self._model_access is None:
+            return value
+        options = parameter.find_elements_by_type(Options)
+        if options and (
+            options[0].choices != [*self._model_access.model_choices, *self.LEGACY_MODEL_VALUES]
+            or [row["name"] for row in parameter.ui_options.get("data", [])] != self._model_access.model_choices
+        ):
+            # Reinstalling without removing the old trait leaves its converter active.
+            parameter.remove_trait(options[0])
+            self._model_access.reinstall_options()
+        return value
+
     def after_value_set(self, parameter: Parameter, value: Any) -> None:
         """Handle parameter value changes to show/hide dependent parameters."""
         super().after_value_set(parameter, value)
+
+        if parameter.name == "resolution":
+            kling_4.sync_dynamic_range(self, str(self.get_parameter_value("model_name")))
 
         if parameter.name == "model_name":
             self._update_parameter_visibility_for_model(value)
             self._update_multi_shot_parameter_visibility()
             self._update_duration_choices()
-        elif parameter.name == "image_tail":
-            self._update_duration_choices()
         elif parameter.name in {"multi_shot", "shot_type", "shot_count"}:
             self._update_multi_shot_parameter_visibility()
         elif parameter.name == "mode":
             self._update_mode_dependent_features()
+        elif parameter.name in {"image_tail", "middle_frames"}:
+            model_id = self.get_parameter_value("model_name") or ""
+            # Clearing a value the model can't use hides its input again.
+            if kling_4.is_kling_4(model_id):
+                self._apply_kling_4_visibility(model_id)
+            elif parameter.name == "middle_frames":
+                self._apply_kling_4_only_input_visibility()
 
     def _update_duration_choices(self) -> None:
-        """Update duration dropdown based on current model and image_tail state."""
+        """Update duration dropdown based on the current model."""
         model_name = self.get_parameter_value("model_name") or "kling-v3"
         model_id = model_name
         capabilities = self.MODEL_CAPABILITIES.get(model_id, {})
         new_durations = list(capabilities.get("durations", [5, 10]))
-        # kling-v1: end frame restricts to 5s only
-        if self.get_parameter_value("image_tail") and capabilities.get("tail_frame_durations"):
-            new_durations = list(capabilities["tail_frame_durations"])
         current_duration = self.get_parameter_value("duration")
         if current_duration in new_durations:
             self._update_option_choices("duration", new_durations, current_duration)  # type: ignore[arg-type]
@@ -413,6 +471,15 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
         """Update parameter visibility based on selected model."""
         model_id = model_name
         capabilities = self.MODEL_CAPABILITIES.get(model_id, {})
+
+        if kling_4.is_kling_4(model_id):
+            self._apply_kling_4_visibility(model_id)
+            return
+
+        self.hide_parameter_by_name("resolution")
+        kling_4.sync_dynamic_range(self, model_id)
+        self._apply_kling_4_only_input_visibility()
+        self.show_parameter_by_name(["cfg_scale", "negative_prompt"])
 
         # Show mask features for all models
         self.show_parameter_by_name(["static_mask", "dynamic_masks"])
@@ -430,6 +497,41 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
         else:
             self._hide_multi_shot_inputs()
             self.show_parameter_by_name("prompt")
+
+    def _apply_kling_4_only_input_visibility(self) -> None:
+        """On v1-v3, Middle Frames stays visible while it holds a value, so the validation
+        error that blocks the run points at something the user can clear.
+        """
+        if self._middle_frame_inputs():
+            self.show_parameter_by_name("middle_frames")
+        else:
+            self.hide_parameter_by_name("middle_frames")
+
+    def _apply_kling_4_visibility(self, model_id: str) -> None:
+        """Kling 4.0 takes keyframes and a resolution; it has no mode, cfg scale, masks or negative prompt.
+
+        A keyframe input the selected model can't use stays visible while it holds a
+        value, so the validation error that blocks the run points at something the
+        user can clear.
+        """
+        capabilities = kling_4.KLING_4_CAPABILITIES[model_id]
+        self.hide_parameter_by_name(["mode", "cfg_scale", "negative_prompt", "sound", "static_mask", "dynamic_masks"])
+        self._hide_multi_shot_inputs()
+        self.show_parameter_by_name(["prompt", "duration"])
+        for name, populated in (
+            ("image_tail", bool(self.get_parameter_value("image_tail"))),
+            ("middle_frames", bool(self._middle_frame_inputs())),
+        ):
+            if capabilities.supports_keyframes or populated:
+                self.show_parameter_by_name(name)
+            else:
+                self.hide_parameter_by_name(name)
+        current = self.get_parameter_value("resolution")
+        self._update_option_choices(
+            "resolution", capabilities.resolutions, kling_4.resolution_choice(model_id, current)
+        )
+        self.show_parameter_by_name("resolution")
+        kling_4.sync_dynamic_range(self, model_id)
 
     def _apply_generation_settings_visibility(self, model_id: str) -> None:
         """Apply mode/duration/sound visibility for selected model."""
@@ -550,7 +652,7 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
         custom logic to detect and elide them in logs.
         """
         # Field names that are known to contain image data
-        IMAGE_FIELDS = {"image", "image_tail", "static_mask"}
+        IMAGE_FIELDS = {"image", "image_tail", "static_mask", "url"}
 
         def elide_value(obj: Any, key: str | None = None) -> Any:
             if isinstance(obj, str):
@@ -594,6 +696,8 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
         """
         model_name = self.get_parameter_value("model_name") or "kling-v2-6"
         model_id = model_name
+        if kling_4.is_kling_4(model_id):
+            return await self._build_kling_4_payload(model_id)
 
         # Normalize image parameters before processing
         image_input = normalize_artifact_input(
@@ -655,6 +759,42 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
                 payload["dynamic_masks"] = json.loads(dynamic_masks)
 
         return payload
+
+    def _middle_frame_inputs(self) -> list[Any]:
+        frames = self.get_parameter_value("middle_frames") or []
+        if not isinstance(frames, list):
+            frames = [frames]
+        return [frame for frame in frames if frame]
+
+    async def _build_kling_4_payload(self, model_id: str) -> dict[str, Any]:
+        """Keyframes in playback order, ids frame_1..frame_n so the prompt can reference them."""
+        capabilities = kling_4.KLING_4_CAPABILITIES[model_id]
+        frame_inputs: list[tuple[str, str, Any]] = [("first_frame", "Start Frame", self.get_parameter_value("image"))]
+        if capabilities.supports_keyframes:
+            frame_inputs += [("middle_frame", "Middle Frames", frame) for frame in self._middle_frame_inputs()]
+            if self.get_parameter_value("image_tail"):
+                frame_inputs.append(("last_frame", "End Frame", self.get_parameter_value("image_tail")))
+
+        contents: list[dict[str, Any]] = [
+            {"type": "prompt", "text": (self.get_parameter_value("prompt") or "").strip()}
+        ]
+        # Ids follow input position; a frame that won't load raises rather than shifting them.
+        for frame_number, (frame_type, label, frame_input) in enumerate(frame_inputs, start=1):
+            image = await kling_4.prepare_image(
+                normalize_artifact_input(frame_input, ImageUrlArtifact, accepted_types=(ImageArtifact,)),
+                label=label,
+                node_name=self.name,
+            )
+            contents.append(kling_4.image_item(frame_type, image, f"frame_{frame_number}"))
+
+        return {
+            "contents": contents,
+            "settings": kling_4.build_settings(
+                resolution=self.get_parameter_value("resolution") or capabilities.default_resolution,
+                duration=int(self.get_parameter_value("duration") or 5),
+                dynamic_range=self.get_parameter_value("dynamic_range"),
+            ),
+        }
 
     def _add_prompt_fields(self, payload: dict[str, Any], model_id: str, prompt: str) -> None:
         """Attach prompt or multi_prompt fields based on multi-shot mode."""
@@ -838,42 +978,18 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
             exceptions.append(ValueError(f"Multi-shot durations must sum to {duration} (got {total_duration})."))
 
     async def _prepare_image_data_url_async(self, image_input: Any) -> str | None:
-        """Convert image input to a data URL, handling external URLs by downloading and converting."""
-        if not image_input:
+        """Load an image input as raw base64; Kling expects no ``data:`` prefix."""
+        data_uri = await prepare_media_data_uri(image_input, kind="image", node_name=self.name)
+        if not data_uri:
             return None
-
-        image_url = coerce_media_url_or_data_uri(image_input, kind="image")
-        if not image_url:
-            return None
-
-        # If it's already a data URL, strip the prefix (Kling wants raw base64)
-        if image_url.startswith("data:image/"):
-            if ";base64," in image_url:
-                base64_data = image_url.split(";base64,", 1)[1]
-                return base64_data
-            return image_url
-
-        try:
-            data_uri = await File(image_url).aread_data_uri(fallback_mime="image/png")
-
-            # Kling API expects raw base64 string, not data URI with prefix
-            # Strip "data:image/xxx;base64," prefix if present
-            if data_uri and ";base64," in data_uri:
-                base64_data = data_uri.split(";base64,", 1)[1]
-                return base64_data
-
-            return data_uri
-        except FileLoadError as e:
-            logger.debug("%s failed to load image from %s: %s", self.name, image_url, e)
-            return None
+        return data_uri.split(";base64,", 1)[-1]
 
     async def _parse_result(self, result_json: dict[str, Any], generation_id: str) -> None:
         """Save the hosted video and record Kling's own id for it.
 
-        Kling reports the id under {"data": {"task_result": {"videos": [{"id": "..."}]}}}.
+        Kling 4.0 reports the id in `data[].outputs[]`; v1-v3 in `data.task_result.videos[]`.
         """
-        videos = result_json.get("data", {}).get("task_result", {}).get("videos", [])
-        video_id = videos[0].get("id") if videos and isinstance(videos[0], dict) else None
+        video_id = kling_4.kling_video_id(result_json)
         if video_id:
             self.parameter_output_values["kling_video_id"] = video_id
             logger.info("Video ID: %s", video_id)
@@ -889,6 +1005,35 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
         """Clear output parameters on error."""
         self.parameter_output_values["video_url"] = None
         self.parameter_output_values["kling_video_id"] = ""
+
+    def _validate_kling_4(self, exceptions: list[Exception], model_id: str) -> list[Exception]:
+        capabilities = kling_4.KLING_4_CAPABILITIES[model_id]
+        exceptions += kling_4.validate_common(
+            model_id,
+            prompt=self.get_parameter_value("prompt"),
+            resolution=self.get_parameter_value("resolution"),
+            duration=self.get_parameter_value("duration"),
+            dynamic_range=self.get_parameter_value("dynamic_range"),
+        )
+
+        if not self.get_parameter_value("image"):
+            exceptions.append(ValueError(f"{model_id} needs a start frame. Connect an image to 'Start Frame'."))
+
+        middle_frames = self._middle_frame_inputs()
+        if not capabilities.supports_keyframes and (middle_frames or self.get_parameter_value("image_tail")):
+            exceptions.append(
+                ValueError(
+                    f"{model_id} supports a start frame only. Clear 'End Frame' and 'Middle Frames', "
+                    "or select Kling 4.0 to use them."
+                )
+            )
+        frame_count = 1 + len(middle_frames) + (1 if self.get_parameter_value("image_tail") else 0)
+        if frame_count > kling_4.MAX_IMAGES:
+            exceptions.append(
+                ValueError(f"Kling 4.0 accepts up to {kling_4.MAX_IMAGES} keyframes in total (got {frame_count}).")
+            )
+
+        return exceptions
 
     def validate_before_node_run(self) -> list[Exception] | None:  # noqa: C901, PLR0912
         """Validate parameters before execution."""
@@ -908,6 +1053,17 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
         mode = self.get_parameter_value("mode") or "pro"
         duration = self.get_parameter_value("duration") or 5
         dynamic_masks = self.get_parameter_value("dynamic_masks") or ""
+
+        if kling_4.is_kling_4(model_id):
+            return self._validate_kling_4(exceptions, model_id) or None
+
+        # The v1-v3 payload has no middle frames; running without them would drop them silently.
+        if self._middle_frame_inputs():
+            exceptions.append(
+                ValueError(
+                    f"{model_id} does not take middle frames. Clear 'Middle Frames', or select Kling 4.0 to use them."
+                )
+            )
 
         # Validate at least one image is provided
         if not image and not image_tail:
@@ -972,16 +1128,6 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
 
             if supports_tail and mode != "pro":
                 exceptions.append(ValueError("'End Frame' requires pro mode."))
-
-            # kling-v1 tail frame only works at 5s
-            tail_frame_durations = capabilities.get("tail_frame_durations")
-            if supports_tail and tail_frame_durations and duration not in tail_frame_durations:
-                exceptions.append(
-                    ValueError(
-                        f"{model_name} only supports 'End Frame' with a "
-                        f"{tail_frame_durations}s duration (got {duration}s)."
-                    )
-                )
 
         # Validate dynamic_masks JSON if provided
         if dynamic_masks:

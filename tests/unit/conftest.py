@@ -50,6 +50,21 @@ def run_test_in_isolated_env() -> Generator[None, None, None]:
         yield
 
 
+@pytest.fixture
+def open_workflow() -> Generator[None, None, None]:
+    """Open a workflow and bind it for the test, as the editor always has one open.
+
+    The engine runs a workflow-scoped request against the workflow bound to the caller and rejects
+    one sent with none bound, so a test that builds and runs a node straight from the library needs
+    both. Tests that open their own workflow must not use this.
+    """
+    engine = GriptapeNodes()
+    entry = engine.workflow_registry.register_unsaved("test workflow")
+    workflow = engine.open_workflow(entry.workflow_id)
+    with engine.bind_workflow(workflow):
+        yield
+
+
 @pytest.fixture(autouse=True)
 def stub_public_artifact_cloud_credential(monkeypatch: pytest.MonkeyPatch) -> None:
     """Satisfy the Cloud credential lookup in ``PublicArtifactUrlParameter``.

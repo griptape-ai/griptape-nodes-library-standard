@@ -5,6 +5,7 @@ import json as _json
 import logging
 from contextlib import suppress
 from copy import deepcopy
+from functools import partial
 from io import BytesIO
 from typing import Any
 
@@ -21,11 +22,12 @@ from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
 from griptape_nodes.exe_types.param_types.parameter_image import ParameterImage
 from griptape_nodes.exe_types.param_types.parameter_int import ParameterInt
 from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
-from griptape_nodes.files.file import File, FileLoadError
+from griptape_nodes.traits.file_format import FileFormat, FileFormatKind
 from griptape_nodes.traits.options import Options
-from griptape_nodes.utils.artifact_normalization import normalize_artifact_list
+from griptape_nodes.utils.artifact_normalization import normalize_artifact_input, normalize_artifact_list
 from PIL import Image
 
+from griptape_nodes_library.media import prepare_media_data_uri
 from griptape_nodes_library.proxy import ArtifactKind, GriptapeProxyNode, HostedArtifact
 
 logger = logging.getLogger("griptape_nodes")
@@ -262,6 +264,9 @@ class SeedreamImageGeneration(GriptapeProxyNode):
         self.add_parameter(
             ParameterList(
                 name="images",
+                item_converters=[
+                    partial(normalize_artifact_input, artifact_type=ImageUrlArtifact, accepted_types=(ImageArtifact,))
+                ],
                 input_types=[
                     "ImageArtifact",
                     "ImageUrlArtifact",
@@ -309,7 +314,7 @@ class SeedreamImageGeneration(GriptapeProxyNode):
                 default_value="jpeg",
                 tooltip="Output image format (Seedream 5.0 Pro and 5.0 Lite only)",
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
-                traits={Options(choices=OUTPUT_FORMAT_OPTIONS)},
+                traits={Options(choices=OUTPUT_FORMAT_OPTIONS), FileFormat(kind=FileFormatKind.IMAGE)},
                 ui_options={"hide": True},
             )
 
@@ -416,12 +421,6 @@ class SeedreamImageGeneration(GriptapeProxyNode):
         """Update size options and parameter visibility based on parameter changes."""
         if parameter.name == "model" and value in SIZE_OPTIONS:
             self._update_model_parameters(value)
-
-        # Convert string paths to ImageUrlArtifact by uploading to static storage
-        if parameter.name == "images" and isinstance(value, list):
-            updated_list = normalize_artifact_list(value, ImageUrlArtifact, accepted_types=(ImageArtifact,))
-            if updated_list != value:
-                self.set_parameter_value("images", updated_list)
 
         return super().after_value_set(parameter, value)
 
@@ -656,21 +655,10 @@ class SeedreamImageGeneration(GriptapeProxyNode):
 
     async def _process_input_image(self, image_input: Any) -> str | None:
         """Process input image and convert to base64 data URI."""
-        if not image_input:
+        data_uri = await prepare_media_data_uri(image_input, kind="image", node_name=self.name)
+        if not data_uri:
             return None
-
-        # Extract string value from input
-        image_value = self._extract_image_value(image_input)
-        if not image_value:
-            return None
-
-        try:
-            data_uri = await File(image_value).aread_data_uri(fallback_mime="image/png")
-        except FileLoadError:
-            logger.debug("%s failed to load image value: %s", self.name, image_value)
-            return None
-        else:
-            return self._coerce_data_uri_to_image_mime(data_uri)
+        return self._coerce_data_uri_to_image_mime(data_uri)
 
     def _coerce_data_uri_to_image_mime(self, data_uri: str) -> str:
         """Ensure data URIs for input images use an image/* MIME type when detectable.
@@ -707,28 +695,6 @@ class SeedreamImageGeneration(GriptapeProxyNode):
         if image_format:
             return f"image/{image_format}"
         return "image/png"
-
-    def _extract_image_value(self, image_input: Any) -> str | None:
-        """Extract string value from various image input types."""
-        if isinstance(image_input, str):
-            return image_input
-
-        try:
-            # ImageUrlArtifact: .value holds URL string
-            if hasattr(image_input, "value"):
-                value = getattr(image_input, "value", None)
-                if isinstance(value, str):
-                    return value
-
-            # ImageArtifact: .base64 holds raw or data-URI
-            if hasattr(image_input, "base64"):
-                b64 = getattr(image_input, "base64", None)
-                if isinstance(b64, str) and b64:
-                    return b64
-        except Exception as e:
-            self._log(f"Failed to extract image value: {e}")
-
-        return None
 
     def _log_request(self, payload: dict[str, Any]) -> None:
         with suppress(Exception):

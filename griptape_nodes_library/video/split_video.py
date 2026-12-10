@@ -16,6 +16,7 @@ from griptape_nodes.traits.options import Options
 
 from griptape_nodes_library.llm.model_config import cloud_model_config
 from griptape_nodes_library.llm.runner import output_to_text, prompt_model
+from griptape_nodes_library.media import validate_url
 from griptape_nodes_library.utils.cloud_credential_utils import (
     missing_credential_error,
     resolve_cloud_api_key,
@@ -33,7 +34,6 @@ from griptape_nodes_library.utils.video_utils import (
     sanitize_filename,
     smpte_to_seconds,
     to_video_artifact,
-    validate_url,
 )
 
 API_KEY_ENV_VAR = "GT_CLOUD_API_KEY"

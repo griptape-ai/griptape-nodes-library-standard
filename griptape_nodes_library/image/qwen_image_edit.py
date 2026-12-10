@@ -4,11 +4,12 @@ import json
 import logging
 from contextlib import suppress
 from copy import deepcopy
+from functools import partial
 from http import HTTPStatus
 from typing import Any
 
 from griptape.artifacts import ImageArtifact, ImageUrlArtifact
-from griptape_nodes.exe_types.core_types import Parameter, ParameterGroup, ParameterList, ParameterMode
+from griptape_nodes.exe_types.core_types import NodeError, Parameter, ParameterGroup, ParameterList, ParameterMode
 from griptape_nodes.exe_types.param_components.model_access_component import ModelAccessComponent
 from griptape_nodes.exe_types.param_components.project_file_parameter import ProjectFileParameter
 from griptape_nodes.exe_types.param_components.seed_parameter import SeedParameter
@@ -16,9 +17,9 @@ from griptape_nodes.exe_types.param_types.parameter_bool import ParameterBool
 from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
 from griptape_nodes.exe_types.param_types.parameter_image import ParameterImage
 from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
-from griptape_nodes.files.file import File, FileLoadError
-from griptape_nodes.utils.artifact_normalization import normalize_artifact_list
+from griptape_nodes.utils.artifact_normalization import normalize_artifact_input, normalize_artifact_list
 
+from griptape_nodes_library.media import prepare_media_data_uri
 from griptape_nodes_library.proxy import ArtifactKind, GriptapeProxyNode
 
 logger = logging.getLogger("griptape_nodes")
@@ -55,26 +56,32 @@ STATUS_ERROR = "Error"
 STATUS_REQUEST_MODERATED = "Request Moderated"
 STATUS_CONTENT_MODERATED = "Content Moderated"
 
-# Maximum number of images for editing
-MAX_IMAGES = 6
+# Provider docs: "In I2I scenarios, the qwen-image-2.1 series supports 1-10 images, and the
+# qwen-image-3.0 series supports 1-3 images."
+# https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference
+MAX_IMAGES = 3
+
+# The node surfaces a single ``image_url``, so it asks for one output image. Provider docs:
+# "n: The number of output images. Value range: 1 to 6. Default: 1."
+# https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference
+OUTPUT_IMAGE_COUNT = 1
 
 
 class QwenImageEdit(GriptapeProxyNode):
     """Edit images using Qwen image editing models via Griptape model proxy.
 
-    Supports editing 1-6 input images with text instructions.
+    Supports editing 1-3 input images with text instructions.
 
     Documentation: https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference
 
     Inputs:
         - model (str): Qwen model to use (default: "qwen-image-3.0")
-        - editing_instruction (str): Text instruction describing the desired edits (max 800 characters)
+        - editing_instruction (str): Text instruction describing the desired edits (recommended max 4,500 tokens)
             When editing multiple images, use "Image 1", "Image 2", "Image 3" to refer to specific images
-        - images (list): List of 1-6 input images to edit (required)
+        - images (list): List of 1-3 input images to edit (required)
             Supports JPG, JPEG, PNG, BMP, TIFF, WEBP
-            Resolution: 384-3072 pixels (width and height)
+            Resolution: 1-8000 pixels (width and height), 384-2048 for best results
             Size: Max 10 MB per image
-            Note: The number of output images generated equals the number of input images (1-6)
         - negative_prompt (str): Description of content to avoid (max 500 characters)
         - watermark (bool): Add "Qwen-Image" watermark to bottom-right corner (default: False)
         - randomize_seed (bool): If true, randomize the seed on each run
@@ -83,7 +90,7 @@ class QwenImageEdit(GriptapeProxyNode):
     Outputs:
         - generation_id (str): Generation ID from the API
         - provider_response (dict): Verbatim provider response from the model proxy
-        - image_url (ImageUrlArtifact): Generated image as URL artifact
+        - image_url (ImageUrlArtifact): The edited image; one is generated per run, however many images are input
         - was_successful (bool): Whether the generation succeeded
         - result_details (str): Details about the generation result or error
     """
@@ -118,7 +125,7 @@ class QwenImageEdit(GriptapeProxyNode):
         self.add_parameter(
             ParameterString(
                 name="editing_instruction",
-                tooltip="Editing instruction (max 800 characters). Use 'Image 1', 'Image 2', 'Image 3' to refer to specific images.",
+                tooltip="Editing instruction (recommended max 4,500 tokens). Use 'Image 1', 'Image 2', 'Image 3' to refer to specific images.",
                 multiline=True,
                 placeholder_text="Describe the edits you want to make to the image(s)...",
                 allow_output=False,
@@ -128,13 +135,16 @@ class QwenImageEdit(GriptapeProxyNode):
             )
         )
 
-        # Images list for editing (1-6 images)
+        # Images list for editing (1-3 images)
         self.add_parameter(
             ParameterList(
                 name="images",
+                item_converters=[
+                    partial(normalize_artifact_input, artifact_type=ImageUrlArtifact, accepted_types=(ImageArtifact,))
+                ],
                 input_types=["ImageArtifact", "ImageUrlArtifact", "str"],
                 default_value=[],
-                tooltip="List of 1-6 images to edit (JPG, PNG, BMP, TIFF, WEBP; 384-3072px; max 10MB each)",
+                tooltip="List of 1-3 images to edit (JPG, PNG, BMP, TIFF, WEBP; 1-8000px, 384-2048px for best results; max 10MB each)",
                 allowed_modes={ParameterMode.INPUT},
                 ui_options={
                     "display_name": "Images to Edit",
@@ -208,11 +218,19 @@ class QwenImageEdit(GriptapeProxyNode):
         super().after_value_set(parameter, value)
         self._seed_parameter.after_value_set(parameter, value)
 
-        # Convert string paths to ImageUrlArtifact by uploading to static storage
-        if parameter.name == "images" and isinstance(value, list):
-            updated_list = normalize_artifact_list(value, ImageUrlArtifact, accepted_types=(ImageArtifact,))
-            if updated_list != value:
-                self.set_parameter_value("images", updated_list)
+    def validate_before_node_run(self) -> list[Exception] | None:
+        exceptions = super().validate_before_node_run() or []
+
+        images = self.get_parameter_list_value("images") or []
+        if len(images) > MAX_IMAGES:
+            exceptions.append(
+                NodeError(
+                    f"'Images to Edit' accepts at most {MAX_IMAGES} images. {len(images)} are connected. "
+                    f"Disconnect {len(images) - MAX_IMAGES} of them."
+                )
+            )
+
+        return exceptions or None
 
     async def _process_generation(self) -> None:
         self._seed_parameter.preprocess()
@@ -235,14 +253,10 @@ class QwenImageEdit(GriptapeProxyNode):
             msg = f"Maximum {MAX_IMAGES} images allowed for editing (got {len(images)})"
             raise ValueError(msg)
 
-        # Automatically set num_images to match the number of input images
-        num_images = len(images)
-
         return {
             "model": model,
             "editing_instruction": self.get_parameter_value("editing_instruction") or "",
             "images": images,
-            "num_images": num_images,
             "negative_prompt": self.get_parameter_value("negative_prompt") or "",
             "watermark": self.get_parameter_value("watermark") or False,
             "seed": self._seed_parameter.get_seed(),
@@ -254,7 +268,7 @@ class QwenImageEdit(GriptapeProxyNode):
         # Build content array with images first, then text instruction
         content = []
 
-        # Process images (1-6 images)
+        # Process images (1-3 images)
         images_list = params["images"] if isinstance(params["images"], list) else []
         for image_input in images_list:
             image_data = await self._process_input_image(image_input)
@@ -268,7 +282,7 @@ class QwenImageEdit(GriptapeProxyNode):
         payload = {
             "model": self._get_selected_model_id(),
             "messages": [{"role": "user", "content": content}],
-            "n": params["num_images"],
+            "n": OUTPUT_IMAGE_COUNT,
             "watermark": params["watermark"],
             "seed": params["seed"],
         }
@@ -281,41 +295,7 @@ class QwenImageEdit(GriptapeProxyNode):
 
     async def _process_input_image(self, image_input: Any) -> str | None:
         """Process input image and convert to base64 data URI."""
-        if not image_input:
-            return None
-
-        # Extract string value from input
-        image_value = self._extract_image_value(image_input)
-        if not image_value:
-            return None
-
-        try:
-            return await File(image_value).aread_data_uri(fallback_mime="image/png")
-        except FileLoadError:
-            logger.debug("%s failed to load image value: %s", self.name, image_value)
-            return None
-
-    def _extract_image_value(self, image_input: Any) -> str | None:
-        """Extract string value from various image input types."""
-        if isinstance(image_input, str):
-            return image_input
-
-        try:
-            # ImageUrlArtifact: .value holds URL string
-            if hasattr(image_input, "value"):
-                value = getattr(image_input, "value", None)
-                if isinstance(value, str):
-                    return value
-
-            # ImageArtifact: .base64 holds raw or data-URI
-            if hasattr(image_input, "base64"):
-                b64 = getattr(image_input, "base64", None)
-                if isinstance(b64, str) and b64:
-                    return b64
-        except Exception as e:
-            logger.error("Failed to extract image value: %s", e)
-
-        return None
+        return await prepare_media_data_uri(image_input, kind="image", node_name=self.name)
 
     def _log_request(self, payload: dict[str, Any]) -> None:
         with suppress(Exception):
@@ -374,23 +354,6 @@ class QwenImageEdit(GriptapeProxyNode):
             media_kind="image",
             action="edited",
         )
-        await self._warn_on_unsurfaced_images(generation_id)
-
-    async def _warn_on_unsurfaced_images(self, generation_id: str) -> None:
-        """Log when Qwen produced more images than this node exposes.
-
-        The node asks for one edit per input image and has a single ``image_url``
-        output, so a multi-image edit is billed for images nothing can read. Saying so
-        beats dropping them in silence.
-        """
-        with suppress(Exception):
-            hosted = [a for a in await self._hosted_artifacts(generation_id) if a.kind == ArtifactKind.IMAGE]
-            if len(hosted) > 1:
-                logger.warning(
-                    "%s: the generation hosts %d images but this node surfaces one; the rest are unread",
-                    self.name,
-                    len(hosted),
-                )
 
     def _extract_error_message(self, response_json: dict[str, Any] | None) -> str:
         """Return the provider's reason for a failed request, or "" if it gave none.

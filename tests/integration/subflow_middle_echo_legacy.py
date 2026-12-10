@@ -21,15 +21,10 @@ import asyncio
 import json
 import logging
 import pickle
-
-# --- ADDED FOR THE INTEGRATION TEST (not emitted by the serialiser) ---
-# Used by the inner-workflow registration block inside build_workflow() below.
-from pathlib import Path
 from typing import Any
 
 from griptape_nodes.bootstrap.workflow_executors.local_workflow_executor import LocalWorkflowExecutor
 from griptape_nodes.bootstrap.workflow_executors.workflow_executor import WorkflowExecutor
-from griptape_nodes.node_library.workflow_registry import WorkflowRegistry
 from griptape_nodes.retained_mode.events.connection_events import CreateConnectionRequest
 from griptape_nodes.retained_mode.events.flow_events import (
     CreateFlowRequest,
@@ -43,40 +38,8 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     AlterParameterDetailsRequest,
     SetParameterValueRequest,
 )
-from griptape_nodes.retained_mode.events.workflow_events import (
-    ImportWorkflowAsReferencedSubFlowRequest,
-    LoadWorkflowMetadata,
-    LoadWorkflowMetadataResultSuccess,
-)
+from griptape_nodes.retained_mode.events.workflow_events import ImportWorkflowAsReferencedSubFlowRequest
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
-
-# --- END ADDED IMPORTS ---
-
-
-# === ADDED FOR THE INTEGRATION TEST — NOT PART OF THE SERIALISED WORKFLOW ===
-async def _ensure_inner_workflow_registered() -> None:
-    """Register the co-located inner echo workflow under its bare registry key.
-
-    This legacy middle workflow references ``subflow_inner_echo`` by its bare key TWICE (the two
-    ``ImportWorkflowAsReferencedSubFlowRequest`` calls below). When the middle is itself imported as
-    a referenced sub-flow, ``WorkflowManager.run_workflow`` execs this module and awaits
-    ``build_workflow()``, so the inner workflow must be registered here before those imports run.
-    It lives next to this file rather than in the engine workspace, so we register the bare key
-    (the stable stem the serialisation expects) against the absolute path resolved from __file__.
-    """
-    if WorkflowRegistry.has_workflow_with_name("subflow_inner_echo"):
-        return
-    inner_path = Path(__file__).parent / "subflow_inner_echo.py"
-    meta = await GriptapeNodes.ahandle_request(LoadWorkflowMetadata(file_name=str(inner_path)))
-    if not isinstance(meta, LoadWorkflowMetadataResultSuccess):
-        msg = f"Failed to load inner workflow metadata from '{inner_path}': {meta.result_details}"
-        raise RuntimeError(msg)
-    WorkflowRegistry.generate_new_workflow(
-        registry_key="subflow_inner_echo", metadata=meta.metadata, file_path=str(inner_path)
-    )
-
-
-# === END ADDED SECTION ===
 
 
 async def build_workflow() -> None:
@@ -86,10 +49,6 @@ async def build_workflow() -> None:
     context_manager = GriptapeNodes.ContextManager()
     if not context_manager.has_current_workflow():
         context_manager.push_workflow(file_path=__file__)
-    # === ADDED FOR THE INTEGRATION TEST — register the co-located inner workflow before the
-    # two ImportWorkflowAsReferencedSubFlowRequest calls (and the nodes) that reference it. ===
-    await _ensure_inner_workflow_registered()
-    # === END ADDED SECTION ===
     # 1. We've collated all of the unique parameter values into a dictionary so that we do not have to duplicate them.
     #    This minimizes the size of the code, especially for large objects like serialized image files.
     # 2. We're using a prefix so that it's clear which Flow these values are associated with.

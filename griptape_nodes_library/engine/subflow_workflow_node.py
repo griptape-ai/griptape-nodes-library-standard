@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
-from griptape_nodes.exe_types.core_types import Parameter, ParameterMode, ParameterTypeBuiltin
-from griptape_nodes.exe_types.flow import ControlFlow
+from griptape_nodes.exe_types.core_types import NodeError, Parameter, ParameterMode, ParameterTypeBuiltin
 from griptape_nodes.exe_types.node_types import NodeDependencies, SuccessFailureNode
-from griptape_nodes.node_library.workflow_registry import WorkflowRegistry, WorkflowShape
+from griptape_nodes.node_library.workflow_registry import WorkflowRegistry
 from griptape_nodes.retained_mode.events.execution_events import (
     StartLocalSubflowRequest,
     StartLocalSubflowResultFailure,
@@ -16,17 +16,33 @@ from griptape_nodes.retained_mode.events.flow_events import (
     GetFlowDetailsResultSuccess,
     GetFlowMetadataRequest,
     GetFlowMetadataResultSuccess,
+    ListFlowsInFlowRequest,
+    ListFlowsInFlowResultSuccess,
+    ListNodesInFlowRequest,
+    ListNodesInFlowResultSuccess,
     SetFlowMetadataRequest,
 )
-from griptape_nodes.retained_mode.events.node_events import GetFlowForNodeRequest, GetFlowForNodeResultSuccess
+from griptape_nodes.retained_mode.events.node_events import (
+    GetFlowForNodeRequest,
+    GetFlowForNodeResultSuccess,
+    GetNodeMetadataRequest,
+    GetNodeMetadataResultSuccess,
+    SetNodeMetadataRequest,
+    SetNodeMetadataResultSuccess,
+)
 from griptape_nodes.retained_mode.events.parameter_events import (
+    GetParameterValueRequest,
+    GetParameterValueResultSuccess,
     RemoveParameterFromNodeRequest,
     SetParameterValueRequest,
 )
 
 # Add pyright ignore because this is a new event - we know it does exist
 from griptape_nodes.retained_mode.events.workflow_events import (
+    GetWorkflowShapeRequest,
+    GetWorkflowShapeResultSuccess,
     ImportWorkflowAsReferencedSubFlowRequest,
+    ImportWorkflowAsReferencedSubFlowResultFailure,
     ImportWorkflowAsReferencedSubFlowResultSuccess,
     ListCallableWorkflowsRequest,  # pyright: ignore[reportAttributeAccessIssue]
     ListCallableWorkflowsResultSuccess,  # pyright: ignore[reportAttributeAccessIssue]
@@ -48,7 +64,14 @@ SUBFLOW_NAME_KEY = "subflow_name"
 SUBFLOW_WORKFLOW_KEY = "_subflow_workflow"
 
 
+class SubflowImportError(NodeError):
+    """The engine refused to import a workflow as a subflow."""
+
+
 class SubflowWorkflowNode(SuccessFailureNode):
+    # Markers of an unmigrated legacy subflow, read from the metadata at creation and cleared once claimed.
+    attributes_outside_parameters = frozenset({"_legacy_workflow", "_legacy_flow_name"})
+
     def __init__(self, name: str, metadata: dict[Any, Any] | None = None) -> None:
         super().__init__(name, metadata)
 
@@ -148,7 +171,9 @@ class SubflowWorkflowNode(SuccessFailureNode):
 
     def _load_subflow(self, workflow_name: str) -> str | None:
         """Import ``workflow_name`` as a transient child subflow and return its
-        name (``None`` on failure).
+        name (``None`` if there is nothing to load).
+
+        Raises ``SubflowImportError`` carrying the engine's reason when the import is refused.
 
         Reuses the subflow already imported by this node if it is still live.
         The created flow is flagged ``transient`` so the engine never serializes
@@ -156,19 +181,21 @@ class SubflowWorkflowNode(SuccessFailureNode):
         node<->subflow link out of the saved workflow, preventing a whole class
         of serialization issues with flow name de-duplication.
 
-        The live subflow name is stored in ``metadata[SUBFLOW_NAME_KEY]``. It
-        serves purely as a runtime hint the editor reads to show the in-memory
-        subflow ("View Subflow" button); it is popped again on the next load.
+        The live subflow name is stored in the node's metadata under
+        ``SUBFLOW_NAME_KEY``. It serves purely as a runtime hint the editor reads
+        to show the in-memory subflow ("View Subflow" button); it is popped again
+        on the next load. It is read and written by request: in a worker this
+        node is a copy built for one run, and the hint belongs on the
+        orchestrator's node, which owns the subflow and outlives the run.
         """
         # Reuse the subflow we already imported, if it still exists.
-        tracked = self.metadata.get(SUBFLOW_NAME_KEY)
+        tracked = self._tracked_subflow_name()
         if tracked is not None:
-            existing = GriptapeNodes.ObjectManager().attempt_get_object_by_name_as_type(tracked, ControlFlow)
-            if existing is not None:
+            if self._flow_exists(tracked):
                 return tracked
             # It was torn down out from under us (e.g. parent-flow deletion);
             # drop the stale hint.
-            self.metadata.pop(SUBFLOW_NAME_KEY, None)
+            self._track_subflow(None)
 
         if not workflow_name or not WorkflowRegistry.has_workflow_with_name(workflow_name):
             return None
@@ -182,7 +209,7 @@ class SubflowWorkflowNode(SuccessFailureNode):
         if self._legacy_workflow == workflow_name:
             legacy_subflow = self._claim_legacy_serialised_flow()
             if legacy_subflow is not None:
-                self.metadata[SUBFLOW_NAME_KEY] = legacy_subflow
+                self._track_subflow(legacy_subflow)
                 return legacy_subflow
 
         # Resolve the parent flow for this node so the import knows where to
@@ -199,10 +226,28 @@ class SubflowWorkflowNode(SuccessFailureNode):
                 imported_flow_metadata={TRANSIENT_KEY: True},
             )
         )
+        if isinstance(result, ImportWorkflowAsReferencedSubFlowResultFailure):
+            msg = f"Attempted to load workflow '{workflow_name}' as a subflow. Failed due to: {result.result_details}"
+            raise SubflowImportError(msg, fields={"Workflow": workflow_name}) from result.exception
         if not isinstance(result, ImportWorkflowAsReferencedSubFlowResultSuccess):
             return None
-        self.metadata[SUBFLOW_NAME_KEY] = result.created_flow_name
+        self._track_subflow(result.created_flow_name)
         return result.created_flow_name
+
+    def _tracked_subflow_name(self) -> str | None:
+        result = GriptapeNodes.handle_request(GetNodeMetadataRequest(node_name=self.name, broadcast_result=False))
+        if not isinstance(result, GetNodeMetadataResultSuccess):
+            msg = f"Failed to read which subflow this node imported: {result.result_details}"
+            raise RuntimeError(msg)  # noqa: TRY004
+        return result.metadata.get(SUBFLOW_NAME_KEY)
+
+    def _track_subflow(self, flow_name: str | None) -> None:
+        result = GriptapeNodes.handle_request(
+            SetNodeMetadataRequest(node_name=self.name, metadata={SUBFLOW_NAME_KEY: flow_name}, broadcast_result=False)
+        )
+        if not isinstance(result, SetNodeMetadataResultSuccess):
+            msg = f"Failed to record which subflow this node imported: {result.result_details}"
+            raise RuntimeError(msg)  # noqa: TRY004
 
     def _discard_subflow(self) -> None:
         """Delete the subflow this node owns, if it is still live, and stop
@@ -216,8 +261,7 @@ class SubflowWorkflowNode(SuccessFailureNode):
             tracked = self._claim_legacy_serialised_flow()
         if tracked is None:
             return
-        subflow = GriptapeNodes.ObjectManager().attempt_get_object_by_name_as_type(tracked, ControlFlow)
-        if subflow is not None:
+        if self._flow_exists(tracked):
             GriptapeNodes.handle_request(DeleteFlowRequest(flow_name=tracked))
         self.metadata.pop(SUBFLOW_NAME_KEY, None)
 
@@ -300,10 +344,31 @@ class SubflowWorkflowNode(SuccessFailureNode):
     def _scan_for_and_claim_legacy_flow(self, expected_workflow: str, containing_flow: str) -> str | None:
         """Find and claim an un-migrated legacy import of ``expected_workflow``
         among this node's own child flows."""
-        for candidate_name in GriptapeNodes.ObjectManager().get_filtered_subset(type=ControlFlow):
+        children = GriptapeNodes.handle_request(
+            ListFlowsInFlowRequest(parent_flow_name=containing_flow, broadcast_result=False)
+        )
+        if not isinstance(children, ListFlowsInFlowResultSuccess):
+            return None
+        for candidate_name in children.flow_names:
             if self._claim_flow_if_legacy(candidate_name, expected_workflow, containing_flow) is not None:
                 return candidate_name
         return None
+
+    @staticmethod
+    def _flow_exists(flow_name: str) -> bool:
+        # A missing flow is a routine answer here, not an error to log.
+        result = GriptapeNodes.handle_request(
+            GetFlowMetadataRequest(flow_name=flow_name, broadcast_result=False, failure_log_level=logging.DEBUG)
+        )
+        return isinstance(result, GetFlowMetadataResultSuccess)
+
+    @staticmethod
+    def _node_names_in_flow(flow_name: str) -> set[str]:
+        result = GriptapeNodes.handle_request(ListNodesInFlowRequest(flow_name=flow_name, broadcast_result=False))
+        if not isinstance(result, ListNodesInFlowResultSuccess):
+            msg = f"Failed to list the nodes in subflow '{flow_name}': {result.result_details}"
+            raise RuntimeError(msg)  # noqa: TRY004
+        return set(result.node_names)
 
     def _mark_flow_transient(self, flow_name: str) -> None:
         GriptapeNodes.handle_request(SetFlowMetadataRequest(flow_name=flow_name, metadata={TRANSIENT_KEY: True}))
@@ -429,7 +494,12 @@ class SubflowWorkflowNode(SuccessFailureNode):
 
         # Import the subflow now (execution time), reusing it if this node already has one live.
         # Load it before deriving the shape so the shape reflects the live (imported) nodes.
-        subflow_name = self._load_subflow(workflow_name)
+        try:
+            subflow_name = self._load_subflow(workflow_name)
+        except SubflowImportError as e:
+            self._set_status_results(was_successful=False, result_details=str(e))
+            self._handle_failure_exception(e)
+            return
         if subflow_name is None:
             msg = f"Failed to load subflow for workflow '{workflow_name}'."
             self._set_status_results(was_successful=False, result_details=msg)
@@ -441,14 +511,15 @@ class SubflowWorkflowNode(SuccessFailureNode):
         # whose name collides with an existing one (e.g. 'Start Flow' -> 'Start
         # Flow_1'), which leaves the saved shape's node-name keys pointing at
         # nodes that no longer exist.
-        try:
-            shape = GriptapeNodes.WorkflowManager().extract_workflow_shape(workflow_name, flow_name=subflow_name)
-        except ValueError:
+        shape_result = GriptapeNodes.handle_request(
+            GetWorkflowShapeRequest(workflow_name=workflow_name, flow_name=subflow_name, broadcast_result=False)
+        )
+        if not isinstance(shape_result, GetWorkflowShapeResultSuccess):
             msg = f"Workflow '{workflow_name}' has no shape defined."
             self._set_status_results(was_successful=False, result_details=msg)
             self._handle_failure_exception(RuntimeError(msg))
             return
-        workflow_shape = WorkflowShape(inputs=shape["input"], outputs=shape["output"])
+        workflow_shape = shape_result.workflow_shape
 
         self._set_workflow_inputs(subflow_name, workflow_shape)
         result = await GriptapeNodes.ahandle_request(StartLocalSubflowRequest(flow_name=subflow_name))
@@ -463,10 +534,9 @@ class SubflowWorkflowNode(SuccessFailureNode):
         )
 
     def _set_workflow_inputs(self, flow_name: str, workflow_shape: Any) -> None:
-        flow = GriptapeNodes.FlowManager().get_flow_by_name(flow_name)
+        node_names = self._node_names_in_flow(flow_name)
         for start_node_name, params in workflow_shape.inputs.items():
-            start_node = flow.nodes.get(start_node_name)
-            if start_node is None:
+            if start_node_name not in node_names:
                 continue
             for param_name, param_dict in params.items():
                 if param_dict.get("type") == ParameterTypeBuiltin.CONTROL_TYPE:
@@ -481,17 +551,18 @@ class SubflowWorkflowNode(SuccessFailureNode):
                 )
 
     def _collect_workflow_outputs(self, flow_name: str, workflow_shape: Any) -> None:
-        flow = GriptapeNodes.FlowManager().get_flow_by_name(flow_name)
+        node_names = self._node_names_in_flow(flow_name)
         for end_node_name, params in workflow_shape.outputs.items():
-            end_node = flow.nodes.get(end_node_name)
-            if end_node is None:
+            if end_node_name not in node_names:
                 continue
             for param_name, param_dict in params.items():
                 if param_dict.get("type") == ParameterTypeBuiltin.CONTROL_TYPE:
                     continue
-                if param_name in end_node.parameter_output_values:
-                    value = end_node.parameter_output_values[param_name]
-                else:
-                    value = end_node.get_parameter_value(param_name)
+                value_result = GriptapeNodes.handle_request(
+                    GetParameterValueRequest(parameter_name=param_name, node_name=end_node_name, broadcast_result=False)
+                )
+                if not isinstance(value_result, GetParameterValueResultSuccess):
+                    continue
+                value = value_result.value
                 if value is not None:
                     self.parameter_output_values[param_name] = value

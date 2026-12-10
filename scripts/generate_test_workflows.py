@@ -28,7 +28,6 @@ TEXT_PROMPT_CONFIGS = [
     ("LTXTextToVideoGeneration", "prompt", "video_url", "A ball bouncing", "ltx_text_to_video_generation"),
     ("WanTextToVideoGeneration", "prompt", "video_url", "A ball bouncing", "wan_text_to_video_generation"),
     ("MinimaxHailuoVideoGeneration", "prompt", "video_url", "A ball bouncing", "minimax_hailuo_video_generation"),
-    ("SeedanceVideoGeneration", "prompt", "video_url", "A ball bouncing", "seedance_video_generation"),
     ("GeminiOmniFlashGeneration", "prompt", "video_url", "A ball bouncing", "gemini_omni_flash_generation"),
     ("KlingOmniVideoGeneration", "prompt", "video_url", "A ball bouncing", "kling_omni_video_generation"),
     # 3D generation
@@ -263,6 +262,7 @@ ADVANCED_CONFIGS = [
         "video_in": "video",
         "output_param": "output",
         "suffix": "crop_video",
+        "set_params": {"custom_width": 256, "custom_height": 256},
     },
     {
         "template": "video_input",
@@ -277,6 +277,28 @@ ADVANCED_CONFIGS = [
         "video_in": "video",
         "output_param": "last_frame_image",
         "suffix": "extract_last_frame",
+    },
+    {
+        "template": "video_input",
+        "node_type": "LTXVideoReframe",
+        "video_in": "video",
+        "output_param": "video_url",
+        "suffix": "ltx_video_reframe_anchor",
+        "set_params": {"resolution": "1080x1920", "placement_mode": "anchor", "anchor": "top"},
+    },
+    {
+        "template": "video_input",
+        "node_type": "LTXVideoReframe",
+        "video_in": "video",
+        "output_param": "video_url",
+        "suffix": "ltx_video_reframe_rectangle",
+        "set_params": {
+            "resolution": "1080x1920",
+            "placement_mode": "rectangle",
+            "x": 0.0,
+            "y": 0.35,
+            "width": 1.0,
+        },
     },
     {
         "template": "video_input",
@@ -734,8 +756,10 @@ def _body_video_input(cfg: dict) -> str:
         _common_utility_nodes(),
         _set_param("ltx_node", "prompt", "A ball bouncing"),
         _connect("ltx_node", "video_url", "gen_node", video_in),
-        _tail_connections(output_param),
     ]
+    if cfg.get("set_params"):
+        parts.append(_set_params("gen_node", cfg["set_params"]))
+    parts.append(_tail_connections(output_param))
     return "\n".join(parts)
 
 

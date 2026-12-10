@@ -11,7 +11,7 @@ Also retains regression coverage for issue #5134: when a child workflow is impor
 ``Start Flow`` / ``End Flow`` nodes collide with existing names, they are renamed
 (``Start Flow_1`` / ``End Flow_1``). The child's saved ``workflow_shape`` still holds the ORIGINAL
 names, so ``aprocess`` re-derives the shape from the freshly-imported subflow via
-``WorkflowManager.extract_workflow_shape`` instead of trusting the saved shape.
+``GetWorkflowShapeRequest`` instead of trusting the saved shape.
 """
 
 from __future__ import annotations
@@ -22,7 +22,6 @@ from unittest.mock import Mock
 
 import pytest
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
-from griptape_nodes.exe_types.node_types import EndNode, StartNode
 from griptape_nodes.node_library.workflow_registry import WorkflowRegistry, WorkflowShape
 from griptape_nodes.retained_mode.events.execution_events import StartLocalSubflowResultSuccess
 from griptape_nodes.retained_mode.events.flow_events import (
@@ -32,22 +31,38 @@ from griptape_nodes.retained_mode.events.flow_events import (
     GetFlowMetadataRequest,
     GetFlowMetadataResultFailure,
     GetFlowMetadataResultSuccess,
+    ListFlowsInFlowRequest,
+    ListFlowsInFlowResultSuccess,
+    ListNodesInFlowRequest,
+    ListNodesInFlowResultSuccess,
     SetFlowMetadataRequest,
     SetFlowMetadataResultSuccess,
 )
-from griptape_nodes.retained_mode.events.node_events import GetFlowForNodeRequest, GetFlowForNodeResultSuccess
-from griptape_nodes.retained_mode.events.parameter_events import SetParameterValueRequest
+from griptape_nodes.retained_mode.events.node_events import (
+    GetFlowForNodeRequest,
+    GetFlowForNodeResultSuccess,
+    GetNodeMetadataRequest,
+    GetNodeMetadataResultSuccess,
+    SetNodeMetadataRequest,
+    SetNodeMetadataResultSuccess,
+)
+from griptape_nodes.retained_mode.events.parameter_events import (
+    GetParameterValueRequest,
+    GetParameterValueResultSuccess,
+    SetParameterValueRequest,
+)
 from griptape_nodes.retained_mode.events.workflow_events import (
+    GetWorkflowShapeRequest,
+    GetWorkflowShapeResultFailure,
+    GetWorkflowShapeResultSuccess,
     ImportWorkflowAsReferencedSubFlowRequest,
+    ImportWorkflowAsReferencedSubFlowResultFailure,
     ImportWorkflowAsReferencedSubFlowResultSuccess,
     ListCallableWorkflowsResultSuccess,
 )
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
-from griptape_nodes.retained_mode.managers.flow_manager import FlowManager
-from griptape_nodes.retained_mode.managers.object_manager import ObjectManager
-from griptape_nodes.retained_mode.managers.workflow_manager import WorkflowManager
 
-from griptape_nodes_library.engine.subflow_workflow_node import SubflowWorkflowNode
+from griptape_nodes_library.engine.subflow_workflow_node import SubflowImportError, SubflowWorkflowNode
 
 
 @pytest.fixture
@@ -69,26 +84,62 @@ def node(monkeypatch: pytest.MonkeyPatch) -> SubflowWorkflowNode:
     return SubflowWorkflowNode(name="Workflow Node")
 
 
-def _live_flow(name: str) -> SimpleNamespace:
-    """A stand-in ``ControlFlow`` exposing only the ``.metadata`` dict."""
-    return SimpleNamespace(name=name, metadata={})
+def _flow_metadata_result(live_flows: set[str], request: GetFlowMetadataRequest) -> Any:
+    """Answer a flow-existence check: success for a live flow, failure otherwise."""
+    if request.flow_name in live_flows:
+        return GetFlowMetadataResultSuccess(metadata={}, result_details="stubbed")
+    return GetFlowMetadataResultFailure(result_details="not found")
 
 
-def _stub_object_manager(monkeypatch: pytest.MonkeyPatch, live_flows: dict[str, Any]) -> None:
-    """Back ``ObjectManager.attempt_get_object_by_name_as_type`` with a fixed name -> flow map."""
-    object_manager = Mock(spec=ObjectManager)
-    object_manager.attempt_get_object_by_name_as_type.side_effect = lambda name, _type: live_flows.get(name)
-    monkeypatch.setattr(GriptapeNodes, "ObjectManager", lambda: object_manager)
+def _node_metadata_result(owner: SubflowWorkflowNode, request: Any) -> Any:
+    """Answer a node-metadata request from ``owner``, merging writes the way the engine's handler does.
+
+    ``owner`` is the node the engine holds under that name: the node itself in-process, the
+    orchestrator's node when the requester is a worker's copy. Returns None for any other request.
+    """
+    if isinstance(request, GetNodeMetadataRequest):
+        return GetNodeMetadataResultSuccess(metadata=owner.metadata, result_details="stubbed")
+    if isinstance(request, SetNodeMetadataRequest):
+        owner.metadata.update(request.metadata)
+        return SetNodeMetadataResultSuccess(result_details="stubbed", altered_workflow_state=True)
+    return None
 
 
-def _install_import_handler(
-    monkeypatch: pytest.MonkeyPatch, *, parent_flow: str = "ParentFlow", created_flow: str = "sub"
-) -> list[Any]:
-    """Install a ``handle_request`` that answers the import path and captures every request."""
+def _capture_requests(monkeypatch: pytest.MonkeyPatch, live_flows: set[str]) -> list[Any]:
+    """Install a ``handle_request`` that knows which flows are live and captures every request."""
     requests: list[Any] = []
 
     def _handle(request: Any) -> Any:
         requests.append(request)
+        if isinstance(request, GetFlowMetadataRequest):
+            return _flow_metadata_result(live_flows, request)
+        return None
+
+    monkeypatch.setattr(GriptapeNodes, "handle_request", _handle)
+    return requests
+
+
+def _install_import_handler(
+    monkeypatch: pytest.MonkeyPatch,
+    owner: SubflowWorkflowNode,
+    *,
+    live_flows: frozenset[str] | set[str] = frozenset(),
+    parent_flow: str = "ParentFlow",
+    created_flow: str = "sub",
+) -> list[Any]:
+    """Install a ``handle_request`` that answers the import path and captures every request.
+
+    Node-metadata requests are answered from ``owner`` (see ``_node_metadata_result``).
+    """
+    requests: list[Any] = []
+
+    def _handle(request: Any) -> Any:
+        requests.append(request)
+        metadata_result = _node_metadata_result(owner, request)
+        if metadata_result is not None:
+            return metadata_result
+        if isinstance(request, GetFlowMetadataRequest):
+            return _flow_metadata_result(set(live_flows), request)
         if isinstance(request, GetFlowForNodeRequest):
             return GetFlowForNodeResultSuccess(flow_name=parent_flow, result_details="stubbed")
         if isinstance(request, ImportWorkflowAsReferencedSubFlowRequest):
@@ -102,10 +153,10 @@ def _install_import_handler(
 
 
 @pytest.fixture
-def workflow_manager(monkeypatch: pytest.MonkeyPatch, shape_param: dict[str, Any]) -> Mock:
-    """Stub the engine calls ``aprocess`` makes up to the routing step, with the subflow already live.
+def aprocess_env(monkeypatch: pytest.MonkeyPatch, shape_param: dict[str, Any]) -> None:
+    """Stub the engine calls ``aprocess`` makes outside ``handle_request``.
 
-    Returns the ``WorkflowManager`` mock so each test can configure ``extract_workflow_shape``.
+    Each test installs its own ``handle_request``, which answers ``GetWorkflowShapeRequest``.
     """
     monkeypatch.setattr(WorkflowRegistry, "has_workflow_with_name", lambda _name: True)
 
@@ -121,17 +172,10 @@ def workflow_manager(monkeypatch: pytest.MonkeyPatch, shape_param: dict[str, Any
         lambda _name: SimpleNamespace(metadata=SimpleNamespace(workflow_shape=stale_shape)),
     )
 
-    # The subflow "sub" is already imported and live -> _load_subflow reuses it (no import).
-    _stub_object_manager(monkeypatch, {"sub": _live_flow("sub")})
-
-    manager = Mock(spec=WorkflowManager)
-    monkeypatch.setattr(GriptapeNodes, "WorkflowManager", lambda: manager)
-
     async def _ok(_request: Any) -> Mock:
         return Mock(spec=StartLocalSubflowResultSuccess)  # not a failure -> aprocess proceeds
 
     monkeypatch.setattr(GriptapeNodes, "ahandle_request", _ok)
-    return manager
 
 
 class TestLoadSubflowImportsTransient:
@@ -141,8 +185,7 @@ class TestLoadSubflowImportsTransient:
         self, node: SubflowWorkflowNode, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(WorkflowRegistry, "has_workflow_with_name", lambda _name: True)
-        _stub_object_manager(monkeypatch, {})  # nothing live yet
-        requests = _install_import_handler(monkeypatch, created_flow="sub")
+        requests = _install_import_handler(monkeypatch, node, created_flow="sub")  # nothing live yet
 
         result = node._load_subflow("child")
 
@@ -162,8 +205,7 @@ class TestLoadSubflowImportsTransient:
     ) -> None:
         monkeypatch.setattr(WorkflowRegistry, "has_workflow_with_name", lambda _name: True)
         node.metadata["subflow_name"] = "sub"
-        _stub_object_manager(monkeypatch, {"sub": _live_flow("sub")})
-        requests = _install_import_handler(monkeypatch)
+        requests = _install_import_handler(monkeypatch, node, live_flows={"sub"})
 
         result = node._load_subflow("child")
 
@@ -177,8 +219,7 @@ class TestLoadSubflowImportsTransient:
         # Tracked name points at a flow that was torn down (e.g. parent flow deleted) -> re-import.
         monkeypatch.setattr(WorkflowRegistry, "has_workflow_with_name", lambda _name: True)
         node.metadata["subflow_name"] = "gone"
-        _stub_object_manager(monkeypatch, {})  # "gone" is not live
-        requests = _install_import_handler(monkeypatch, created_flow="sub_2")
+        requests = _install_import_handler(monkeypatch, node, created_flow="sub_2")  # "gone" is not live
 
         result = node._load_subflow("child")
 
@@ -190,11 +231,35 @@ class TestLoadSubflowImportsTransient:
         self, node: SubflowWorkflowNode, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(WorkflowRegistry, "has_workflow_with_name", lambda _name: False)
-        _stub_object_manager(monkeypatch, {})
-        requests = _install_import_handler(monkeypatch)
+        requests = _install_import_handler(monkeypatch, node)
 
         assert node._load_subflow("child") is None
         assert not [r for r in requests if isinstance(r, ImportWorkflowAsReferencedSubFlowRequest)]
+
+    def test_worker_copy_tracks_the_subflow_on_the_orchestrators_node(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A worker runs a fresh copy each time, so the hint has to live on the orchestrator's node.
+
+        The copy is built from the orchestrator node's metadata, which pops the hint, so a hint kept
+        on the copy would be gone by the next run and every run would import another subflow.
+        """
+        monkeypatch.setattr(WorkflowRegistry, "has_workflow_with_name", lambda _name: True)
+        orchestrator_node = _make_node_with_metadata(monkeypatch, {})
+
+        def _worker_copy() -> SubflowWorkflowNode:
+            return _make_node_with_metadata(monkeypatch, orchestrator_node.metadata)
+
+        first_copy = _worker_copy()
+        first_run = _install_import_handler(monkeypatch, orchestrator_node, created_flow="sub")
+        assert first_copy._load_subflow("child") == "sub"
+
+        second_copy = _worker_copy()
+        second_run = _install_import_handler(monkeypatch, orchestrator_node, live_flows={"sub"})
+        assert second_copy._load_subflow("child") == "sub"
+
+        assert orchestrator_node.metadata["subflow_name"] == "sub"
+        assert "subflow_name" not in second_copy.metadata
+        imports = [r for r in first_run + second_run if isinstance(r, ImportWorkflowAsReferencedSubFlowRequest)]
+        assert len(imports) == 1
 
 
 class TestDiscardSubflow:
@@ -202,9 +267,7 @@ class TestDiscardSubflow:
 
     def test_discard_deletes_live_subflow(self, node: SubflowWorkflowNode, monkeypatch: pytest.MonkeyPatch) -> None:
         node.metadata["subflow_name"] = "sub"
-        _stub_object_manager(monkeypatch, {"sub": _live_flow("sub")})
-        requests: list[Any] = []
-        monkeypatch.setattr(GriptapeNodes, "handle_request", requests.append)
+        requests = _capture_requests(monkeypatch, {"sub"})
 
         node._discard_subflow()
 
@@ -214,9 +277,7 @@ class TestDiscardSubflow:
     def test_discard_is_noop_when_nothing_tracked(
         self, node: SubflowWorkflowNode, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _stub_object_manager(monkeypatch, {})
-        requests: list[Any] = []
-        monkeypatch.setattr(GriptapeNodes, "handle_request", requests.append)
+        requests = _capture_requests(monkeypatch, set())
 
         node._discard_subflow()
 
@@ -228,9 +289,7 @@ class TestDiscardSubflow:
         # The subflow was already deleted (e.g. parent-flow teardown) -> no delete request, but the
         # stale metadata hint is cleared.
         node.metadata["subflow_name"] = "sub"
-        _stub_object_manager(monkeypatch, {})
-        requests: list[Any] = []
-        monkeypatch.setattr(GriptapeNodes, "handle_request", requests.append)
+        requests = _capture_requests(monkeypatch, set())
 
         node._discard_subflow()
 
@@ -241,9 +300,7 @@ class TestDiscardSubflow:
         self, node: SubflowWorkflowNode, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         node.metadata["subflow_name"] = "sub"
-        _stub_object_manager(monkeypatch, {"sub": _live_flow("sub")})
-        requests: list[Any] = []
-        monkeypatch.setattr(GriptapeNodes, "handle_request", requests.append)
+        requests = _capture_requests(monkeypatch, {"sub"})
 
         node.after_node_deleted()
 
@@ -256,22 +313,22 @@ class TestAprocessReDerivesShapeFromSubflow:
     whose node names may have been renamed on import.
     """
 
+    @pytest.mark.usefixtures("aprocess_env")
     @pytest.mark.asyncio
     async def test_routes_io_to_renamed_subflow_nodes(
         self,
         node: SubflowWorkflowNode,
         monkeypatch: pytest.MonkeyPatch,
         shape_param: dict[str, Any],
-        workflow_manager: Mock,
     ) -> None:
         # The subflow is already live; aprocess reuses it.
         node.metadata["subflow_name"] = "sub"
 
-        # The live subflow's Start/End were renamed on import; extract reports the live names.
-        workflow_manager.extract_workflow_shape.return_value = {
-            "input": {"Start Flow_1": {"text_in": shape_param}},
-            "output": {"End Flow_1": {"text_out": shape_param}},
-        }
+        # The live subflow's Start/End were renamed on import; the shape request reports the live names.
+        live_shape = WorkflowShape(
+            inputs={"Start Flow_1": {"text_in": shape_param}},
+            outputs={"End Flow_1": {"text_out": shape_param}},
+        )
 
         # The node carries the input value to forward and an output slot to receive.
         node.add_parameter(
@@ -287,17 +344,28 @@ class TestAprocessReDerivesShapeFromSubflow:
             Parameter(name="text_out", type="str", allowed_modes={ParameterMode.OUTPUT}, default_value="")
         )
 
-        # The live subflow with the renamed nodes the routing must target.
-        end_node = Mock(spec=EndNode)
-        end_node.parameter_output_values = {"text_out": "world"}
-        flow = SimpleNamespace(nodes={"Start Flow_1": Mock(spec=StartNode), "End Flow_1": end_node})
-        flow_manager = Mock(spec=FlowManager)
-        flow_manager.get_flow_by_name.return_value = flow
-        monkeypatch.setattr(GriptapeNodes, "FlowManager", lambda: flow_manager)
-
-        # Let _set_workflow_inputs run and capture the SetParameterValueRequests it issues.
+        # The live subflow "sub" holds the renamed nodes the routing must target; its end node
+        # produced "world". Capture the SetParameterValueRequests _set_workflow_inputs issues.
         requests: list[Any] = []
-        monkeypatch.setattr(GriptapeNodes, "handle_request", requests.append)
+
+        def _handle(request: Any) -> Any:
+            requests.append(request)
+            metadata_result = _node_metadata_result(node, request)
+            if metadata_result is not None:
+                return metadata_result
+            if isinstance(request, GetFlowMetadataRequest):
+                return _flow_metadata_result({"sub"}, request)
+            if isinstance(request, GetWorkflowShapeRequest) and request.flow_name == "sub":
+                return GetWorkflowShapeResultSuccess(workflow_shape=live_shape, result_details="stubbed")
+            if isinstance(request, ListNodesInFlowRequest) and request.flow_name == "sub":
+                return ListNodesInFlowResultSuccess(node_names=["Start Flow_1", "End Flow_1"], result_details="stubbed")
+            if isinstance(request, GetParameterValueRequest) and request.node_name == "End Flow_1":
+                return GetParameterValueResultSuccess(
+                    input_types=["str"], type="str", output_type="str", value="world", result_details="stubbed"
+                )
+            return None
+
+        monkeypatch.setattr(GriptapeNodes, "handle_request", _handle)
 
         await node.aprocess()
 
@@ -309,15 +377,92 @@ class TestAprocessReDerivesShapeFromSubflow:
         # ...and output collected from the renamed end node.
         assert node.parameter_output_values["text_out"] == "world"
 
+    @pytest.mark.usefixtures("aprocess_env")
     @pytest.mark.asyncio
-    async def test_missing_shape_reports_failure(self, node: SubflowWorkflowNode, workflow_manager: Mock) -> None:
+    async def test_missing_shape_reports_failure(
+        self, node: SubflowWorkflowNode, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         node.metadata["subflow_name"] = "sub"
-        # extract_workflow_shape raises ValueError when the subflow has no Start/End nodes.
-        workflow_manager.extract_workflow_shape.side_effect = ValueError("no start/end nodes")
+
+        def _handle(request: Any) -> Any:
+            metadata_result = _node_metadata_result(node, request)
+            if metadata_result is not None:
+                return metadata_result
+            if isinstance(request, GetFlowMetadataRequest):
+                return _flow_metadata_result({"sub"}, request)
+            if isinstance(request, GetWorkflowShapeRequest):
+                # The engine fails the request when the subflow has no Start or End node.
+                return GetWorkflowShapeResultFailure(result_details="no start/end nodes")
+            return None
+
+        monkeypatch.setattr(GriptapeNodes, "handle_request", _handle)
 
         # The failure output is unconnected on a bare node, so the failure re-raises.
         with pytest.raises(RuntimeError, match="has no shape defined"):
             await node.aprocess()
+
+
+class TestAprocessReportsImportRefusal:
+    """aprocess surfaces the engine's reason when the workflow cannot be imported as a subflow."""
+
+    @pytest.fixture
+    def refusal(self) -> ImportWorkflowAsReferencedSubFlowResultFailure:
+        """An import refusal carrying a reason and an underlying exception."""
+        return ImportWorkflowAsReferencedSubFlowResultFailure(
+            result_details="Workflow 'child' nests deeper than max_workflow_recursion_depth (5).",
+            exception=ValueError("too deep"),
+        )
+
+    @pytest.fixture
+    def refusing_engine(
+        self,
+        node: SubflowWorkflowNode,
+        monkeypatch: pytest.MonkeyPatch,
+        refusal: ImportWorkflowAsReferencedSubFlowResultFailure,
+    ) -> None:
+        """Make the engine refuse the subflow import."""
+
+        def _handle(request: Any) -> Any:
+            metadata_result = _node_metadata_result(node, request)
+            if metadata_result is not None:
+                return metadata_result
+            if isinstance(request, GetFlowForNodeRequest):
+                return GetFlowForNodeResultSuccess(flow_name="ParentFlow", result_details="stubbed")
+            if isinstance(request, ImportWorkflowAsReferencedSubFlowRequest):
+                return refusal
+            return None
+
+        monkeypatch.setattr(GriptapeNodes, "handle_request", _handle)
+
+    @pytest.mark.usefixtures("aprocess_env", "refusing_engine")
+    @pytest.mark.asyncio
+    async def test_refusal_reports_reason_and_chains_exception(
+        self, node: SubflowWorkflowNode, refusal: ImportWorkflowAsReferencedSubFlowResultFailure
+    ) -> None:
+        expected = (
+            "Attempted to load workflow 'child' as a subflow. Failed due to: "
+            "Workflow 'child' nests deeper than max_workflow_recursion_depth (5)."
+        )
+
+        with pytest.raises(SubflowImportError) as exc_info:
+            await node.aprocess()
+
+        assert str(exc_info.value) == expected
+        assert exc_info.value.fields == {"Workflow": "child"}
+        assert exc_info.value.__cause__ is refusal.exception
+        assert node.get_parameter_value("result_details") == expected
+
+    @pytest.mark.usefixtures("aprocess_env", "refusing_engine")
+    @pytest.mark.asyncio
+    async def test_connected_failure_output_records_reason_without_raising(
+        self, node: SubflowWorkflowNode, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(node, "_has_outgoing_connections", lambda _parameter: True)
+
+        await node.aprocess()
+
+        status = node.get_parameter_value("result_details")
+        assert "nests deeper than max_workflow_recursion_depth (5)" in status
 
 
 def _legacy_flow(name: str, referenced: str, *, transient: bool = False) -> SimpleNamespace:
@@ -338,6 +483,7 @@ def _install_legacy_env(
     flows: dict[str, SimpleNamespace],
     parents: dict[str, str],
     node_flow: str = "ParentFlow",
+    owner: SubflowWorkflowNode | None = None,
 ) -> list[Any]:
     """Stub the engine surface ``_claim_legacy_serialised_flow`` walks and capture every request.
 
@@ -346,17 +492,17 @@ def _install_legacy_env(
     ``GetFlowMetadataRequest`` reports each flow's metadata (or failure when absent);
     ``GetFlowDetailsRequest`` reports each flow's parent + referenced workflow; ``SetFlowMetadataRequest``
     is mirrored onto the stub flow's metadata so a claim's transient flag is visible to a subsequent
-    scan (as the real merge handler would make it).
+    scan (as the real merge handler would make it). Node-metadata requests are answered from ``owner``
+    when given (see ``_node_metadata_result``).
     """
-    object_manager = Mock(spec=ObjectManager)
-    object_manager.attempt_get_object_by_name_as_type.side_effect = lambda name, _type: flows.get(name)
-    object_manager.get_filtered_subset.return_value = flows
-    monkeypatch.setattr(GriptapeNodes, "ObjectManager", lambda: object_manager)
-
     requests: list[Any] = []
 
     def _handle(request: Any) -> Any:
         requests.append(request)
+        if owner is not None:
+            metadata_result = _node_metadata_result(owner, request)
+            if metadata_result is not None:
+                return metadata_result
         if isinstance(request, GetFlowForNodeRequest):
             return GetFlowForNodeResultSuccess(flow_name=node_flow, result_details="stubbed")
         if isinstance(request, GetFlowMetadataRequest):
@@ -364,6 +510,9 @@ def _install_legacy_env(
             if flow is None:
                 return GetFlowMetadataResultFailure(result_details="not found")
             return GetFlowMetadataResultSuccess(metadata=flow.metadata, result_details="stubbed")
+        if isinstance(request, ListFlowsInFlowRequest):
+            children = [name for name in flows if parents.get(name) == request.parent_flow_name]
+            return ListFlowsInFlowResultSuccess(flow_names=children, result_details="stubbed")
         if isinstance(request, GetFlowDetailsRequest):
             flow = flows.get(request.flow_name) if request.flow_name is not None else None
             return GetFlowDetailsResultSuccess(
@@ -376,7 +525,7 @@ def _install_legacy_env(
             flow = flows.get(request.flow_name) if request.flow_name is not None else None
             if flow is not None:
                 flow.metadata.update(request.metadata)
-            return SetFlowMetadataResultSuccess(result_details="stubbed")
+            return SetFlowMetadataResultSuccess(result_details="stubbed", altered_workflow_state=True)
         return None
 
     monkeypatch.setattr(GriptapeNodes, "handle_request", _handle)
@@ -503,7 +652,7 @@ class TestLoadSubflowAdoptsLegacy:
         monkeypatch.setattr(WorkflowRegistry, "has_workflow_with_name", lambda _name: True)
         node = _make_legacy_node(monkeypatch, "Workflow Node", recorded="ControlFlow_2", workflow="child")
         flows = {"ControlFlow_2": _legacy_flow("ControlFlow_2", "child")}
-        requests = _install_legacy_env(monkeypatch, flows=flows, parents={"ControlFlow_2": "ParentFlow"})
+        requests = _install_legacy_env(monkeypatch, flows=flows, parents={"ControlFlow_2": "ParentFlow"}, owner=node)
 
         assert node._load_subflow("child") == "ControlFlow_2"
         assert node.metadata.get("subflow_name") == "ControlFlow_2"
@@ -517,7 +666,7 @@ class TestLoadSubflowAdoptsLegacy:
         monkeypatch.setattr(WorkflowRegistry, "has_workflow_with_name", lambda _name: True)
         node = _make_legacy_node(monkeypatch, "Workflow Node", recorded="ControlFlow_2", workflow="child")
         flows = {"ControlFlow_2": _legacy_flow("ControlFlow_2", "child")}
-        requests = _install_legacy_env(monkeypatch, flows=flows, parents={"ControlFlow_2": "ParentFlow"})
+        requests = _install_legacy_env(monkeypatch, flows=flows, parents={"ControlFlow_2": "ParentFlow"}, owner=node)
 
         node._load_subflow("other")
 

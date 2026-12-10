@@ -15,10 +15,11 @@ from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 from griptape_nodes.traits.options import Options
 
 from griptape_nodes_library.image.openai_image_generation import (
-    GPT_IMAGE_1_MODEL_KEY,
     GPT_IMAGE_2_5_FLARE_MODEL_KEY,
     GPT_IMAGE_2_5_SUNBURST_MODEL_KEY,
-    GPT_IMAGE_2_FAMILY,
+    GPT_IMAGE_2_6_FLARE_MODEL_KEY,
+    GPT_IMAGE_2_6_MODELS,
+    GPT_IMAGE_2_6_SUNBURST_MODEL_KEY,
     GPT_IMAGE_2_MODEL_KEY,
     OpenAiImageGeneration,
 )
@@ -27,8 +28,15 @@ from griptape_nodes_library.proxy.hosted_artifacts import HostedArtifact
 
 LIBRARY_NAME = "Griptape Nodes Library"
 
-# Models that share GPT Image 2's size, background and reference-image rules.
-GPT_IMAGE_2_FAMILY_MODELS = ["GPT Image 2", GPT_IMAGE_2_5_SUNBURST_MODEL_KEY, GPT_IMAGE_2_5_FLARE_MODEL_KEY]
+# Every offered model, by legacy label or model id.
+OFFERED_MODELS = [
+    "GPT Image 2",
+    GPT_IMAGE_2_5_SUNBURST_MODEL_KEY,
+    GPT_IMAGE_2_5_FLARE_MODEL_KEY,
+    GPT_IMAGE_2_6_SUNBURST_MODEL_KEY,
+    GPT_IMAGE_2_6_FLARE_MODEL_KEY,
+]
+GPT_IMAGE_2_6_MODEL_KEYS = [GPT_IMAGE_2_6_SUNBURST_MODEL_KEY, GPT_IMAGE_2_6_FLARE_MODEL_KEY]
 
 
 def _is_param_hidden(node: OpenAiImageGeneration, name: str) -> bool:
@@ -61,7 +69,7 @@ def node(griptape_nodes: GriptapeNodes) -> OpenAiImageGeneration:  # noqa: ARG00
 
 @pytest.mark.asyncio
 async def test_build_payload_for_jpeg_includes_output_compression(node: OpenAiImageGeneration) -> None:
-    node.set_parameter_value("model", "GPT Image 1.5")
+    node.set_parameter_value("model", GPT_IMAGE_2_MODEL_KEY)
     node.set_parameter_value("prompt", "A red circle")
     node.set_parameter_value("size", "1536x1024")
     node.set_parameter_value("n", 2)
@@ -74,7 +82,7 @@ async def test_build_payload_for_jpeg_includes_output_compression(node: OpenAiIm
     payload = await node._build_payload()
 
     assert payload == {
-        "model": "gpt-image-1.5",
+        "model": "gpt-image-2",
         "prompt": "A red circle",
         "size": "1536x1024",
         "n": 2,
@@ -86,35 +94,21 @@ async def test_build_payload_for_jpeg_includes_output_compression(node: OpenAiIm
     }
 
 
-def test_validate_rejects_invalid_gpt_image_1_size(node: OpenAiImageGeneration) -> None:
-    node.set_parameter_value("model", "GPT Image 1")
-    node.set_parameter_value("prompt", "A red circle")
-    node.parameter_values["size"] = "2048x2048"
+@pytest.mark.parametrize("model_name", OFFERED_MODELS)
+def test_set_rejects_too_many_reference_images(node: OpenAiImageGeneration, model_name: str) -> None:
+    node.set_parameter_value("model", model_name)
 
-    exceptions = node.validate_before_node_run()
-
-    assert exceptions is not None
-    assert any("GPT Image 1 size must be one of" in str(exception) for exception in exceptions)
+    with pytest.raises(ValueError, match="at most 16 items"):
+        node.set_parameter_value("input_images", [f"image_{index}.png" for index in range(17)])
 
 
-def test_validate_rejects_transparent_jpeg(node: OpenAiImageGeneration) -> None:
-    node.set_parameter_value("model", "GPT Image 1")
-    node.set_parameter_value("prompt", "A red circle")
-    node.set_parameter_value("background", "transparent")
-    node.set_parameter_value("output_format", "jpeg")
-
-    exceptions = node.validate_before_node_run()
-
-    assert exceptions is not None
-    assert any("Transparent backgrounds require output_format" in str(exception) for exception in exceptions)
-
-
-@pytest.mark.parametrize("model_name", ["GPT Image 1", "GPT Image 1.5", *GPT_IMAGE_2_FAMILY_MODELS])
-def test_validate_rejects_too_many_reference_images(node: OpenAiImageGeneration, model_name: str) -> None:
+@pytest.mark.parametrize("model_name", OFFERED_MODELS)
+def test_validate_rejects_too_many_reference_images(
+    node: OpenAiImageGeneration, model_name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     node.set_parameter_value("model", model_name)
     node.set_parameter_value("prompt", "Use the reference images")
-    node.set_parameter_value("size", "1024x1024")
-    node.set_parameter_value("input_images", [f"image_{index}.png" for index in range(17)])
+    monkeypatch.setattr(node, "_get_input_images_value", lambda: ["image.png"] * 17)
 
     exceptions = node.validate_before_node_run()
 
@@ -122,7 +116,7 @@ def test_validate_rejects_too_many_reference_images(node: OpenAiImageGeneration,
     assert any("supports up to 16 reference images" in str(exception) for exception in exceptions)
 
 
-@pytest.mark.parametrize("model_name", GPT_IMAGE_2_FAMILY_MODELS)
+@pytest.mark.parametrize("model_name", OFFERED_MODELS)
 @pytest.mark.parametrize(
     ("size", "message_fragment"),
     [
@@ -145,7 +139,7 @@ def test_validate_rejects_invalid_gpt_image_2_custom_sizes(
     assert any(message_fragment in str(exception) for exception in exceptions)
 
 
-@pytest.mark.parametrize("model_name", GPT_IMAGE_2_FAMILY_MODELS)
+@pytest.mark.parametrize("model_name", OFFERED_MODELS)
 def test_validate_accepts_valid_gpt_image_2_custom_size(node: OpenAiImageGeneration, model_name: str) -> None:
     node.set_parameter_value("model", model_name)
     node.set_parameter_value("prompt", "A red circle")
@@ -156,23 +150,14 @@ def test_validate_accepts_valid_gpt_image_2_custom_size(node: OpenAiImageGenerat
     assert exceptions is None
 
 
-@pytest.mark.parametrize("model_name", sorted(GPT_IMAGE_2_FAMILY))
-def test_family_tables_cover_every_family_member(model_name: str) -> None:
-    assert OpenAiImageGeneration.BACKGROUND_OPTIONS_BY_MODEL[model_name] == ["auto", "opaque"]
-    assert OpenAiImageGeneration.MAX_REFERENCE_IMAGES_BY_MODEL[model_name] == OpenAiImageGeneration.MAX_REFERENCE_IMAGES
-
-
-def test_family_background_options_are_not_shared_between_models() -> None:
-    option_lists = [OpenAiImageGeneration.BACKGROUND_OPTIONS_BY_MODEL[model] for model in GPT_IMAGE_2_FAMILY]
-    assert len({id(options) for options in option_lists}) == len(option_lists)
-
-
 @pytest.mark.parametrize(
     ("model_name", "display_name"),
     [
         (GPT_IMAGE_2_MODEL_KEY, "GPT Image 2"),
         (GPT_IMAGE_2_5_SUNBURST_MODEL_KEY, "GPT Image 2.5 Sunburst"),
         (GPT_IMAGE_2_5_FLARE_MODEL_KEY, "GPT Image 2.5 Flare"),
+        (GPT_IMAGE_2_6_SUNBURST_MODEL_KEY, "GPT Image 2.6 Sunburst"),
+        (GPT_IMAGE_2_6_FLARE_MODEL_KEY, "GPT Image 2.6 Flare"),
     ],
 )
 def test_custom_size_errors_name_the_selected_model(
@@ -232,14 +217,14 @@ def test_gpt_image_2_dropdown_surfaces_4k_presets(node: OpenAiImageGeneration) -
 @pytest.mark.parametrize(
     ("model_name", "expected_choices"),
     [
-        ("GPT Image 1", OpenAiImageGeneration.GPT_IMAGE_SIZE_OPTIONS),
-        ("GPT Image 1.5", OpenAiImageGeneration.GPT_IMAGE_SIZE_OPTIONS),
         ("GPT Image 2", OpenAiImageGeneration.GPT_IMAGE_2_SIZE_OPTIONS),
         (GPT_IMAGE_2_5_SUNBURST_MODEL_KEY, OpenAiImageGeneration.GPT_IMAGE_2_SIZE_OPTIONS),
         (GPT_IMAGE_2_5_FLARE_MODEL_KEY, OpenAiImageGeneration.GPT_IMAGE_2_SIZE_OPTIONS),
+        (GPT_IMAGE_2_6_SUNBURST_MODEL_KEY, OpenAiImageGeneration.GPT_IMAGE_2_SIZE_OPTIONS),
+        (GPT_IMAGE_2_6_FLARE_MODEL_KEY, OpenAiImageGeneration.GPT_IMAGE_2_SIZE_OPTIONS),
     ],
 )
-def test_size_options_update_when_model_changes(
+def test_size_options_are_the_same_for_every_model(
     node: OpenAiImageGeneration, model_name: str, expected_choices: list[str]
 ) -> None:
     node.set_parameter_value("model", model_name)
@@ -247,17 +232,16 @@ def test_size_options_update_when_model_changes(
     assert _size_choices(node) == expected_choices
 
 
-def test_size_resets_to_first_choice_when_switching_to_legacy_model(node: OpenAiImageGeneration) -> None:
-    node.set_parameter_value("model", "GPT Image 2")
-    node.set_parameter_value("size", "1792x1024")
+def test_saved_gpt_image_1_workflow_keeps_its_size(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", "gpt-image-1")
+    node.set_parameter_value("size", "1536x1024")
 
-    node.set_parameter_value("model", "GPT Image 1")
-
-    assert node.get_parameter_value("size") == OpenAiImageGeneration.GPT_IMAGE_SIZE_OPTIONS[0]
+    assert node.get_parameter_value("model") == GPT_IMAGE_2_MODEL_KEY
+    assert node.get_parameter_value("size") == "1536x1024"
 
 
 def test_switching_to_gpt_image_2_preserves_valid_custom_size(node: OpenAiImageGeneration) -> None:
-    node.set_parameter_value("model", "GPT Image 1")
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
     node.parameter_values["size"] = "2048x1152"
 
     node.set_parameter_value("model", "GPT Image 2")
@@ -265,7 +249,7 @@ def test_switching_to_gpt_image_2_preserves_valid_custom_size(node: OpenAiImageG
     assert node.get_parameter_value("size") == "2048x1152"
 
 
-@pytest.mark.parametrize("model_name", GPT_IMAGE_2_FAMILY_MODELS)
+@pytest.mark.parametrize("model_name", OFFERED_MODELS)
 @pytest.mark.parametrize("size", OpenAiImageGeneration.GPT_IMAGE_2_SIZE_OPTIONS)
 def test_validate_accepts_all_listed_gpt_image_2_aspect_ratios(
     node: OpenAiImageGeneration, model_name: str, size: str
@@ -302,7 +286,7 @@ async def test_build_payload_uploads_reference_image_and_sends_public_url(
     )
     monkeypatch.setattr(PublicArtifactUrlParameter, "delete_uploaded_artifact", lambda self: None)
 
-    node.set_parameter_value("model", "GPT Image 1")
+    node.set_parameter_value("model", GPT_IMAGE_2_MODEL_KEY)
     node.set_parameter_value("prompt", "Use the artifact image")
     node.set_parameter_value("size", "1024x1024")
     node.set_parameter_value(
@@ -326,7 +310,7 @@ async def test_build_payload_passes_public_url_reference_through_unchanged(
 
     monkeypatch.setattr(PublicArtifactUrlParameter, "get_public_url_for_parameter", fail_if_uploaded)
 
-    node.set_parameter_value("model", "GPT Image 1.5")
+    node.set_parameter_value("model", GPT_IMAGE_2_MODEL_KEY)
     node.set_parameter_value("prompt", "Use the reference image")
     node.set_parameter_value("size", "1024x1024")
     node.set_parameter_value("input_images", ["https://cdn.example/already-public.png"])
@@ -348,7 +332,7 @@ async def test_build_payload_raises_for_invalid_input_image(
     monkeypatch.setattr(PublicArtifactUrlParameter, "get_public_url_for_parameter", raise_load_error)
     monkeypatch.setattr(PublicArtifactUrlParameter, "delete_uploaded_artifact", lambda self: None)
 
-    node.set_parameter_value("model", "GPT Image 1.5")
+    node.set_parameter_value("model", GPT_IMAGE_2_MODEL_KEY)
     node.set_parameter_value("prompt", "Use the reference image")
     node.set_parameter_value("size", "1024x1024")
     node.set_parameter_value("input_images", ["/definitely/missing/image.png"])
@@ -540,14 +524,14 @@ def _background_choices(node: OpenAiImageGeneration) -> list[str]:
 @pytest.mark.parametrize(
     ("model_name", "expected_choices"),
     [
-        ("GPT Image 1", ["auto", "opaque", "transparent"]),
-        ("GPT Image 1.5", ["auto", "opaque"]),
         ("GPT Image 2", ["auto", "opaque"]),
         (GPT_IMAGE_2_5_SUNBURST_MODEL_KEY, ["auto", "opaque"]),
         (GPT_IMAGE_2_5_FLARE_MODEL_KEY, ["auto", "opaque"]),
+        (GPT_IMAGE_2_6_SUNBURST_MODEL_KEY, ["auto", "opaque"]),
+        (GPT_IMAGE_2_6_FLARE_MODEL_KEY, ["auto", "opaque"]),
     ],
 )
-def test_background_options_update_when_model_changes(
+def test_background_options_are_the_same_for_every_model(
     node: OpenAiImageGeneration, model_name: str, expected_choices: list[str]
 ) -> None:
     node.set_parameter_value("model", model_name)
@@ -557,23 +541,6 @@ def test_background_options_update_when_model_changes(
 
 def test_default_model_omits_transparent_background(node: OpenAiImageGeneration) -> None:
     assert "transparent" not in _background_choices(node)
-
-
-def test_switching_to_unsupported_model_resets_transparent_background(node: OpenAiImageGeneration) -> None:
-    node.set_parameter_value("model", GPT_IMAGE_1_MODEL_KEY)
-    node.set_parameter_value("background", "transparent")
-
-    node.set_parameter_value("model", GPT_IMAGE_2_MODEL_KEY)
-
-    assert node.get_parameter_value("background") == "auto"
-
-
-def test_switching_to_supported_model_preserves_opaque_background(node: OpenAiImageGeneration) -> None:
-    node.set_parameter_value("background", "opaque")
-
-    node.set_parameter_value("model", GPT_IMAGE_1_MODEL_KEY)
-
-    assert node.get_parameter_value("background") == "opaque"
 
 
 def test_default_model_uses_catalog_key(node: OpenAiImageGeneration) -> None:
@@ -586,6 +553,8 @@ def test_default_model_uses_catalog_key(node: OpenAiImageGeneration) -> None:
         (GPT_IMAGE_2_MODEL_KEY, "gpt-image-2"),
         (GPT_IMAGE_2_5_SUNBURST_MODEL_KEY, "gpt-image-2.5-sunburst"),
         (GPT_IMAGE_2_5_FLARE_MODEL_KEY, "gpt-image-2.5-flare"),
+        (GPT_IMAGE_2_6_SUNBURST_MODEL_KEY, "gpt-image-2.6-sunburst"),
+        (GPT_IMAGE_2_6_FLARE_MODEL_KEY, "gpt-image-2.6-flare"),
     ],
 )
 def test_provider_model_id_resolves_from_catalog_key(
@@ -602,6 +571,8 @@ def test_provider_model_id_resolves_from_catalog_key(
     [
         (GPT_IMAGE_2_5_SUNBURST_MODEL_KEY, "gpt-image-2.5-sunburst"),
         (GPT_IMAGE_2_5_FLARE_MODEL_KEY, "gpt-image-2.5-flare"),
+        (GPT_IMAGE_2_6_SUNBURST_MODEL_KEY, "gpt-image-2.6-sunburst"),
+        (GPT_IMAGE_2_6_FLARE_MODEL_KEY, "gpt-image-2.6-flare"),
     ],
 )
 async def test_build_payload_sends_gpt_image_2_5_model_id(
@@ -619,7 +590,15 @@ async def test_build_payload_sends_gpt_image_2_5_model_id(
     assert payload["size"] == "2048x1152"
 
 
-@pytest.mark.parametrize("model_name", [GPT_IMAGE_2_5_SUNBURST_MODEL_KEY, GPT_IMAGE_2_5_FLARE_MODEL_KEY])
+@pytest.mark.parametrize(
+    "model_name",
+    [
+        GPT_IMAGE_2_5_SUNBURST_MODEL_KEY,
+        GPT_IMAGE_2_5_FLARE_MODEL_KEY,
+        GPT_IMAGE_2_6_SUNBURST_MODEL_KEY,
+        GPT_IMAGE_2_6_FLARE_MODEL_KEY,
+    ],
+)
 def test_switching_from_gpt_image_2_preserves_custom_size_inputs(node: OpenAiImageGeneration, model_name: str) -> None:
     node.set_parameter_value("model", GPT_IMAGE_2_MODEL_KEY)
     node.set_parameter_value("size", "custom")
@@ -633,11 +612,6 @@ def test_switching_from_gpt_image_2_preserves_custom_size_inputs(node: OpenAiIma
 
 def test_size_choices_include_custom_for_gpt_image_2(node: OpenAiImageGeneration) -> None:
     assert "custom" in _size_choices(node)
-
-
-def test_size_choices_omit_custom_for_legacy_models(node: OpenAiImageGeneration) -> None:
-    node.set_parameter_value("model", GPT_IMAGE_1_MODEL_KEY)
-    assert "custom" not in _size_choices(node)
 
 
 def test_custom_size_params_hidden_by_default(node: OpenAiImageGeneration) -> None:
@@ -657,15 +631,6 @@ def test_selecting_custom_size_reveals_dimension_inputs(node: OpenAiImageGenerat
 def test_switching_off_custom_size_hides_dimension_inputs(node: OpenAiImageGeneration) -> None:
     node.set_parameter_value("size", "custom")
     node.set_parameter_value("size", "1024x1024")
-
-    assert _is_param_hidden(node, "custom_width")
-    assert _is_param_hidden(node, "custom_height")
-    assert not _has_size_badge(node)
-
-
-def test_switching_to_legacy_model_hides_custom_size_inputs(node: OpenAiImageGeneration) -> None:
-    node.set_parameter_value("size", "custom")
-    node.set_parameter_value("model", GPT_IMAGE_1_MODEL_KEY)
 
     assert _is_param_hidden(node, "custom_width")
     assert _is_param_hidden(node, "custom_height")
@@ -767,3 +732,453 @@ def test_custom_size_badge_contains_constraint_rules(node: OpenAiImageGeneration
     assert badge.variant == "help"
     assert "Multiples of" in badge.message
     assert "Aspect ratio" in badge.message
+
+
+def _output_format_choices(node: OpenAiImageGeneration) -> list[str]:
+    output_format_param = node.get_parameter_by_name("output_format")
+    assert output_format_param is not None
+    options_traits = output_format_param.find_elements_by_type(Options)
+    assert options_traits, "output_format parameter is missing an Options trait"
+    return list(options_traits[0].choices)
+
+
+def test_gpt_image_2_6_models_are_the_2_6_pair() -> None:
+    assert set(GPT_IMAGE_2_6_MODEL_KEYS) == GPT_IMAGE_2_6_MODELS
+
+
+@pytest.mark.parametrize(
+    ("model_name", "expected_choices"),
+    [
+        (GPT_IMAGE_2_MODEL_KEY, ["png", "jpeg", "webp"]),
+        (GPT_IMAGE_2_5_FLARE_MODEL_KEY, ["png", "jpeg", "webp"]),
+        (GPT_IMAGE_2_6_SUNBURST_MODEL_KEY, ["png", "jpeg", "webp", "gif"]),
+        (GPT_IMAGE_2_6_FLARE_MODEL_KEY, ["png", "jpeg", "webp", "gif"]),
+    ],
+)
+def test_output_format_options_update_when_model_changes(
+    node: OpenAiImageGeneration, model_name: str, expected_choices: list[str]
+) -> None:
+    node.set_parameter_value("model", model_name)
+
+    assert _output_format_choices(node) == expected_choices
+
+
+def test_default_model_does_not_offer_gif(node: OpenAiImageGeneration) -> None:
+    assert "gif" not in _output_format_choices(node)
+
+
+def test_frame_count_is_hidden_until_gif_is_selected_on_a_gif_model(node: OpenAiImageGeneration) -> None:
+    assert _is_param_hidden(node, "frame_count")
+    assert _is_param_hidden(node, "frame_duration_ms")
+
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+    assert _is_param_hidden(node, "frame_count")
+    assert _is_param_hidden(node, "frame_duration_ms")
+
+    node.set_parameter_value("output_format", "gif")
+    assert not _is_param_hidden(node, "frame_count")
+    assert not _is_param_hidden(node, "frame_duration_ms")
+
+    node.set_parameter_value("output_format", "png")
+    assert _is_param_hidden(node, "frame_count")
+    assert _is_param_hidden(node, "frame_duration_ms")
+
+
+@pytest.mark.parametrize("model_name", GPT_IMAGE_2_6_MODEL_KEYS)
+def test_switching_off_a_gif_model_resets_gif_output_and_hides_frame_count(
+    node: OpenAiImageGeneration, model_name: str
+) -> None:
+    node.set_parameter_value("model", model_name)
+    node.set_parameter_value("output_format", "gif")
+
+    node.set_parameter_value("model", GPT_IMAGE_2_5_FLARE_MODEL_KEY)
+
+    assert node.get_parameter_value("output_format") == "png"
+    assert _is_param_hidden(node, "frame_count")
+    assert "gif" not in _output_format_choices(node)
+
+
+def test_switching_between_gif_models_keeps_gif_selected(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_SUNBURST_MODEL_KEY)
+    node.set_parameter_value("output_format", "gif")
+
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+
+    assert node.get_parameter_value("output_format") == "gif"
+    assert not _is_param_hidden(node, "frame_count")
+
+
+def test_selecting_gif_names_the_output_file_with_a_gif_extension(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+
+    node.set_parameter_value("output_format", "gif")
+
+    assert node.get_parameter_value("output_file") == "openai_image.gif"
+
+
+def test_initial_setup_restores_gif_selection_and_frame_count_visibility(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_SUNBURST_MODEL_KEY, initial_setup=True)
+    node.set_parameter_value("output_format", "gif", initial_setup=True)
+
+    assert node.get_parameter_value("output_format") == "gif"
+    assert not _is_param_hidden(node, "frame_count")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", GPT_IMAGE_2_6_MODEL_KEYS)
+async def test_build_payload_sends_gif_output_with_frame_count(node: OpenAiImageGeneration, model_name: str) -> None:
+    node.set_parameter_value("model", model_name)
+    node.set_parameter_value("prompt", "A paper boat")
+    node.set_parameter_value("output_format", "gif")
+    node.set_parameter_value("frame_count", 4)
+
+    payload = await node._build_payload()
+
+    assert payload["output_format"] == "gif"
+    assert payload["frame_count"] == 4
+    assert "output_compression" not in payload
+
+
+@pytest.mark.asyncio
+async def test_build_payload_defaults_gif_frame_count_to_nine(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+    node.set_parameter_value("prompt", "A paper boat")
+    node.set_parameter_value("output_format", "gif")
+
+    payload = await node._build_payload()
+
+    assert payload["frame_count"] == OpenAiImageGeneration.DEFAULT_GIF_FRAMES == 9
+
+
+@pytest.mark.asyncio
+async def test_build_payload_omits_frame_count_for_still_formats(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+    node.set_parameter_value("prompt", "A paper boat")
+    node.set_parameter_value("frame_count", 4)
+
+    payload = await node._build_payload()
+
+    assert payload["output_format"] == "png"
+    assert "frame_count" not in payload
+
+
+def test_validate_accepts_gif_on_a_gif_model(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+    node.set_parameter_value("prompt", "A paper boat")
+    node.set_parameter_value("output_format", "gif")
+
+    assert node.validate_before_node_run() is None
+
+
+def test_validate_rejects_gif_on_a_model_that_does_not_render_it(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("prompt", "A paper boat")
+    # Bypass the dropdown, which does not offer gif here, as a saved or connected value could.
+    node.parameter_values["output_format"] = "gif"
+
+    exceptions = node.validate_before_node_run()
+
+    assert exceptions is not None
+    assert any("GIF output is only available on the GPT Image 2.6 models" in str(exception) for exception in exceptions)
+
+
+@pytest.mark.parametrize("frame_count", [0, 1, 17, 100])
+def test_validate_rejects_out_of_range_frame_count(node: OpenAiImageGeneration, frame_count: int) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+    node.set_parameter_value("prompt", "A paper boat")
+    node.set_parameter_value("output_format", "gif")
+    node.parameter_values["frame_count"] = frame_count
+
+    exceptions = node.validate_before_node_run()
+
+    assert exceptions is not None
+    assert any("'frame_count' must be between 2 and 16" in str(exception) for exception in exceptions)
+
+
+def test_validate_ignores_frame_count_for_still_formats(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+    node.set_parameter_value("prompt", "A paper boat")
+    node.parameter_values["frame_count"] = 100
+
+    assert node.validate_before_node_run() is None
+
+
+def _complexity_choices(node: OpenAiImageGeneration) -> list[str]:
+    complexity_param = node.get_parameter_by_name("complexity")
+    assert complexity_param is not None
+    options_traits = complexity_param.find_elements_by_type(Options)
+    assert options_traits, "complexity parameter is missing an Options trait"
+    return list(options_traits[0].choices)
+
+
+def test_complexity_choices_and_default(node: OpenAiImageGeneration) -> None:
+    assert _complexity_choices(node) == ["low", "medium", "high"]
+    assert node.get_parameter_value("complexity") == "high"
+
+
+def test_complexity_is_hidden_until_a_gpt_image_2_6_model_is_selected(node: OpenAiImageGeneration) -> None:
+    assert _is_param_hidden(node, "complexity")
+
+    node.set_parameter_value("model", GPT_IMAGE_2_6_SUNBURST_MODEL_KEY)
+    assert not _is_param_hidden(node, "complexity")
+
+    node.set_parameter_value("model", GPT_IMAGE_2_5_FLARE_MODEL_KEY)
+    assert _is_param_hidden(node, "complexity")
+
+
+def test_initial_setup_restores_complexity_visibility(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY, initial_setup=True)
+
+    assert not _is_param_hidden(node, "complexity")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", GPT_IMAGE_2_6_MODEL_KEYS)
+@pytest.mark.parametrize("complexity", ["low", "medium", "high"])
+async def test_build_payload_sends_complexity_on_gpt_image_2_6(
+    node: OpenAiImageGeneration, model_name: str, complexity: str
+) -> None:
+    node.set_parameter_value("model", model_name)
+    node.set_parameter_value("prompt", "A paper boat")
+    node.set_parameter_value("complexity", complexity)
+
+    payload = await node._build_payload()
+
+    assert payload["complexity"] == complexity
+
+
+@pytest.mark.asyncio
+async def test_build_payload_sends_high_complexity_by_default_on_gpt_image_2_6(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+    node.set_parameter_value("prompt", "A paper boat")
+
+    payload = await node._build_payload()
+
+    assert payload["complexity"] == "high"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", [GPT_IMAGE_2_MODEL_KEY, GPT_IMAGE_2_5_FLARE_MODEL_KEY])
+async def test_build_payload_omits_complexity_on_other_models(node: OpenAiImageGeneration, model_name: str) -> None:
+    node.set_parameter_value("model", model_name)
+    node.set_parameter_value("prompt", "A paper boat")
+    node.set_parameter_value("complexity", "low")
+
+    payload = await node._build_payload()
+
+    assert "complexity" not in payload
+
+
+@pytest.mark.asyncio
+async def test_build_payload_sends_gif_frame_duration(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_SUNBURST_MODEL_KEY)
+    node.set_parameter_value("prompt", "A paper boat")
+    node.set_parameter_value("output_format", "gif")
+    node.set_parameter_value("frame_duration_ms", 120)
+
+    payload = await node._build_payload()
+
+    assert payload["frame_duration_ms"] == 120
+
+
+@pytest.mark.asyncio
+async def test_build_payload_defaults_gif_frame_duration_to_200ms(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+    node.set_parameter_value("prompt", "A paper boat")
+    node.set_parameter_value("output_format", "gif")
+
+    payload = await node._build_payload()
+
+    assert payload["frame_duration_ms"] == OpenAiImageGeneration.DEFAULT_GIF_FRAME_DURATION_MS == 200
+
+
+@pytest.mark.asyncio
+async def test_build_payload_omits_gif_settings_for_still_formats(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+    node.set_parameter_value("prompt", "A paper boat")
+    node.set_parameter_value("frame_duration_ms", 120)
+
+    payload = await node._build_payload()
+
+    assert "frame_duration_ms" not in payload
+    assert "frame_count" not in payload
+
+
+@pytest.mark.parametrize("frame_duration_ms", [0, 19, 2001, 10_000])
+def test_validate_rejects_out_of_range_frame_duration(node: OpenAiImageGeneration, frame_duration_ms: int) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+    node.set_parameter_value("prompt", "A paper boat")
+    node.set_parameter_value("output_format", "gif")
+    node.parameter_values["frame_duration_ms"] = frame_duration_ms
+
+    exceptions = node.validate_before_node_run()
+
+    assert exceptions is not None
+    assert any("'frame_duration_ms' must be between 20 and 2000" in str(exception) for exception in exceptions)
+
+
+@pytest.mark.parametrize("frame_duration_ms", [20, 200, 2000])
+def test_validate_accepts_frame_duration_bounds(node: OpenAiImageGeneration, frame_duration_ms: int) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+    node.set_parameter_value("prompt", "A paper boat")
+    node.set_parameter_value("output_format", "gif")
+    node.set_parameter_value("frame_duration_ms", frame_duration_ms)
+
+    assert node.validate_before_node_run() is None
+
+
+@pytest.mark.parametrize("model_name", GPT_IMAGE_2_6_MODEL_KEYS)
+@pytest.mark.parametrize("size", ["768x768", "512x512", "256x256", "1024x512"])
+def test_validate_accepts_gif_frame_sizes_below_the_still_image_pixel_minimum(
+    node: OpenAiImageGeneration, model_name: str, size: str
+) -> None:
+    node.set_parameter_value("model", model_name)
+    node.set_parameter_value("prompt", "A paper boat")
+    node.set_parameter_value("output_format", "gif")
+    node.set_parameter_value("size", "custom")
+    width, height = (int(part) for part in size.split("x"))
+    node.set_parameter_value("custom_width", width)
+    node.set_parameter_value("custom_height", height)
+
+    assert node.validate_before_node_run() is None
+
+
+def test_validate_still_enforces_the_pixel_minimum_for_non_gif_output(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+    node.set_parameter_value("prompt", "A paper boat")
+    node.set_parameter_value("size", "custom")
+    node.set_parameter_value("custom_width", 768)
+    node.set_parameter_value("custom_height", 768)
+
+    exceptions = node.validate_before_node_run()
+
+    assert exceptions is not None
+    assert any("total pixels must be between" in str(exception) for exception in exceptions)
+
+
+@pytest.mark.parametrize("size", ["770x768", "100x768", "768", "abc", "0x768"])
+def test_validate_rejects_invalid_gif_frame_sizes(node: OpenAiImageGeneration, size: str) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+    node.set_parameter_value("prompt", "A paper boat")
+    node.set_parameter_value("output_format", "gif")
+    # Bypass the dropdown and the snapping of the custom dimensions, as a connected value could.
+    node.parameter_values["size"] = size
+
+    exceptions = node.validate_before_node_run()
+
+    assert exceptions is not None
+    assert any("GIF frame" in str(exception) for exception in exceptions)
+
+
+@pytest.mark.parametrize("name", ["custom_width", "custom_height"])
+def test_custom_dimension_tooltips_limit_aspect_ratio_and_pixel_rules_to_still_images(
+    node: OpenAiImageGeneration, name: str
+) -> None:
+    parameter = node.get_parameter_by_name(name)
+    assert parameter is not None
+    assert "Still images: aspect ratio" in parameter.tooltip
+    assert "Still images: total pixels" in parameter.tooltip
+    assert "GIF frames aren't held to the aspect-ratio and pixel limits" in parameter.tooltip
+
+
+def test_custom_size_badge_says_aspect_ratio_and_pixel_rules_skip_gif_frames(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("size", "custom")
+    size_param = node.get_parameter_by_name("size")
+    assert size_param is not None
+    badge = size_param.get_badge()
+    assert badge is not None
+    assert "(still images)" in badge.message
+    assert "They don't apply to GIF frames." in badge.message
+
+
+def _quality_choices(node: OpenAiImageGeneration) -> list[str]:
+    quality_param = node.get_parameter_by_name("quality")
+    assert quality_param is not None
+    options_traits = quality_param.find_elements_by_type(Options)
+    assert options_traits, "quality parameter is missing an Options trait"
+    return list(options_traits[0].choices)
+
+
+EXTENDED_QUALITY_CHOICES = ["low", "medium", "high", "xhigh", "max"]
+STANDARD_QUALITY_CHOICES = ["low", "medium", "high"]
+
+
+@pytest.mark.parametrize(
+    ("model_name", "expected_choices"),
+    [
+        (GPT_IMAGE_2_MODEL_KEY, STANDARD_QUALITY_CHOICES),
+        (GPT_IMAGE_2_5_SUNBURST_MODEL_KEY, EXTENDED_QUALITY_CHOICES),
+        (GPT_IMAGE_2_5_FLARE_MODEL_KEY, EXTENDED_QUALITY_CHOICES),
+        (GPT_IMAGE_2_6_SUNBURST_MODEL_KEY, EXTENDED_QUALITY_CHOICES),
+        (GPT_IMAGE_2_6_FLARE_MODEL_KEY, EXTENDED_QUALITY_CHOICES),
+    ],
+)
+def test_quality_options_update_when_model_changes(
+    node: OpenAiImageGeneration, model_name: str, expected_choices: list[str]
+) -> None:
+    node.set_parameter_value("model", model_name)
+
+    assert _quality_choices(node) == expected_choices
+
+
+def test_default_model_offers_xhigh_and_max(node: OpenAiImageGeneration) -> None:
+    assert _quality_choices(node) == EXTENDED_QUALITY_CHOICES
+
+
+@pytest.mark.parametrize("quality", ["xhigh", "max"])
+@pytest.mark.parametrize("model_name", [GPT_IMAGE_2_MODEL_KEY])
+def test_switching_to_unsupported_model_resets_extended_quality_to_high(
+    node: OpenAiImageGeneration, model_name: str, quality: str
+) -> None:
+    node.set_parameter_value("quality", quality)
+
+    node.set_parameter_value("model", model_name)
+
+    assert node.get_parameter_value("quality") == "high"
+
+
+@pytest.mark.parametrize("quality", ["low", "medium", "high"])
+def test_switching_to_unsupported_model_preserves_standard_quality(node: OpenAiImageGeneration, quality: str) -> None:
+    node.set_parameter_value("quality", quality)
+
+    node.set_parameter_value("model", GPT_IMAGE_2_MODEL_KEY)
+
+    assert node.get_parameter_value("quality") == quality
+
+
+@pytest.mark.parametrize("quality", ["xhigh", "max"])
+def test_switching_between_extended_quality_models_preserves_quality(node: OpenAiImageGeneration, quality: str) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_5_SUNBURST_MODEL_KEY)
+    node.set_parameter_value("quality", quality)
+
+    node.set_parameter_value("model", GPT_IMAGE_2_6_FLARE_MODEL_KEY)
+
+    assert node.get_parameter_value("quality") == quality
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quality", ["xhigh", "max"])
+async def test_build_payload_sends_extended_quality(node: OpenAiImageGeneration, quality: str) -> None:
+    node.set_parameter_value("model", GPT_IMAGE_2_6_SUNBURST_MODEL_KEY)
+    node.set_parameter_value("prompt", "A red circle")
+    node.set_parameter_value("quality", quality)
+
+    payload = await node._build_payload()
+
+    assert payload["quality"] == quality
+
+
+@pytest.mark.parametrize(
+    "saved_model",
+    ["gpt-image-1", "gpt-image-1.5", "GPT Image 1", "GPT Image 1.5", "gtc_gpt_image_1", "gtc_gpt_image_1_5"],
+)
+def test_retired_model_migrates_to_gpt_image_2(node: OpenAiImageGeneration, saved_model: str) -> None:
+    node.set_parameter_value("model", saved_model)
+
+    assert node.get_parameter_value("model") == GPT_IMAGE_2_MODEL_KEY
+
+
+def test_saved_transparent_background_loads_as_auto(node: OpenAiImageGeneration) -> None:
+    node.set_parameter_value("model", "gpt-image-1", initial_setup=True)
+    node.set_parameter_value("background", "transparent", initial_setup=True)
+
+    assert node.get_parameter_value("background") == "auto"

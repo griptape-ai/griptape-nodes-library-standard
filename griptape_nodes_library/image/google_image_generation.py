@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, ClassVar
 
 from griptape.artifacts import ImageArtifact
@@ -17,10 +18,10 @@ from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
 from griptape_nodes.exe_types.param_types.parameter_float import ParameterFloat
 from griptape_nodes.exe_types.param_types.parameter_image import ParameterImage
 from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
-from griptape_nodes.files.file import File, FileLoadError
 from griptape_nodes.traits.options import Options
-from griptape_nodes.utils.artifact_normalization import normalize_artifact_list
+from griptape_nodes.utils.artifact_normalization import normalize_artifact_input, normalize_artifact_list
 
+from griptape_nodes_library.media import prepare_media_data_uri
 from griptape_nodes_library.proxy import ArtifactKind, GriptapeProxyNode
 from griptape_nodes_library.utils.image_utils import shrink_image_to_size
 
@@ -132,6 +133,9 @@ class GoogleImageGeneration(GriptapeProxyNode):
         self.add_parameter(
             ParameterList(
                 name="input_images",
+                item_converters=[
+                    partial(normalize_artifact_input, artifact_type=ImageUrlArtifact, accepted_types=(ImageArtifact,))
+                ],
                 input_types=[
                     "ImageUrlArtifact",
                     "ImageArtifact",
@@ -324,12 +328,6 @@ class GoogleImageGeneration(GriptapeProxyNode):
                 self.show_parameter_by_name("use_google_image_search")
             else:
                 self.hide_parameter_by_name("use_google_image_search")
-
-        # Convert string paths to ImageUrlArtifact by uploading to static storage
-        if parameter.name == "input_images" and isinstance(value, list):
-            updated_list = normalize_artifact_list(value, ImageUrlArtifact, accepted_types=(ImageArtifact,))
-            if updated_list != value:
-                self.set_parameter_value("input_images", updated_list)
 
     def validate_before_node_run(self) -> list[Exception] | None:
         exceptions = super().validate_before_node_run() or []
@@ -596,17 +594,8 @@ class GoogleImageGeneration(GriptapeProxyNode):
         Raises:
             ValueError: If auto_image_resize is False and the image exceeds the size limit
         """
-        if not image_input:
-            return None
-
-        image_value = self._extract_image_value(image_input)
-        if not image_value:
-            return None
-
-        try:
-            data_uri = await File(image_value).aread_data_uri(fallback_mime="image/png")
-        except FileLoadError:
-            logger.debug("%s failed to load image value: %s", self.name, image_value)
+        data_uri = await prepare_media_data_uri(image_input, kind="image", node_name=self.name)
+        if not data_uri:
             return None
 
         # Run CPU-bound base64 decode + PIL image resizing in a thread pool
@@ -714,26 +703,3 @@ class GoogleImageGeneration(GriptapeProxyNode):
         # Couldn't shrink enough, return original
         logger.warning("%s could not shrink image below %.0fMB limit, using original", self.name, max_mb)
         return (mime_type, base64_data)
-
-    def _extract_image_value(self, image_input: Any) -> str | None:
-        """Extract string value from various image input types."""
-        if isinstance(image_input, str):
-            return image_input
-
-        try:
-            # ImageUrlArtifact: .value holds URL string
-            if hasattr(image_input, "value"):
-                value = getattr(image_input, "value", None)
-                if isinstance(value, str):
-                    return value
-
-            # ImageArtifact: .base64 holds raw or data-URI
-            if hasattr(image_input, "base64"):
-                b64 = getattr(image_input, "base64", None)
-                if isinstance(b64, str) and b64:
-                    return b64
-        except Exception as e:
-            msg = f"{self.name} failed to extract image value: {e}"
-            logger.info(msg)
-
-        return None

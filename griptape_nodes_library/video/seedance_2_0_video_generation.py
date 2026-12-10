@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, ClassVar
 
 from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
@@ -33,6 +34,8 @@ from griptape_nodes_library.assets import (
 )
 from griptape_nodes_library.proxy import ArtifactKind
 from griptape_nodes_library.video.seedance_common import (
+    AUTO_REGISTER_PARAMETER,
+    AUTO_REGISTER_TOOLTIP,
     SeedanceProxyNode,
     coerce_video_url,
 )
@@ -224,6 +227,9 @@ class Seedance20VideoGeneration(SeedanceProxyNode):
         self.add_parameter(
             ParameterList(
                 name="reference_images",
+                item_converters=[
+                    partial(normalize_artifact_input, artifact_type=ImageUrlArtifact, accepted_types=(ImageArtifact,))
+                ],
                 input_types=["ImageUrlArtifact", "ImageArtifact", "str", ASSET_REFERENCE_TYPE_NAMES[ASSET_KIND_IMAGE]],
                 default_value=[],
                 tooltip="Optional reference images (0-9 images). Connect a Seedance Human Reference Asset to register an image as a private asset.",
@@ -297,6 +303,9 @@ class Seedance20VideoGeneration(SeedanceProxyNode):
         self.add_parameter(
             ParameterList(
                 name="reference_audio",
+                item_converters=[
+                    partial(normalize_artifact_input, artifact_type=AudioUrlArtifact, accepted_types=(AudioArtifact,))
+                ],
                 input_types=["AudioArtifact", "AudioUrlArtifact", "str", ASSET_REFERENCE_TYPE_NAMES[ASSET_KIND_AUDIO]],
                 default_value=[],
                 tooltip="Optional reference audio (0-3 audio files, 2-15s each, max 15s total). URLs, asset:// IDs, or base64/data URIs are supported. Connect a Seedance Human Reference Asset to register audio as a private asset.",
@@ -340,6 +349,18 @@ class Seedance20VideoGeneration(SeedanceProxyNode):
             )
 
         self.add_node_element(settings_group)
+
+        # BYOK-only: hidden on the Griptape account, where registration always happens per run.
+        self.add_parameter(
+            ParameterBool(
+                name=AUTO_REGISTER_PARAMETER,
+                default_value=False,
+                tooltip=AUTO_REGISTER_TOOLTIP,
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                ui_options={"display_name": "Auto-Register References", "hide": True},
+            )
+        )
+        self._update_auto_register_visibility()
 
         # Outputs
         self.add_parameter(
@@ -402,17 +423,6 @@ class Seedance20VideoGeneration(SeedanceProxyNode):
             artifact = normalize_artifact_input(value, ImageUrlArtifact, accepted_types=(ImageArtifact,))
             if artifact != value:
                 self.set_parameter_value(parameter.name, artifact)
-
-        # Normalize reference images
-        if parameter.name == "reference_images" and isinstance(value, list):
-            updated_list = normalize_artifact_list(value, ImageUrlArtifact, accepted_types=(ImageArtifact,))
-            if updated_list != value:
-                self.set_parameter_value("reference_images", updated_list)
-
-        if parameter.name == "reference_audio" and isinstance(value, list):
-            updated_list = normalize_artifact_list(value, AudioUrlArtifact, accepted_types=(AudioArtifact,))
-            if updated_list != value:
-                self.set_parameter_value("reference_audio", updated_list)
 
         return super().after_value_set(parameter, value)
 
@@ -678,10 +688,12 @@ class Seedance20VideoGeneration(SeedanceProxyNode):
             )
             raise ValueError(msg)
 
-        # Private-asset references require a model that supports them and Griptape auth (not BYOK).
-        # Gate first so the user gets a specific message before the per-kind check.
+        # Private-asset references require a model that supports them. Gate first so the user
+        # gets a specific message before the account/kind checks.
         self._validate_private_asset_model(params)
-        self._validate_private_asset_auth(params)
+        self._validate_private_asset_account(params)
+        self._validate_auto_register(params)
+        self._validate_byok_asset_credential(params)
 
         # Private-asset reference kind must match the receiving input (early feedback; the
         # authoritative check happens at build time in _append_private_asset).
@@ -711,23 +723,6 @@ class Seedance20VideoGeneration(SeedanceProxyNode):
                     "The selected model does not support private-asset references "
                     "(Seedance Human Reference Asset). Switch to a model that supports them, or remove the "
                     "private-asset reference inputs."
-                )
-                raise ValueError(msg)
-
-    def _validate_private_asset_auth(self, params: dict[str, Any]) -> None:
-        """Raise if a private-asset reference is connected while the node uses BYOK auth.
-
-        Provider assets are registered through the Griptape Cloud proxy on the org's behalf, so
-        they are unavailable when the user brings their own provider key.
-        """
-        if not self._is_byok_enabled():
-            return
-        for value, _ in self._iter_reference_asset_checks(params):
-            if is_provider_asset_reference(value):
-                msg = (
-                    "Private-asset references (Seedance Human Reference Asset) require "
-                    "Griptape authentication and are not available when using your own provider key. "
-                    "Switch off the customer key option, or remove the private-asset reference inputs."
                 )
                 raise ValueError(msg)
 
@@ -933,15 +928,9 @@ class Seedance20VideoGeneration(SeedanceProxyNode):
         """Whether private-asset references (Seedance Human Reference Asset) are supported."""
         return _get_model_capabilities(model_id).supports_private_assets
 
-    def _is_byok_enabled(self) -> bool:
-        """Whether the node is configured to use the customer's own key (BYOK) instead of Griptape auth."""
-        return bool(self._api_key_provider and self._api_key_provider.is_user_auth_enabled())
-
     def _private_assets_active(self, model_id: str) -> bool:
-        """Whether private-asset registration applies for this run.
+        """Whether private-asset registration applies for this run: the model must support it.
 
-        Requires a model that supports private assets AND Griptape auth: provider assets are
-        registered through the Griptape Cloud proxy on the org's behalf, which does not apply when
-        the user brings their own provider key (BYOK).
+        Registration itself (`_append_private_asset`) works on either account, Griptape or BYOK.
         """
-        return self._supports_private_assets(model_id) and not self._is_byok_enabled()
+        return self._supports_private_assets(model_id)

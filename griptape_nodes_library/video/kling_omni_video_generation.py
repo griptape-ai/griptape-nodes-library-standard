@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import base64
 import logging
 from decimal import Decimal, InvalidOperation
+from functools import partial
 from typing import Any
 
 from griptape.artifacts import ImageArtifact, ImageUrlArtifact
@@ -19,12 +19,18 @@ from griptape_nodes.exe_types.param_types.parameter_image import ParameterImage
 from griptape_nodes.exe_types.param_types.parameter_int import ParameterInt
 from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
 from griptape_nodes.exe_types.param_types.parameter_video import ParameterVideo
-from griptape_nodes.files.file import File, FileLoadError
 from griptape_nodes.traits.options import Options
-from griptape_nodes.utils.artifact_normalization import normalize_artifact_list
+from griptape_nodes.utils.artifact_normalization import normalize_artifact_input
 
-from griptape_nodes_library.media import coerce_media_url_or_data_uri
+from griptape_nodes_library.media import prepare_media_data_uri
+from griptape_nodes_library.media.public_urls import (
+    PublicListItemUrl,
+    adelete_uploaded_artifacts,
+    gather_limited,
+    public_list_item_helpers,
+)
 from griptape_nodes_library.proxy import ArtifactKind, GriptapeProxyNode
+from griptape_nodes_library.video import kling_4
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -52,6 +58,14 @@ LEGACY_MODEL_VALUES: dict[str, str] = {
     "gtc_kling_video_o1_omni": "kling-video-o1",
 }
 MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
+    kling_4.KLING_4_0: {
+        "modes": [],
+        "durations": kling_4.KLING_4_CAPABILITIES[kling_4.KLING_4_0].durations,
+    },
+    kling_4.KLING_4_0_FLASH: {
+        "modes": [],
+        "durations": kling_4.KLING_4_CAPABILITIES[kling_4.KLING_4_0_FLASH].durations,
+    },
     "kling-video-o1": {
         "modes": BASE_MODE_CHOICES,
         "durations": list(range(3, 11)),
@@ -67,6 +81,14 @@ MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         "supports_4k_with_reference_video": False,
     },
 }
+
+
+ADDITIONAL_VIDEOS = "additional_reference_videos"
+LEGACY_PROMPT_PLACEHOLDER = "Describe the video... Use <<<image_1>>> to reference images."
+KLING_4_PROMPT_PLACEHOLDER = (
+    "Describe the video... Use @image_1 for the first reference image and @video_1 for the reference video."
+)
+VIDEO_UPLOAD_DISCLAIMER = "The Kling Omni service utilizes this URL to access the video for generation."
 
 
 class KlingOmniVideoGeneration(GriptapeProxyNode):
@@ -85,8 +107,10 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
         - reference_images (list[ImageArtifact]): Reference images for generation (optional)
         - first_frame_image (ImageArtifact|ImageUrlArtifact|str): First frame image (optional)
         - end_frame_image (ImageArtifact|ImageUrlArtifact|str): End frame image (optional)
+        - middle_frames (list[ImageArtifact]): Keyframes between the first and end frame (Kling 4.0 only)
         - element_ids (str): Comma-separated element IDs (optional)
-        - reference_video (VideoUrlArtifact): Reference video for editing or style reference (optional, max 1)
+        - reference_video (VideoUrlArtifact): Reference video for editing or style reference (optional)
+        - additional_reference_videos (list[VideoUrlArtifact]): Up to 4 more feature reference videos (Kling 4.0 only)
         - video_refer_type (str): Video reference type (base: edit video, feature: use as feature reference)
         - video_keep_sound (bool): Keep original video sound (default: False)
         - mode (str): Video generation mode (std: Standard, pro: Professional)
@@ -102,6 +126,9 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
         - was_successful (bool): Whether the generation succeeded
         - result_details (str): Details about the generation result or error
     """
+
+    # Set by before_value_set from the outgoing model; a new node starts on v1-v3.
+    _entering_kling_4: bool = True
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -120,7 +147,7 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
         self._model_access = ModelAccessComponent(
             node=self,
             parameter=model_name_param,
-            model_choices=["kling-video-o1", "kling-v3-omni"],
+            model_choices=[kling_4.KLING_4_0, kling_4.KLING_4_0_FLASH, "kling-video-o1", "kling-v3-omni"],
             default_model="kling-v3-omni",
             deprecated_values=LEGACY_MODEL_VALUES,
         )
@@ -137,10 +164,17 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
         self.add_parameter(
             ParameterString(
                 name="prompt",
-                tooltip="Text prompt with optional templates like <<<image_1>>>, <<<element_1>>> (max 2500 chars)",
+                tooltip=(
+                    "Text prompt. Kling v1-v3 refer to inputs as <<<image_1>>>, <<<video_1>>>, <<<element_1>>> "
+                    "(max 2500 chars). Kling 4.0 uses @first_frame, @last_frame, @middle_frame_1, "
+                    "@image_1, @video_1, @element_1 and @voice_1. "
+                    "Numbers follow input order: reference images, middle frames and additional reference videos "
+                    "by list position, with 'reference_video' as video 1. "
+                    "Say what each reference is for, for example 'keep the face from @image_1'."
+                ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 multiline=True,
-                placeholder_text="Describe the video... Use <<<image_1>>> to reference images.",
+                placeholder_text=LEGACY_PROMPT_PLACEHOLDER,
             )
         )
         with ParameterGroup(name="Multi-Shot Settings") as multi_shot_settings_group:
@@ -177,16 +211,45 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
         self.add_parameter(
             ParameterImage(
                 name="first_frame_image",
-                tooltip="First frame image (optional). Accepts ImageArtifact, ImageUrlArtifact, URL, or Base64.",
+                tooltip=(
+                    "First frame image (optional). Accepts ImageArtifact, ImageUrlArtifact, URL, or Base64. "
+                    "On Kling 4.0, refer to it in the prompt as @first_frame."
+                ),
                 allowed_modes={ParameterMode.INPUT},
                 hide_property=True,
                 ui_options={"display_name": "first frame"},
             )
         )
         self.add_parameter(
+            ParameterList(
+                name="middle_frames",
+                item_converters=[
+                    partial(normalize_artifact_input, artifact_type=ImageUrlArtifact, accepted_types=(ImageArtifact,))
+                ],
+                input_types=[
+                    "ImageArtifact",
+                    "ImageUrlArtifact",
+                    "str",
+                    "list[ImageArtifact]",
+                    "list[ImageUrlArtifact]",
+                    "list[str]",
+                ],
+                default_value=[],
+                tooltip=(
+                    "Keyframes between the first and end frame, in the order they appear (Kling 4.0 only). "
+                    "Referenced in the prompt as @middle_frame_1, @middle_frame_2 and so on."
+                ),
+                allowed_modes={ParameterMode.INPUT},
+                ui_options={"expander": True, "display_name": "middle frames", "hide_property": True, "hide": True},
+            )
+        )
+        self.add_parameter(
             ParameterImage(
                 name="end_frame_image",
-                tooltip="End frame image (optional). Requires first frame to be set.",
+                tooltip=(
+                    "End frame image (optional). Requires first frame to be set. "
+                    "On Kling 4.0, refer to it in the prompt as @last_frame."
+                ),
                 allowed_modes={ParameterMode.INPUT},
                 hide_property=True,
                 ui_options={"display_name": "end frame"},
@@ -195,6 +258,9 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
         self.add_parameter(
             ParameterList(
                 name="reference_images",
+                item_converters=[
+                    partial(normalize_artifact_input, artifact_type=ImageUrlArtifact, accepted_types=(ImageArtifact,))
+                ],
                 input_types=[
                     "ImageArtifact",
                     "ImageUrlArtifact",
@@ -210,38 +276,89 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
             )
         )
 
-        # Advanced References Group
-        with ParameterGroup(name="Advanced References") as advanced_group:
-            ParameterString(
-                name="element_ids",
-                default_value="",
-                tooltip="Comma-separated element IDs (e.g., '123,456,789')",
-                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
-                ui_options={"placeholder_text": "e.g., 123,456,789", "hide": True},
-            )
-        advanced_group.ui_options = {"hide": False}
-        self.add_node_element(advanced_group)
-
         # Use PublicArtifactUrlParameter for video upload handling
         self._public_video_url_parameter = PublicArtifactUrlParameter(
             node=self,
             artifact_url_parameter=ParameterVideo(
                 name="reference_video",
-                tooltip="Reference video for editing or style reference (optional, max 1)",
+                tooltip=(
+                    "The video to edit or to use as a style or motion reference (optional). "
+                    "Refer to it in the prompt as <<<video_1>>>, or @video_1 with Kling 4.0 models. "
+                    "'video_refer_type' sets whether it is edited ('base') or only referenced ('feature'). "
+                    "On Kling 4.0, add more videos with 'additional reference videos'."
+                ),
                 allowed_modes={ParameterMode.INPUT},
                 ui_options={"placeholder_text": "https://example.com/video.mp4"},
                 hide_property=True,
             ),
-            disclaimer_message="The Kling Omni service utilizes this URL to access the video for generation.",
+            disclaimer_message=VIDEO_UPLOAD_DISCLAIMER,
         )
         self._public_video_url_parameter.add_input_parameters()
+
+        # Kling 4.0 takes up to 5 videos, at most one of them a base video, so the rest are feature references.
+        additional_videos = ParameterList(
+            name=ADDITIONAL_VIDEOS,
+            input_types=["VideoUrlArtifact", "str"],
+            default_value=[],
+            tooltip=(
+                f"More videos to use as style or motion references (Kling 4.0 models only, up to "
+                f"{kling_4.MAX_VIDEOS - 1}). Refer to them in the prompt in list order, as @video_2, @video_3 "
+                "and so on, with 'reference_video' as @video_1. They are never edited. Needs 'reference_video' "
+                "to be set."
+            ),
+            allowed_modes={ParameterMode.INPUT},
+            max_items=kling_4.MAX_VIDEOS - 1,
+            ui_options={"expander": True, "display_name": "additional reference videos", "hide_property": True},
+        )
+        additional_videos.set_badge(
+            variant="cloud-upload",
+            title="Media Upload",
+            message=(
+                f"The {self.name} node requires public URLs for the parameter: {ADDITIONAL_VIDEOS}.\n\n"
+                f"{VIDEO_UPLOAD_DISCLAIMER}\n"
+                "Executing this node will generate short lived, public URLs for the videos, which will be "
+                "cleaned up after execution.\n"
+            ),
+            hide_clear_button=False,
+        )
+        self.add_parameter(additional_videos)
+        self._additional_video_helpers: list[PublicListItemUrl] = []
+
+        # Advanced References Group
+        with ParameterGroup(name="Advanced References") as advanced_group:
+            ParameterString(
+                name="element_ids",
+                default_value="",
+                tooltip=(
+                    "Comma-separated element IDs (e.g., '123,456,789'). With Kling 4.0 models they are "
+                    "referenced in the prompt as @element_1, @element_2 and so on."
+                ),
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                ui_options={"placeholder_text": "e.g., 123,456,789", "hide": True},
+            )
+            ParameterString(
+                name="voice_ids",
+                default_value="",
+                tooltip=(
+                    "Comma-separated voice IDs, up to 3 (Kling 4.0 only). Referenced in the prompt as "
+                    "@voice_1, @voice_2 and so on. Create voices with Kling's voice API or use a preset voice ID."
+                ),
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                ui_options={"placeholder_text": "e.g., 829837252279803904", "hide": True},
+            )
+        advanced_group.ui_options = {"hide": False}
+        self._advanced_group = advanced_group
+        self.add_node_element(advanced_group)
 
         # Generation Settings Group
         with ParameterGroup(name="Generation Settings") as gen_settings_group:
             ParameterString(
                 name="video_refer_type",
                 default_value="base",
-                tooltip="Video reference type: 'feature' is the feature reference video, 'base' is the video to be edited",
+                tooltip=(
+                    "How 'reference_video' is used: 'base' edits it, 'feature' only references its style or motion. "
+                    "Additional reference videos are always 'feature'."
+                ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 traits={Options(choices=["base", "feature"])},
             )
@@ -262,9 +379,40 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
             ParameterString(
                 name="aspect_ratio",
                 default_value="16:9",
-                tooltip="Aspect ratio (required when not using first frame or video editing)",
+                tooltip=(
+                    "Aspect ratio (required when not using first frame or video editing). Kling 4.0 models also "
+                    "offer 21:9 and adaptive, which follows the prompt, then the base video, keyframes or reference video."
+                ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
-                traits={Options(choices=["16:9", "9:16", "1:1"])},
+                traits={Options(choices=[*kling_4.GENERATED_ASPECT_RATIOS, kling_4.ASPECT_RATIO_ADAPTIVE])},
+            )
+            ParameterString(
+                name="resolution",
+                default_value=kling_4.RESOLUTION_1080P,
+                tooltip="Output resolution (Kling 4.0 models). Kling 4.0 Flash is 720p only.",
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                traits={Options(choices=[kling_4.RESOLUTION_720P, kling_4.RESOLUTION_1080P, kling_4.RESOLUTION_4K])},
+                ui_options={"hide": True},
+            )
+
+            ParameterString(
+                name="dynamic_range",
+                default_value=kling_4.DYNAMIC_RANGE_SDR,
+                tooltip="Dynamic range (Kling 4.0 at 1080p and 4k). HDR renders 10-bit HDR video for an extra per-second fee.",
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                traits={Options(choices=kling_4.DYNAMIC_RANGES)},
+                ui_options={"hide": True},
+            )
+            ParameterString(
+                name="audio",
+                default_value="native",
+                tooltip=(
+                    "Kling 4.0 models: 'native' generates audio with the video; 'original' keeps the audio of the "
+                    "reference video (needs a reference video and no voice IDs)."
+                ),
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                traits={Options(choices=kling_4.AUDIO_MODES)},
+                ui_options={"hide": True},
             )
             ParameterInt(
                 name="duration",
@@ -320,11 +468,15 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
         )
         self._update_mode_choices()
         self._update_multi_shot_parameter_visibility()
+        self._update_kling_4_visibility()
         self.set_initial_node_size(height=1375)
 
     def after_value_set(self, parameter: Parameter, value: Any) -> None:
         """Handle parameter value changes to normalize image inputs."""
         super().after_value_set(parameter, value)
+
+        if parameter.name == "resolution":
+            kling_4.sync_dynamic_range(self, self._selected_model())
 
         if parameter.name in {"model_name", "reference_video", "end_frame_image"}:
             self._update_mode_choices()
@@ -353,11 +505,130 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
         if parameter.name in {"multi_shot", "shot_count"}:
             self._update_multi_shot_parameter_visibility()
 
-        # Convert string paths to ImageUrlArtifact by uploading to static storage
-        if parameter.name == "reference_images" and isinstance(value, list):
-            updated_list = normalize_artifact_list(value, ImageUrlArtifact, accepted_types=(ImageArtifact,))
-            if updated_list != value:
-                self.set_parameter_value("reference_images", updated_list)
+        if parameter.name == "model_name":
+            self._update_kling_4_visibility(entering_kling_4=self._entering_kling_4)
+        elif parameter.name in {
+            "api_key_provider",
+            "element_ids",
+            "voice_ids",
+            "end_frame_image",
+            "middle_frames",
+            "audio",
+            "reference_video",
+            ADDITIONAL_VIDEOS,
+        }:
+            # Clearing a value an unsupported model can't use hides its input again.
+            self._update_kling_4_visibility()
+
+    def before_value_set(self, parameter: Parameter, value: Any) -> Any:
+        if parameter.name == "model_name":
+            # Read before the new model is stored: entering 4.0 from v1-v3 migrates
+            # the legacy 16:9 default, switching between 4.0 variants does not.
+            self._entering_kling_4 = not kling_4.is_kling_4(self._selected_model())
+        return super().before_value_set(parameter, value)
+
+    def _selected_model(self) -> str:
+        return self.get_parameter_value("model_name") or "kling-v3-omni"
+
+    def _wants_original_audio(self) -> bool:
+        return (self.get_parameter_value("audio") or "native") == "original"
+
+    def _uses_customer_api_key(self) -> bool:
+        return self._api_key_provider is not None and self._api_key_provider.is_user_auth_enabled()
+
+    def _update_advanced_reference_visibility(self, *, voices_supported: bool) -> None:
+        """Element and voice IDs belong to the Kling account that made them, so they only apply to a customer key.
+
+        An input that already holds a value stays visible, so a saved workflow can still clear it.
+        """
+        customer_key = self._uses_customer_api_key()
+        element_ids = bool((self.get_parameter_value("element_ids") or "").strip())
+        voice_ids = bool(kling_4.parse_id_list(self.get_parameter_value("voice_ids")))
+        visible = {
+            "element_ids": customer_key or element_ids,
+            "voice_ids": (customer_key and voices_supported) or voice_ids,
+        }
+        for name, show in visible.items():
+            if show:
+                self.show_parameter_by_name(name)
+            else:
+                self.hide_parameter_by_name(name)
+        self._advanced_group.update_ui_options({"hide": not any(visible.values())})
+
+    def _update_kling_4_visibility(self, *, entering_kling_4: bool = False) -> None:
+        """Kling 4.0 has no mode, multi-shot or keep-sound; it adds resolution, audio and voices.
+
+        An input the selected model can't use stays visible while it holds a value, so
+        the validation error that blocks the run points at something the user can clear.
+        """
+        model_id = self._selected_model()
+        prompt = self.get_parameter_by_name("prompt")
+        if prompt is not None:
+            prompt.update_ui_options(
+                {
+                    "placeholder_text": KLING_4_PROMPT_PLACEHOLDER
+                    if kling_4.is_kling_4(model_id)
+                    else LEGACY_PROMPT_PLACEHOLDER
+                }
+            )
+        aspect_ratios = list(kling_4.GENERATED_ASPECT_RATIOS)
+        if not kling_4.is_kling_4(model_id):
+            self.hide_parameter_by_name("resolution")
+            kling_4.sync_dynamic_range(self, model_id)
+            # Audio always holds a mode, so only 'original' (which v1-v3 can't honour) counts as set.
+            self._update_advanced_reference_visibility(voices_supported=False)
+            for name, populated in (
+                ("audio", self._wants_original_audio()),
+                ("middle_frames", bool(self._middle_frame_inputs())),
+            ):
+                if populated:
+                    self.show_parameter_by_name(name)
+                else:
+                    self.hide_parameter_by_name(name)
+            if self._additional_video_inputs():
+                self.show_parameter_by_name(ADDITIONAL_VIDEOS)
+            else:
+                self.hide_parameter_by_name(ADDITIONAL_VIDEOS)
+            self.show_parameter_by_name(["mode", "multi_shot", "video_keep_sound", "end_frame_image"])
+            aspect_ratios = ["16:9", "9:16", "1:1"]
+            current = self.get_parameter_value("aspect_ratio")
+            self._update_option_choices("aspect_ratio", aspect_ratios, current if current in aspect_ratios else "16:9")
+            self._update_multi_shot_parameter_visibility()
+            return
+
+        capabilities = kling_4.KLING_4_CAPABILITIES[model_id]
+        if self.get_parameter_value("multi_shot"):
+            self.set_parameter_value("multi_shot", False)
+        self.hide_parameter_by_name(["mode", "multi_shot", "video_keep_sound", "shot_count"])
+        for shot_index in range(1, MAX_MULTI_PROMPT_COUNT + 1):
+            self.hide_parameter_by_name([f"shot_{shot_index}_prompt", f"shot_{shot_index}_duration"])
+        self.show_parameter_by_name(["prompt", "resolution", "audio"])
+        self._update_advanced_reference_visibility(voices_supported=capabilities.supports_voices)
+        for name, populated in (
+            ("end_frame_image", bool(self.get_parameter_value("end_frame_image"))),
+            ("middle_frames", bool(self._middle_frame_inputs())),
+        ):
+            if capabilities.supports_keyframes or populated:
+                self.show_parameter_by_name(name)
+            else:
+                self.hide_parameter_by_name(name)
+        self.show_parameter_by_name(ADDITIONAL_VIDEOS)
+
+        self._update_option_choices(
+            "resolution",
+            capabilities.resolutions,
+            kling_4.resolution_choice(model_id, self.get_parameter_value("resolution")),
+        )
+        kling_4.sync_dynamic_range(self, model_id)
+        aspect_ratios.append(kling_4.ASPECT_RATIO_ADAPTIVE)
+        current = self.get_parameter_value("aspect_ratio")
+        # The v1-v3 default, 16:9, would override the framing of a first frame or
+        # base video on 4.0; adaptive follows them and falls back to 16:9. Only on
+        # entering 4.0, so a 16:9 picked on a 4.0 model survives switching to Flash.
+        # A saved aspect_ratio still wins, since it is restored after model_name.
+        if entering_kling_4 and current in (None, "", "16:9"):
+            current = kling_4.ASPECT_RATIO_ADAPTIVE
+        self._update_option_choices("aspect_ratio", aspect_ratios, current)
 
     def _get_supported_modes(self) -> list[str]:
         """Return the valid mode choices for the selected model and inputs."""
@@ -375,6 +646,8 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
     def _update_mode_choices(self) -> None:
         """Keep the mode dropdown aligned with the selected model and inputs."""
         supported_modes = self._get_supported_modes()
+        if not supported_modes:
+            return
         current_mode = self.get_parameter_value("mode")
         next_mode = current_mode if current_mode in supported_modes else DEFAULT_MODE
         if next_mode not in supported_modes:
@@ -412,8 +685,9 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
         try:
             await super().aprocess()
         finally:
-            # Always cleanup uploaded video artifact
-            await self._public_video_url_parameter.adelete_uploaded_artifact()
+            helpers = [self._public_video_url_parameter, *self._additional_video_helpers]
+            self._additional_video_helpers = []
+            await adelete_uploaded_artifacts(helpers, node_name=self.name)
 
     def _get_api_model_id(self) -> str:
         """Get the API model ID for this generation.
@@ -514,6 +788,8 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
             dict: The request payload (model field excluded, handled by base class)
         """
         model_name = self.get_parameter_value("model_name") or "kling-v3-omni"
+        if kling_4.is_kling_4(model_name):
+            return await self._build_kling_4_payload(model_name)
         prompt = (self.get_parameter_value("prompt") or "").strip()
         multi_shot = bool(self.get_parameter_value("multi_shot"))
         shot_count = self.get_parameter_value("shot_count") or 1
@@ -599,13 +875,173 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
 
         return payload
 
+    def _reference_image_inputs(self) -> list[Any]:
+        images = self.get_parameter_value("reference_images") or []
+        if not isinstance(images, list):
+            images = [images]
+        return [image for image in images if image]
+
+    def _middle_frame_inputs(self) -> list[Any]:
+        frames = self.get_parameter_value("middle_frames") or []
+        if not isinstance(frames, list):
+            frames = [frames]
+        return [frame for frame in frames if frame]
+
+    async def _build_kling_4_payload(self, model_id: str) -> dict[str, Any]:
+        """Kling 4.0 `contents[]`: first frame first, last frame last, reference images and middle frames between.
+
+        Each reference gets an id the prompt can use: @image_1.., @video_1.., @element_1.., @voice_1..
+        """
+        capabilities = kling_4.KLING_4_CAPABILITIES[model_id]
+        contents: list[dict[str, Any]] = [
+            {"type": "prompt", "text": (self.get_parameter_value("prompt") or "").strip()}
+        ]
+
+        # A supplied image that won't load raises, so no reference id is silently dropped.
+        if self.get_parameter_value("first_frame_image"):
+            first_frame = await kling_4.prepare_image(
+                self.get_parameter_value("first_frame_image"), label="first frame", node_name=self.name
+            )
+            contents.append(kling_4.image_item("first_frame", first_frame, "first_frame"))
+
+        for index, reference_image in enumerate(self._reference_image_inputs(), start=1):
+            image = await kling_4.prepare_image(reference_image, label="reference images", node_name=self.name)
+            contents.append(kling_4.image_item("refer_image", image, f"image_{index}"))
+
+        if capabilities.supports_keyframes:
+            for index, middle_frame in enumerate(self._middle_frame_inputs(), start=1):
+                image = await kling_4.prepare_image(middle_frame, label="middle frames", node_name=self.name)
+                contents.append(kling_4.image_item("middle_frame", image, f"middle_frame_{index}"))
+
+        if capabilities.supports_keyframes and self.get_parameter_value("end_frame_image"):
+            last_frame = await kling_4.prepare_image(
+                self.get_parameter_value("end_frame_image"), label="end frame", node_name=self.name
+            )
+            contents.append(kling_4.image_item("last_frame", last_frame, "last_frame"))
+
+        helpers: list[PublicArtifactUrlParameter] = []
+        if self.get_parameter_value("reference_video"):
+            helpers.append(self._public_video_url_parameter)
+        # TODO: once PublicArtifactUrlParameter can wrap a ParameterList, upload the list with the engine's
+        # helper and drop public_list_item_helpers. https://github.com/griptape-ai/griptape-nodes-engine/issues/6345
+        # Kept on the node so aprocess deletes these uploads, including after a failed run.
+        self._additional_video_helpers = public_list_item_helpers(
+            self,
+            self._additional_video_inputs(),
+            name=ADDITIONAL_VIDEOS,
+            disclaimer_message=VIDEO_UPLOAD_DISCLAIMER,
+        )
+        helpers += self._additional_video_helpers
+        video_urls = await gather_limited([helper.aget_public_url_for_parameter() for helper in helpers])
+        first_video_type = (
+            "base_video" if (self.get_parameter_value("video_refer_type") or "base") == "base" else "feature_video"
+        )
+        for number, video_url in enumerate(video_urls, start=1):
+            video_type = first_video_type if number == 1 else "feature_video"
+            contents.append({"type": video_type, "url": video_url, "id": f"video_{number}"})
+
+        for index, element_id in enumerate(kling_4.parse_id_list(self.get_parameter_value("element_ids")), start=1):
+            contents.append({"type": "element", "element_id": element_id, "id": f"element_{index}"})
+
+        if capabilities.supports_voices:
+            for index, voice_id in enumerate(kling_4.parse_id_list(self.get_parameter_value("voice_ids")), start=1):
+                contents.append({"type": "voice", "voice_id": voice_id, "id": f"voice_{index}"})
+
+        return {
+            "contents": contents,
+            "settings": kling_4.build_settings(
+                resolution=self.get_parameter_value("resolution") or capabilities.default_resolution,
+                duration=int(self.get_parameter_value("duration") or 5),
+                aspect_ratio=self.get_parameter_value("aspect_ratio") or kling_4.ASPECT_RATIO_ADAPTIVE,
+                audio=self.get_parameter_value("audio") or "native",
+                dynamic_range=self.get_parameter_value("dynamic_range"),
+            ),
+        }
+
+    def _validate_kling_4(self, exceptions: list[Exception], model_id: str) -> list[Exception]:  # noqa: C901
+        capabilities = kling_4.KLING_4_CAPABILITIES[model_id]
+        exceptions += kling_4.validate_common(
+            model_id,
+            prompt=self.get_parameter_value("prompt"),
+            resolution=self.get_parameter_value("resolution"),
+            duration=self.get_parameter_value("duration"),
+            dynamic_range=self.get_parameter_value("dynamic_range"),
+        )
+
+        has_end_frame = bool(self.get_parameter_value("end_frame_image"))
+        middle_frame_count = len(self._middle_frame_inputs())
+        if has_end_frame and not capabilities.supports_keyframes:
+            exceptions.append(
+                ValueError(f"{model_id} does not take an end frame. Clear 'end frame', or select Kling 4.0 to use it.")
+            )
+        if middle_frame_count and not capabilities.supports_keyframes:
+            exceptions.append(
+                ValueError(
+                    f"{model_id} does not take middle frames. Clear 'middle frames', or select Kling 4.0 to use them."
+                )
+            )
+        image_count = (
+            len(self._reference_image_inputs())
+            + (1 if self.get_parameter_value("first_frame_image") else 0)
+            + ((int(has_end_frame) + middle_frame_count) if capabilities.supports_keyframes else 0)
+        )
+        if image_count > kling_4.MAX_IMAGES:
+            exceptions.append(ValueError(f"Kling 4.0 accepts up to {kling_4.MAX_IMAGES} images (got {image_count})."))
+
+        element_ids = kling_4.parse_id_list(self.get_parameter_value("element_ids"))
+        if len(element_ids) > kling_4.MAX_ELEMENTS:
+            exceptions.append(
+                ValueError(f"Kling 4.0 accepts up to {kling_4.MAX_ELEMENTS} elements (got {len(element_ids)}).")
+            )
+
+        voice_ids = kling_4.parse_id_list(self.get_parameter_value("voice_ids"))
+        if voice_ids and not capabilities.supports_voices:
+            exceptions.append(
+                ValueError(f"{model_id} does not take voice IDs. Clear 'voice_ids', or select Kling 4.0 to use them.")
+            )
+            voice_ids = []
+        if len(voice_ids) > kling_4.MAX_VOICES:
+            exceptions.append(
+                ValueError(f"Kling 4.0 accepts up to {kling_4.MAX_VOICES} voices (got {len(voice_ids)}).")
+            )
+
+        video_count = len(self._additional_video_inputs()) + (1 if self.get_parameter_value("reference_video") else 0)
+        has_video = video_count > 0
+        if self._additional_video_inputs() and not self.get_parameter_value("reference_video"):
+            exceptions.append(ValueError(f"'{ADDITIONAL_VIDEOS}' needs 'reference_video' to be set."))
+        if video_count > kling_4.MAX_VIDEOS:
+            exceptions.append(
+                ValueError(f"Kling 4.0 accepts up to {kling_4.MAX_VIDEOS} reference videos (got {video_count}).")
+            )
+        total = image_count + len(element_ids) + len(voice_ids) + video_count
+        if total > kling_4.MAX_REFERENCES:
+            exceptions.append(
+                ValueError(
+                    f"Kling 4.0 accepts up to {kling_4.MAX_REFERENCES} images, videos, elements and voices "
+                    f"combined (got {total})."
+                )
+            )
+
+        if self._wants_original_audio():
+            if not has_video:
+                exceptions.append(ValueError("Audio 'original' keeps the reference video's audio; connect a video."))
+            if voice_ids:
+                exceptions.append(ValueError("Audio 'original' cannot be combined with voice IDs."))
+
+        return exceptions
+
+    def _additional_video_inputs(self) -> list[Any]:
+        videos = self.get_parameter_value(ADDITIONAL_VIDEOS) or []
+        if not isinstance(videos, list):
+            videos = [videos]
+        return [video for video in videos if video]
+
     async def _parse_result(self, result_json: dict[str, Any], generation_id: str) -> None:
         """Save the hosted video and record Kling's own id for it.
 
-        Kling reports the id under {"data": {"task_result": {"videos": [{"id": "..."}]}}}.
+        Kling 4.0 reports the id in `data[].outputs[]`; v1-v3 in `data.task_result.videos[]`.
         """
-        videos = result_json.get("data", {}).get("task_result", {}).get("videos", [])
-        video_id = videos[0].get("id") if videos and isinstance(videos[0], dict) else None
+        video_id = kling_4.kling_video_id(result_json)
         if video_id:
             self.parameter_output_values["kling_video_id"] = video_id
             logger.info("Video ID: %s", video_id)
@@ -625,6 +1061,37 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
     def validate_before_node_run(self) -> list[Exception] | None:  # noqa: C901, PLR0912, PLR0915
         """Validate parameters before execution."""
         exceptions = super().validate_before_node_run() or []
+
+        if kling_4.is_kling_4(self._selected_model()):
+            return self._validate_kling_4(exceptions, self._selected_model()) or None
+
+        # The v1-v3 payload has no voices, audio mode, middle frames or second video; running without them would drop
+        # them silently.
+        model_id = self._selected_model()
+        if self._middle_frame_inputs():
+            exceptions.append(
+                ValueError(
+                    f"{model_id} does not take middle frames. Clear 'middle frames', or select Kling 4.0 to use them."
+                )
+            )
+        if self._additional_video_inputs():
+            exceptions.append(
+                ValueError(
+                    f"{model_id} takes one reference video. Clear '{ADDITIONAL_VIDEOS}', "
+                    "or select Kling 4.0 to use more."
+                )
+            )
+        if kling_4.parse_id_list(self.get_parameter_value("voice_ids")):
+            exceptions.append(
+                ValueError(f"{model_id} does not take voice IDs. Clear 'voice_ids', or select Kling 4.0 to use them.")
+            )
+        if self._wants_original_audio():
+            exceptions.append(
+                ValueError(
+                    f"{model_id} does not take 'audio'. Set it back to 'native' and use 'video_keep_sound' "
+                    "to keep the reference video's audio, or select Kling 4.0."
+                )
+            )
 
         # Get parameter values
         prompt = (self.get_parameter_value("prompt") or "").strip()
@@ -759,22 +1226,8 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
         return exceptions if exceptions else None
 
     async def _prepare_image_data_url_async(self, image_input: Any) -> str | None:
-        """Convert image input to a data URL, handling external URLs by downloading and converting."""
-        if not image_input:
+        """Load an image input as raw base64; Kling expects no ``data:`` prefix."""
+        data_uri = await prepare_media_data_uri(image_input, kind="image", node_name=self.name)
+        if not data_uri:
             return None
-
-        image_url = coerce_media_url_or_data_uri(image_input, kind="image")
-        if not image_url:
-            return None
-
-        # If it's already a data URL, return it
-        if image_url.startswith("data:image/"):
-            return image_url
-
-        try:
-            image_bytes = await File(image_url).aread_bytes()
-        except FileLoadError as e:
-            logger.debug("%s failed to load image from %s: %s", self.name, image_url, e)
-            return None
-
-        return base64.b64encode(image_bytes).decode("utf-8")
+        return data_uri.split(";base64,", 1)[-1]

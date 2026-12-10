@@ -6,9 +6,8 @@ from typing import Any, cast
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
 from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
 from griptape_nodes.files.file import FileLoadError
+from griptape_nodes.files.path_utils import sanitize_path_string
 from griptape_nodes.retained_mode.events.os_events import (
-    DeleteFileRequest,
-    DeleteFileResultFailure,
     RenameFileRequest,
     RenameFileResultFailure,
     RenameFileResultSuccess,
@@ -132,8 +131,8 @@ class RenameFile(FileOperationBaseNode):
             Full resolved new path
         """
         # Clean paths to remove newlines/carriage returns that cause Windows errors
-        old_path = GriptapeNodes.OSManager().sanitize_path_string(old_path)
-        new_path = GriptapeNodes.OSManager().sanitize_path_string(new_path)
+        old_path = sanitize_path_string(old_path)
+        new_path = sanitize_path_string(new_path)
 
         new_path_obj = Path(new_path)
         old_path_obj = Path(old_path)
@@ -177,8 +176,8 @@ class RenameFile(FileOperationBaseNode):
         old_path = self._extract_value_from_artifact(old_path)
 
         # Clean paths to remove newlines/carriage returns that cause Windows errors
-        old_path = GriptapeNodes.OSManager().sanitize_path_string(old_path)
-        new_path_input = GriptapeNodes.OSManager().sanitize_path_string(new_path_input)
+        old_path = sanitize_path_string(old_path)
+        new_path_input = sanitize_path_string(new_path_input)
 
         # Resolve project macro paths like "{outputs}/image.png" to the file on disk
         try:
@@ -212,30 +211,10 @@ class RenameFile(FileOperationBaseNode):
             self._fail(FileExistsError(msg))
             return
 
-        # If overwrite is True and new_path exists, delete it first
-        if new_path_result.exists and overwrite:
-            delete_request = DeleteFileRequest(path=new_path, workspace_only=False)
-            delete_result = GriptapeNodes.handle_request(delete_request)
-
-            if isinstance(delete_result, DeleteFileResultFailure):
-                failure_reason = (
-                    delete_result.failure_reason.value
-                    if hasattr(delete_result.failure_reason, "value")
-                    else "Unknown error"
-                )
-                # Include detailed error message if available
-                error_details = ""
-                if delete_result.result_details:
-                    # ResultDetails.__str__() returns concatenated messages from all ResultDetail objects
-                    error_details = f" - {delete_result.result_details}"
-                msg = f"Could not delete the existing destination before renaming: {failure_reason}{error_details}"
-                self.set_parameter_value(self.old_path_output.name, "")
-                self.set_parameter_value(self.new_path_output.name, "")
-                self._fail(OSError(msg))
-                return
-
         # SUCCESS PATH AT END: Execute rename
-        rename_request = RenameFileRequest(old_path=old_path, new_path=new_path, workspace_only=False)
+        rename_request = RenameFileRequest(
+            old_path=old_path, new_path=new_path, workspace_only=False, overwrite=overwrite
+        )
         rename_result = GriptapeNodes.handle_request(rename_request)
 
         if isinstance(rename_result, RenameFileResultFailure):

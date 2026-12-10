@@ -18,6 +18,7 @@ from griptape_nodes.traits.options import Options
 from griptape_nodes.traits.widget import Widget
 
 from griptape_nodes_library.proxy import ArtifactKind, GriptapeProxyNode
+from griptape_nodes_library.video import kling_4
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -62,8 +63,8 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
 
     # Migrates values saved before the dropdown stored the provider's own model id (old
     # display labels and catalog keys), plus models Kling has discontinued. Kling returns
-    # 404 for kling-v1-6, kling-v2-master, and kling-v2-1-master, so a saved workflow
-    # referencing one migrates to kling-v2-6 rather than calling through.
+    # 404 for kling-v1, kling-v1-6, kling-v2-master, and kling-v2-1-master, so a saved
+    # workflow referencing one migrates to kling-v2-6 rather than calling through.
     LEGACY_MODEL_VALUES: ClassVar[dict[str, str]] = {
         "Kling v1.6": "kling-v2-6",
         "Kling v2 Master": "kling-v2-6",
@@ -77,6 +78,7 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
         "gtc_kling_v2_6": "kling-v2-6",
         "gtc_kling_v2_master": "kling-v2-6",
         "gtc_kling_v3": "kling-v3",
+        "kling-v1": "kling-v2-6",
         "kling-v1-6": "kling-v2-6",
         "kling-v2-1-master": "kling-v2-6",
         "kling-v2-master": "kling-v2-6",
@@ -85,6 +87,18 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
     # Model capability definitions
     # modes: [] means no mode selection (model has a single fixed quality tier)
     MODEL_CAPABILITIES: ClassVar[dict[str, Any]] = {
+        kling_4.KLING_4_0: {
+            "modes": [],
+            "durations": kling_4.KLING_4_CAPABILITIES[kling_4.KLING_4_0].durations,
+            "aspect_ratios": kling_4.GENERATED_ASPECT_RATIOS,
+            "supports_sound": False,
+        },
+        kling_4.KLING_4_0_FLASH: {
+            "modes": [],
+            "durations": kling_4.KLING_4_CAPABILITIES[kling_4.KLING_4_0_FLASH].durations,
+            "aspect_ratios": kling_4.GENERATED_ASPECT_RATIOS,
+            "supports_sound": False,
+        },
         "kling-v3": {
             "modes": V3_MODE_CHOICES,
             "durations": list(range(3, 16)),
@@ -122,6 +136,8 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
             node=self,
             parameter=model_name_param,
             model_choices=[
+                kling_4.KLING_4_0,
+                kling_4.KLING_4_0_FLASH,
                 "kling-v3",
                 "kling-v2-6",
                 "kling-v2-5-turbo",
@@ -236,9 +252,9 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
             ParameterString(
                 name="aspect_ratio",
                 default_value="16:9",
-                tooltip="Aspect ratio of the generated video frame (width:height)",
+                tooltip="Aspect ratio of the generated video frame (width:height). 21:9 is Kling 4.0 only.",
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
-                traits={Options(choices=["16:9", "9:16", "1:1"])},
+                traits={Options(choices=kling_4.GENERATED_ASPECT_RATIOS)},
             )
 
             ParameterInt(
@@ -247,6 +263,24 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
                 tooltip="Video length in seconds. Range varies by model.",
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 traits={Options(choices=list(range(3, 16)))},
+            )
+
+            ParameterString(
+                name="resolution",
+                default_value=kling_4.RESOLUTION_1080P,
+                tooltip="Output resolution (Kling 4.0 models). Kling 4.0 Flash is 720p only.",
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                traits={Options(choices=[kling_4.RESOLUTION_720P, kling_4.RESOLUTION_1080P, kling_4.RESOLUTION_4K])},
+                ui_options={"hide": True},
+            )
+
+            ParameterString(
+                name="dynamic_range",
+                default_value=kling_4.DYNAMIC_RANGE_SDR,
+                tooltip="Dynamic range (Kling 4.0 at 1080p and 4k). HDR renders 10-bit HDR video for an extra per-second fee.",
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                traits={Options(choices=kling_4.DYNAMIC_RANGES)},
+                ui_options={"hide": True},
             )
 
             ParameterString(
@@ -312,6 +346,9 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
         """Handle parameter value changes to show/hide dependent parameters."""
         super().after_value_set(parameter, value)
 
+        if parameter.name == "resolution":
+            kling_4.sync_dynamic_range(self, str(self.get_parameter_value("model_name")))
+
         if parameter.name == "model_name":
             self._update_parameter_visibility_for_model(value)
             self._update_multi_shot_parameter_visibility()
@@ -336,6 +373,19 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
         modes = capabilities.get("modes", BASE_MODE_CHOICES)
 
         self.show_parameter_by_name("duration")
+        self._update_aspect_ratio_choices(capabilities.get("aspect_ratios", ["16:9", "9:16", "1:1"]))
+
+        if kling_4.is_kling_4(model_id):
+            # Kling 4.0 has no mode, cfg scale or negative prompt; it is priced by resolution.
+            self.hide_parameter_by_name(["mode", "cfg_scale", "negative_prompt", "sound"])
+            self._update_resolution_choices(model_id)
+            self._hide_multi_shot_inputs()
+            self.show_parameter_by_name("prompt")
+            return
+
+        self.hide_parameter_by_name("resolution")
+        kling_4.sync_dynamic_range(self, model_id)
+        self.show_parameter_by_name(["cfg_scale", "negative_prompt"])
 
         if not modes:
             # No mode selection for this model — hide selector, keep value as pro
@@ -369,6 +419,24 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
             for shot_index in range(1, MAX_MULTI_PROMPT_COUNT + 1):
                 self.hide_parameter_by_name([f"shot_{shot_index}_prompt", f"shot_{shot_index}_duration"])
             self.show_parameter_by_name("prompt")
+
+    def _update_aspect_ratio_choices(self, aspect_ratios: list[str]) -> None:
+        current = self.get_parameter_value("aspect_ratio")
+        self._update_option_choices("aspect_ratio", aspect_ratios, current if current in aspect_ratios else "16:9")
+
+    def _update_resolution_choices(self, model_id: str) -> None:
+        capabilities = kling_4.KLING_4_CAPABILITIES[model_id]
+        current = self.get_parameter_value("resolution")
+        self._update_option_choices(
+            "resolution", capabilities.resolutions, kling_4.resolution_choice(model_id, current)
+        )
+        self.show_parameter_by_name("resolution")
+        kling_4.sync_dynamic_range(self, model_id)
+
+    def _hide_multi_shot_inputs(self) -> None:
+        self.hide_parameter_by_name(["multi_shot", "shot_type", "shot_count", "shots"])
+        for shot_index in range(1, MAX_MULTI_PROMPT_COUNT + 1):
+            self.hide_parameter_by_name([f"shot_{shot_index}_prompt", f"shot_{shot_index}_duration"])
 
     def _update_mode_choices(self, supported_modes: list[str]) -> None:
         """Keep the mode dropdown aligned with the selected model."""
@@ -626,6 +694,18 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
         shot_type = self.get_parameter_value("shot_type") or "customize"
         shot_count = self.get_parameter_value("shot_count") or 1
 
+        if kling_4.is_kling_4(model_id):
+            return {
+                "prompt": prompt.strip(),
+                "settings": kling_4.build_settings(
+                    resolution=self.get_parameter_value("resolution")
+                    or kling_4.KLING_4_CAPABILITIES[model_id].default_resolution,
+                    duration=int(duration),
+                    aspect_ratio=aspect_ratio,
+                    dynamic_range=self.get_parameter_value("dynamic_range"),
+                ),
+            }
+
         payload: dict[str, Any] = {
             "model_name": model_id,
             "duration": int(duration),
@@ -668,10 +748,9 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
     async def _parse_result(self, result_json: dict[str, Any], generation_id: str) -> None:
         """Save the hosted video and record Kling's own id for it.
 
-        Kling reports the id under {"data": {"task_result": {"videos": [{"id": "..."}]}}}.
+        Kling 4.0 reports the id in `data[].outputs[]`; v1-v3 in `data.task_result.videos[]`.
         """
-        videos = result_json.get("data", {}).get("task_result", {}).get("videos", [])
-        video_id = videos[0].get("id") if videos and isinstance(videos[0], dict) else None
+        video_id = kling_4.kling_video_id(result_json)
         if video_id:
             self.parameter_output_values["kling_video_id"] = video_id
             logger.info("Video ID: %s", video_id)
@@ -699,6 +778,16 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
         multi_shot = bool(self.get_parameter_value("multi_shot"))
         shot_type = self.get_parameter_value("shot_type") or "customize"
         shot_count = self.get_parameter_value("shot_count") or 1
+
+        if kling_4.is_kling_4(model_id):
+            exceptions += kling_4.validate_common(
+                model_id,
+                prompt=prompt,
+                resolution=self.get_parameter_value("resolution"),
+                duration=self.get_parameter_value("duration"),
+                dynamic_range=self.get_parameter_value("dynamic_range"),
+            )
+            return exceptions or None
 
         requires_prompt = model_id != V3_MODEL_ID or (not multi_shot) or shot_type == "intelligence"
         if requires_prompt and not prompt.strip():
