@@ -1508,6 +1508,8 @@ def test_workflow_load_keeps_saved_model_mode_and_resolution(saved: dict, expect
         node.get_parameter_value("mode"),
         node.get_parameter_value("resolution"),
     ) == expected
+
+
 # --- Reference uploads after a Draft -----------------------------------------------------------
 
 
