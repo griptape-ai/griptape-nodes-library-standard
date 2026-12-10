@@ -18,6 +18,7 @@ import base64
 import io
 import json as _json
 import logging
+import re
 from abc import ABC
 from collections.abc import Iterable
 from contextlib import suppress
@@ -63,7 +64,12 @@ from griptape_nodes_library.proxy.griptape_proxy_node import extract_proxy_error
 from griptape_nodes_library.proxy.proxy_api_key_providers import BYTEPLUS_MODELARK_ASSETS
 from griptape_nodes_library.proxy.proxy_auth_provider_parameter import resolve_auth_info
 from griptape_nodes_library.utils.griptape_cloud_headers import build_griptape_cloud_headers_async
-from griptape_nodes_library.utils.node_error_utils import error_fields, error_response, request_id_from_headers
+from griptape_nodes_library.utils.node_error_utils import (
+    FieldValue,
+    error_fields,
+    error_response,
+    request_id_from_headers,
+)
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -102,6 +108,10 @@ ASSET_STATUS_DELETED = "DELETED"
 # Griptape-account moderation: content is already moderated upstream, so provider-side moderation
 # is skipped. BYOK registrations send the reference's own moderation strategy instead.
 ASSET_MODERATION = {"Strategy": "Skip"}
+# BytePlus moderation still rejects some inputs at registration, with a code like
+# `InputImageSensitiveContentDetected.PolicyViolation`. The middle word names the media kind.
+_MODERATION_CODE = re.compile(r"^Input(Image|Video|Audio)SensitiveContentDetected\b")
+_PROVIDER_REQUEST_ID = re.compile(r"\s*Request ID:\s*(\S+?)\.?\s*$")
 
 # BYOK-only: whether to register a not-yet-registered reference automatically at generation time.
 # Hidden and ignored on the Griptape account, where registration always happens per run.
@@ -334,6 +344,49 @@ def summarize_media_input(val: Any) -> str:
     return repr(val)
 
 
+def provider_asset_failure(
+    provider_asset_id: str, status: str, status_detail: Any, *, label: str
+) -> tuple[str, dict[str, FieldValue]]:
+    """The message and fields for a private asset that ended FAILED or DELETED.
+
+    `status_detail.details` is the provider's `{"Code", "Message"}` error object when Griptape
+    Cloud passes it on, or a string. A moderation code gets a message that says a different
+    input is needed, since running again with the same one fails the same way. `label` names the
+    input that was registered (e.g. "reference image 2") so the user knows which one to swap.
+    """
+    error = details = None
+    if isinstance(status_detail, dict):
+        error = status_detail.get("error")
+        details = status_detail.get("details")
+    elif status_detail:
+        details = status_detail
+
+    code = request_id = None
+    if isinstance(details, dict):
+        code = details.get("Code") if isinstance(details.get("Code"), str) else None
+        reason = str(details.get("Message") or "")
+    else:
+        reason = str(details or error or "")
+    match = _PROVIDER_REQUEST_ID.search(reason)
+    if match:
+        request_id = match.group(1)
+        reason = reason[: match.start()]
+    reason = reason.strip().rstrip(".")
+    fields = error_fields(status=status, error_code=code, request_id=request_id)
+
+    moderation = _MODERATION_CODE.match(code or "")
+    if moderation:
+        kind = moderation.group(1).lower()
+        msg = f"The provider's content moderation rejected {label}"
+        msg = f"{msg}: {reason}." if reason else f"{msg}."
+        msg += f" Running again with the same {kind} will fail the same way; use a different {kind}."
+    elif reason or code:
+        msg = f"The provider could not register {label} (private asset {provider_asset_id}): {reason or code}."
+    else:
+        msg = f"Private asset {provider_asset_id} for {label} ended as {status} and the provider gave no reason."
+    return msg, fields
+
+
 class PrivateAssetRegistrationMixin(BaseNode):
     """Registers a provider-asset reference's media as a provider private asset via the GTC proxy.
 
@@ -362,11 +415,12 @@ class PrivateAssetRegistrationMixin(BaseNode):
         # the asset:// ID instead of their URL, so nothing reads them once registration is done.
         self._registration_only_uploads: list[PublicArtifactUrlParameter] = []
 
-    async def _register_provider_asset(self, ref: Any, *, asset_kind: str) -> ActiveProviderAsset:
+    async def _register_provider_asset(self, ref: Any, *, asset_kind: str, label: str) -> ActiveProviderAsset:
         """Register the reference's media as a provider private asset and wait for it to be ACTIVE.
 
         Obtains a public URL for the media, registers it via the proxy -- under BYOK, with the
-        customer's AK/SK in the asset routes' auth header -- and polls until ACTIVE.
+        customer's AK/SK in the asset routes' auth header -- and polls until ACTIVE. `label` names
+        the input being registered (e.g. "reference image 2") in a failure.
         """
         public_url = await self._resolve_public_url_for_asset(ref, asset_kind=asset_kind)
         api_key = require_proxy_credential(self.API_KEY_NAME, attempted=f"register {self.name}'s asset")
@@ -382,7 +436,7 @@ class PrivateAssetRegistrationMixin(BaseNode):
             poll_headers["X-GTC-PROXY-AUTH-INFO"] = asset_auth_info
 
         provider_asset_id = await self._create_provider_asset(ref, public_url, asset_kind, create_headers)
-        return await self._poll_provider_asset(provider_asset_id, poll_headers)
+        return await self._poll_provider_asset(provider_asset_id, poll_headers, label=label)
 
     async def _resolve_public_url_for_asset(self, ref: Any, *, asset_kind: str) -> str:
         """Return a publicly fetchable URL for the reference's media.
@@ -586,7 +640,9 @@ class PrivateAssetRegistrationMixin(BaseNode):
             raise NodeError(msg, response=error_response(response_json))
         return str(provider_asset_id)
 
-    async def _poll_provider_asset(self, provider_asset_id: str, headers: dict[str, str]) -> ActiveProviderAsset:
+    async def _poll_provider_asset(
+        self, provider_asset_id: str, headers: dict[str, str], *, label: str
+    ) -> ActiveProviderAsset:
         """Poll GET proxy/v2/assets/<id> until ACTIVE; return the asset id and its group.
 
         Transient errors (a network blip, a 5xx, or the eventual-consistency 404 right after the
@@ -598,6 +654,7 @@ class PrivateAssetRegistrationMixin(BaseNode):
             headers: HTTP headers including Authorization, built with `attribution=False` --
                 these GETs cost nothing, and the POST that preceded them already attributed
                 the registration.
+            label: The input being registered (e.g. "reference image 2"), named in a failure.
         """
         get_url = urljoin(self._proxy_base, f"assets/{provider_asset_id}")
         async with httpx.AsyncClient() as client:
@@ -626,17 +683,10 @@ class PrivateAssetRegistrationMixin(BaseNode):
                     return ActiveProviderAsset(asset_id=str(asset_id), group_id=str(group_id) if group_id else None)
 
                 if status in (ASSET_STATUS_FAILED, ASSET_STATUS_DELETED):
-                    detail = result_json.get("status_detail")
-                    if isinstance(detail, dict):
-                        reason = str(detail.get("details") or detail.get("error") or "")
-                    else:
-                        reason = str(detail or "")
-                    msg = (
-                        f"The provider could not register private asset {provider_asset_id}: {reason.rstrip('.')}."
-                        if reason
-                        else f"Private asset {provider_asset_id} ended as {status} and the provider gave no reason."
+                    msg, fields = provider_asset_failure(
+                        provider_asset_id, status, result_json.get("status_detail"), label=label
                     )
-                    raise NodeError(msg, fields=error_fields(status=status), response=error_response(result_json))
+                    raise NodeError(msg, fields=fields, response=error_response(result_json))
 
                 await asyncio.sleep(ASSET_POLL_INTERVAL)
 
@@ -935,7 +985,7 @@ class SeedanceProxyNode(PrivateAssetRegistrationMixin, GriptapeProxyNode, ABC):
         if registered_asset_id:
             return f"asset://{registered_asset_id}"
 
-        active_asset = await self._register_provider_asset(ref, asset_kind=expected_kind)
+        active_asset = await self._register_provider_asset(ref, asset_kind=expected_kind, label=label)
         return f"asset://{active_asset.asset_id}"
 
     # --- Provider error reporting ------------------------------------------------------------

@@ -757,7 +757,9 @@ class SeedanceHumanReferenceAsset(PrivateAssetRegistrationMixin, DataNode):
         fingerprint = self._fingerprint(kind, media_value)
         self.publish_update_to_parameter("registration_status", "Registering in your ModelArk account...")
         try:
-            active_asset = await self._register_provider_asset(reference, asset_kind=kind)
+            active_asset = await self._register_provider_asset(
+                reference, asset_kind=kind, label=f"the reference {kind.lower()}"
+            )
         except Exception as e:
             self.publish_update_to_parameter("registration_status", f"Registration failed: {e}")
             raise
