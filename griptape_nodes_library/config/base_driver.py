@@ -125,6 +125,7 @@ class BaseDriver(DataNode):
         default_model: str,
         param: str = "model",
         deprecated_values: dict[str, str] | None = None,
+        keep_unlisted_values: bool = False,
     ) -> None:
         """Turn the named model parameter into a license-filtered dropdown.
 
@@ -141,6 +142,9 @@ class BaseDriver(DataNode):
             deprecated_values: Legacy value -> canonical `model_choices` entry map,
                 needed only when the parameter used to store something other than
                 the provider's model id (an old display label, a catalog key).
+            keep_unlisted_values: Store a saved value outside `model_choices` as
+                saved instead of replacing it with the first choice. `_raise_if_model_denied`
+                and `_validate_model_selection` report such a value by name on their own.
         """
         if default_model not in model_choices:
             msg = f"Default model '{default_model}' is not one of the offered choices."
@@ -158,6 +162,7 @@ class BaseDriver(DataNode):
             model_choices=model_choices,
             default_model=default_model,
             deprecated_values=deprecated_values,
+            keep_unlisted_values=keep_unlisted_values,
         )
 
     def _get_selected_model_id(self) -> str:
@@ -181,7 +186,7 @@ class BaseDriver(DataNode):
             self._model_access.raise_if_selection_denied()
 
     def _validate_model_selection(self) -> list[Exception] | None:
-        """The license denial for the stored model selection, as a validation failure.
+        """The denial for the stored model selection, as a validation failure.
 
         Returns `None` when the node never installed a license-filtered dropdown,
         or when its current selection is permitted. Asks the component for the
@@ -191,11 +196,10 @@ class BaseDriver(DataNode):
         """
         if self._model_access is None:
             return None
-        denial = self._model_access.selection_denial()
-        if denial is None:
+        message = self._model_access.selection_denial_message()
+        if message is None:
             return None
-        selection = self._model_access.selected_value
-        return [RuntimeError(f"Model '{selection}' is not permitted. {denial.reason()}")]
+        return [RuntimeError(message)]
 
     def validate_before_workflow_run(self) -> list[Exception] | None:
         """Refuse a model the caller's license denies before the workflow starts.

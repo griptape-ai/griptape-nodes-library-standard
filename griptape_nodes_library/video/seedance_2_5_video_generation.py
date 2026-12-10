@@ -29,8 +29,10 @@ from griptape_nodes_library.assets import (
     get_provider_asset_kind,
     is_provider_asset_reference,
 )
-from griptape_nodes_library.proxy import ArtifactKind
+from griptape_nodes_library.proxy import ArtifactKind, griptape_proxy_node
 from griptape_nodes_library.video.seedance_common import (
+    AUTO_REGISTER_PARAMETER,
+    AUTO_REGISTER_TOOLTIP,
     SeedanceProxyNode,
     coerce_video_url,
 )
@@ -52,7 +54,15 @@ MIN_DURATION = 4
 MAX_DURATION = 30
 SMART_DURATION = -1
 
-RESOLUTION_CHOICES = ["480p", "720p", "1080p"]
+RESOLUTION_CHOICES = ["480p", "720p", "1080p", "4k"]
+# The provider accepts only 480p for a Draft and only 1080p or 4K for its Final.
+DRAFT_RESOLUTION = "480p"
+FINAL_RESOLUTION_CHOICES = ["1080p", "4k"]
+DEFAULT_FINAL_RESOLUTION = "1080p"
+HEVC_TOOLTIP_NOTE = (
+    "1080p and 4k output use 10-bit color depth and H.265/HEVC encoding, which some players cannot "
+    "open — try VLC or mpv if the video will not play."
+)
 OUTPUT_FORMAT_CHOICES = ["mp4", "mov"]
 DEFAULT_OUTPUT_FORMAT = "mp4"
 OUTPUT_FILENAME_BASE = "seedance_2_5_video"
@@ -71,6 +81,12 @@ FRAME_PARAMETERS = ("first_frame", "last_frame")
 
 # Seedance 2.5 registers private assets through the Griptape Cloud proxy, the same as the 2.0 models.
 SUPPORTS_PRIVATE_ASSETS = True
+
+
+class GenerationMode(StrEnum):
+    NORMAL = "Normal"
+    DRAFT = "Draft"
+    FINAL = "Final"
 
 
 class SeedanceTask(StrEnum):
@@ -196,7 +212,8 @@ REFERENCE_VIDEO_UPLOAD_MESSAGE = (
     "This node requires a public URL for each reference video.\n\n"
     "Seedance does not accept video base64, so each reference video is uploaded to Griptape Cloud "
     "static storage to obtain a temporary public URL, which the Seedance service then fetches. "
-    "The upload is deleted when the run finishes."
+    "The upload is deleted when the run finishes, unless the run is a Draft that did not fail: "
+    "its Final can fetch the Draft's references again, so they stay in your Griptape Cloud bucket."
 )
 
 
@@ -233,7 +250,10 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
     Inputs:
         - prompt (str): Text prompt for the video
         - task (str): One of the five Seedance 2.5 task types (default: Text to Video)
-        - resolution (str): Output resolution (default: 720p, options: 480p, 720p, 1080p)
+        - mode (str): Normal, Draft, or Final (default: Normal)
+        - draft_task_id (str): Completed provider Draft task ID, required in Final mode
+        - resolution (str): Output resolution (default: 720p, options: 480p, 720p, 1080p, 4k)
+        - final_resolution (str): Final mode output resolution (default: 1080p, options: 1080p, 4k)
         - ratio (str): Output aspect ratio (default: adaptive)
         - duration (int): Video duration in seconds (4-30, or -1 to let the model choose)
         - generate_audio (bool): Generate audio with video (default: False)
@@ -245,6 +265,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
 
     Outputs:
         - generation_id (str): Griptape Cloud generation id
+        - draft_task_id_output (str): Provider task ID for a completed Draft
         - provider_response (dict): Verbatim response from API
         - video_url (VideoUrlArtifact): Saved static video URL
         - last_frame_url (ImageUrlArtifact): Saved last frame, when return_last_frame is set
@@ -260,8 +281,37 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
+        self._submitted_draft_generation_id: str | None = None
+        # Set when a completed Draft's result carried no provider task ID, the one completed
+        # outcome no Final can use. A result that merely failed to save can still be refreshed.
+        self._draft_result_lacked_task_id = False
         self.category = "API Nodes"
         self.description = "Generate video via Seedance 2.5 through Griptape Cloud model proxy"
+
+        self.add_parameter(
+            ParameterString(
+                name="mode",
+                default_value=GenerationMode.NORMAL,
+                tooltip=(
+                    "Normal generates a video in one step. Draft generates a 480p preview. "
+                    "Final generates a 1080p or 4k video from a completed Draft task ID using the same "
+                    "organisation and compatible credentials. Each step is billed separately; Draft IDs expire after 14 days."
+                ),
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                ui_options={"display_name": "Mode"},
+                traits={Options(choices=[mode.value for mode in GenerationMode])},
+            )
+        )
+        self.add_parameter(
+            ParameterString(
+                name="draft_task_id",
+                default_value="",
+                tooltip="Provider Draft task ID from a completed Draft, not the generation ID.",
+                placeholder_text="Paste or connect the Draft Task ID from a Draft run",
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                ui_options={"display_name": "Draft Task ID"},
+            )
+        )
 
         self.add_parameter(
             ParameterString(
@@ -383,13 +433,21 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
             ParameterString(
                 name="resolution",
                 default_value="720p",
-                tooltip=(
-                    "Output resolution: 480p, 720p, or 1080p. 1080p output uses 10-bit color depth and "
-                    "H.265/HEVC encoding, which some players cannot open — try VLC or mpv if the video "
-                    "will not play."
-                ),
+                tooltip=f"Output resolution: 480p, 720p, 1080p, or 4k. {HEVC_TOOLTIP_NOTE}",
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 traits={Options(choices=list(RESOLUTION_CHOICES))},
+            )
+
+            ParameterString(
+                name="final_resolution",
+                default_value=DEFAULT_FINAL_RESOLUTION,
+                tooltip=(
+                    "Resolution of the Final rendered from the Draft: 1080p or 4k. "
+                    f"4k jobs can queue for a while. {HEVC_TOOLTIP_NOTE}"
+                ),
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                ui_options={"display_name": "final resolution"},
+                traits={Options(choices=list(FINAL_RESOLUTION_CHOICES))},
             )
 
             ParameterString(
@@ -452,7 +510,29 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
 
         self.add_node_element(settings_group)
 
+        # BYOK-only: hidden on the Griptape account, where registration always happens per run.
+        self.add_parameter(
+            ParameterBool(
+                name=AUTO_REGISTER_PARAMETER,
+                default_value=False,
+                tooltip=AUTO_REGISTER_TOOLTIP,
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                ui_options={"display_name": "Auto-Register References", "hide": True},
+            )
+        )
+        self._update_auto_register_visibility()
+
         # Outputs
+        self.add_parameter(
+            ParameterString(
+                name="draft_task_id_output",
+                tooltip="Provider task ID of the completed Draft, for use in Final mode. Not the generation ID.",
+                placeholder_text="Filled in when the Draft finishes. Connect to a Final node's Draft Task ID.",
+                allowed_modes={ParameterMode.OUTPUT},
+                settable=False,
+                ui_options={"display_name": "Draft Task ID (for Final)"},
+            )
+        )
         self.add_parameter(
             ParameterDict(
                 name="provider_response",
@@ -530,7 +610,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         return super().after_value_set(parameter, value)
 
     def _react_to_parameter_change(self, param_name: str, value: Any, *, sync_only: bool) -> None:
-        if param_name in {"task", "return_last_frame"}:
+        if param_name in {"mode", "task", "return_last_frame"}:
             self._update_parameter_visibility()
 
         if param_name == "output_format" and isinstance(value, str):
@@ -557,21 +637,43 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
 
     def _update_parameter_visibility(self) -> None:
         """Show the inputs that belong to the selected task and lock the settings it constrains."""
+        mode = self.get_parameter_value("mode") or GenerationMode.NORMAL
+        is_final = mode == GenerationMode.FINAL
         task = self.get_parameter_value("task") or SeedanceTask.TEXT_TO_VIDEO
         constraints = _get_task_constraints(task)
 
-        if constraints.allows_frames:
+        if is_final:
+            self.show_parameter_by_name(["draft_task_id", "final_resolution"])
+            self.hide_parameter_by_name(["task", "prompt", "ratio", "duration", "generate_audio"])
+        else:
+            self.hide_parameter_by_name(["draft_task_id", "final_resolution"])
+            self.show_parameter_by_name(["task", "prompt", "ratio", "duration", "generate_audio"])
+
+        if mode == GenerationMode.NORMAL:
+            self.show_parameter_by_name(["resolution"])
+        else:
+            self.hide_parameter_by_name(["resolution"])
+
+        if mode == GenerationMode.DRAFT or self.parameter_output_values.get("draft_task_id_output"):
+            self.show_parameter_by_name(["draft_task_id_output"])
+        else:
+            self.hide_parameter_by_name(["draft_task_id_output"])
+
+        if not is_final and constraints.allows_frames:
             self.show_parameter_by_name(list(FRAME_PARAMETERS))
         else:
             self.hide_parameter_by_name(list(FRAME_PARAMETERS))
 
-        if constraints.allows_references:
+        if not is_final and constraints.allows_references:
             self.show_parameter_by_name(list(REFERENCE_PARAMETERS))
         else:
             self.hide_parameter_by_name(list(REFERENCE_PARAMETERS))
 
-        self._update_option_choices_for_task("ratio", list(constraints.ratio_choices), fallback="adaptive")
-        self._update_option_choices_for_task("duration", list(constraints.duration_choices), fallback=SMART_DURATION)
+        if not is_final:
+            self._update_option_choices_for_task("ratio", list(constraints.ratio_choices), fallback="adaptive")
+            self._update_option_choices_for_task(
+                "duration", list(constraints.duration_choices), fallback=SMART_DURATION
+            )
 
         if self.get_parameter_value("return_last_frame"):
             self.show_parameter_by_name(["last_frame_url", "last_frame_file"])
@@ -600,12 +702,52 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
     def _get_api_model_id(self) -> str:
         return SEEDANCE_2_5_MODEL_ID
 
+    async def _submit_generation(
+        self, payload: dict[str, Any], headers: dict[str, str], api_model_id: str
+    ) -> str | None:
+        self._submitted_draft_generation_id = None
+        generation_id = await super()._submit_generation(payload, headers, api_model_id)
+        if generation_id and payload.get("draft") is True:
+            self._submitted_draft_generation_id = generation_id
+        return generation_id
+
     async def _process_generation(self) -> None:
+        self._submitted_draft_generation_id = None
+        self._draft_result_lacked_task_id = False
         self._pending_asset_uploads = []
+        self._registration_only_uploads = []
+        self.parameter_output_values["draft_task_id_output"] = ""
         try:
             await super()._process_generation()
         finally:
-            await self._cleanup_pending_asset_uploads()
+            keep_uploads = self._draft_may_render_a_final()
+            if keep_uploads and self._pending_asset_uploads:
+                self._log(f"{self.name} keeping this Draft's reference uploads so a Final can render from it")
+            await self._cleanup_pending_asset_uploads(keep_uploads=keep_uploads)
+
+    def _draft_may_render_a_final(self) -> bool:
+        """Whether this run submitted a Draft that a Final might still render from.
+
+        A Final carries only the Draft's task ID, and the provider can fetch the Draft's reference
+        URLs again when it renders it, so deleting them made those Finals fail with
+        InvalidParameter (#1148). Decided from what was submitted, not what came back: a Draft
+        whose polling timed out or was cancelled after it started can still complete, and a
+        completed Draft whose video could not be saved can still be retrieved; in both cases
+        Refresh then fills in the task ID. Only a Draft known to be unusable gives its uploads up.
+        """
+        if self._submitted_draft_generation_id is None:
+            return False
+        match self.parameter_output_values.get("generation_status"):
+            case griptape_proxy_node.STATUS_COMPLETED:
+                return not self._draft_result_lacked_task_id
+            case (
+                griptape_proxy_node.STATUS_FAILED
+                | griptape_proxy_node.STATUS_ERRORED
+                | griptape_proxy_node.STATUS_CANCELLED
+            ):
+                return False
+            case _:
+                return True
 
     def validate_before_node_run(self) -> list[Exception] | None:
         """Validate parameters before execution."""
@@ -616,9 +758,22 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         except ValueError as e:
             exceptions.append(e)
 
+        if exceptions:
+            self.parameter_output_values["draft_task_id_output"] = ""
         return exceptions if exceptions else None
 
     def _get_parameters(self) -> dict[str, Any]:
+        mode = self.get_parameter_value("mode") or GenerationMode.NORMAL
+        if mode == GenerationMode.FINAL:
+            return {
+                "mode": mode,
+                "draft_task_id": self.get_parameter_value("draft_task_id"),
+                "final_resolution": self.get_parameter_value("final_resolution") or DEFAULT_FINAL_RESOLUTION,
+                "output_format": self.get_parameter_value("output_format") or DEFAULT_OUTPUT_FORMAT,
+                "watermark": self.get_parameter_value("watermark"),
+                "return_last_frame": self.get_parameter_value("return_last_frame"),
+            }
+
         first_frame = normalize_artifact_input(
             self.get_parameter_value("first_frame"),
             ImageUrlArtifact,
@@ -644,6 +799,8 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         )
 
         return {
+            "mode": self.get_parameter_value("mode") or GenerationMode.NORMAL,
+            "draft_task_id": self.get_parameter_value("draft_task_id"),
             "prompt": self.get_parameter_value("prompt") or "",
             "task": self.get_parameter_value("task") or SeedanceTask.TEXT_TO_VIDEO,
             "resolution": self.get_parameter_value("resolution") or "720p",
@@ -666,6 +823,22 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
 
     def _validate_parameters(self, params: dict[str, Any]) -> None:
         """Validate the task, its media inputs, and its ratio/duration constraints."""
+        mode = params["mode"]
+        if mode not in set(GenerationMode):
+            msg = f"Unknown mode {mode!r}. Choose Normal, Draft, or Final."
+            raise ValueError(msg)
+        if mode == GenerationMode.FINAL:
+            draft_task_id = params.get("draft_task_id")
+            if not isinstance(draft_task_id, str) or not draft_task_id.strip():
+                msg = "Final mode requires a completed provider Draft Task ID."
+                raise ValueError(msg)
+            final_resolution = params.get("final_resolution")
+            if final_resolution not in FINAL_RESOLUTION_CHOICES:
+                accepted = ", ".join(FINAL_RESOLUTION_CHOICES)
+                msg = f"A Seedance 2.5 Final supports resolution {accepted}, got {final_resolution!r}."
+                raise ValueError(msg)
+            return
+
         task = params["task"]
         if task not in set(SeedanceTask):
             supported = ", ".join(member.value for member in SeedanceTask)
@@ -677,12 +850,14 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         self._validate_media_matches_task(params, task, constraints)
         self._validate_reference_counts(params)
         self._validate_trigger_keywords(params, task, constraints)
-        self._validate_resolution(params)
+        if mode == GenerationMode.NORMAL:
+            self._validate_resolution(params)
         self._validate_ratio_and_duration(params, task, constraints)
 
-        # Private-asset references require Griptape auth (not BYOK). Gate first so the user gets a
-        # specific message before the per-kind check.
-        self._validate_private_asset_auth(params)
+        # Account match and LivenessFace-needs-BYOK, before the per-kind check.
+        self._validate_private_asset_account(params)
+        self._validate_auto_register(params)
+        self._validate_byok_asset_credential(params)
 
         # Private-asset reference kind must match the receiving input (early feedback; the
         # authoritative check happens at build time in _append_private_asset).
@@ -771,7 +946,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         """Raise if resolution is outside what the provider accepts.
 
         The dropdown is already restricted to the supported values, but the value can arrive over a
-        connection. Resolution is task-independent for Seedance 2.5 — every task supports all three.
+        connection. Resolution is task-independent for Seedance 2.5 — every task supports all four.
         """
         resolution = params.get("resolution")
         if resolution not in RESOLUTION_CHOICES:
@@ -817,23 +992,6 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
             for item in params.get(parameter_name) or []
         ]
 
-    def _validate_private_asset_auth(self, params: dict[str, Any]) -> None:
-        """Raise if a private-asset reference is connected while the node uses BYOK auth.
-
-        Provider assets are registered through the Griptape Cloud proxy on the org's behalf, so
-        they are unavailable when the user brings their own provider key.
-        """
-        if not self._is_byok_enabled():
-            return
-        for value, _ in self._iter_reference_asset_checks(params):
-            if is_provider_asset_reference(value):
-                msg = (
-                    "Private-asset references (Seedance Human Reference Asset) require "
-                    "Griptape authentication and are not available when using your own provider key. "
-                    "Switch off the customer key option, or remove the private-asset reference inputs."
-                )
-                raise ValueError(msg)
-
     def _validate_private_asset_kinds(self, params: dict[str, Any]) -> None:
         """Raise if a private-asset reference's kind doesn't match its receiving input."""
         for value, expected_kind in self._iter_reference_asset_checks(params):
@@ -847,21 +1005,27 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                     )
                     raise ValueError(msg)
 
-    def _is_byok_enabled(self) -> bool:
-        """Whether the node is configured to use the customer's own key (BYOK) instead of Griptape auth."""
-        return bool(self._api_key_provider and self._api_key_provider.is_user_auth_enabled())
-
     def _private_assets_active(self) -> bool:
-        """Whether private-asset registration applies for this run.
+        """Whether private-asset registration applies for this run: the model must support it.
 
-        Requires Griptape auth: provider assets are registered through the Griptape Cloud proxy on
-        the org's behalf, which does not apply when the user brings their own provider key (BYOK).
+        Registration itself (`_append_private_asset`) works on either account, Griptape or BYOK.
         """
-        return SUPPORTS_PRIVATE_ASSETS and not self._is_byok_enabled()
+        return SUPPORTS_PRIVATE_ASSETS
 
     async def _build_payload(self) -> dict[str, Any]:
         """Build the request payload for the Seedance 2.5 API."""
         params = self._get_parameters()
+        self._validate_parameters(params)
+        if params["mode"] == GenerationMode.FINAL:
+            return {
+                "model": SEEDANCE_2_5_MODEL_ID,
+                "resolution": params["final_resolution"],
+                "content": [{"type": "draft_task", "draft_task": {"id": params["draft_task_id"].strip()}}],
+                "output_format": params["output_format"],
+                "watermark": bool(params["watermark"]),
+                "return_last_frame": bool(params["return_last_frame"]),
+            }
+
         self._log(
             f"{self.name} parameter summary: "
             f"model_id={SEEDANCE_2_5_MODEL_ID}, "
@@ -874,7 +1038,10 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         )
 
         payload: dict[str, Any] = {"model": SEEDANCE_2_5_MODEL_ID}
-        if params["resolution"]:
+        if params["mode"] == GenerationMode.DRAFT:
+            payload["draft"] = True
+            payload["resolution"] = DRAFT_RESOLUTION
+        elif params["resolution"]:
             payload["resolution"] = params["resolution"]
         if params["ratio"]:
             payload["ratio"] = params["ratio"]
@@ -999,6 +1166,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
 
         Only the video is hosted by the proxy; the last frame stays on provider parsing.
         """
+        self.parameter_output_values["draft_task_id_output"] = ""
         if not await self._save_generated_media(
             generation_id,
             "video_url",
@@ -1007,8 +1175,30 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         ):
             return
 
+        draft_marker = result_json.get("draft")
+        # The provider documents this flag but does not state that it is always
+        # present. Only fall back to this node's own submission of the same job.
+        is_submitted_draft = generation_id == self._submitted_draft_generation_id
+        if draft_marker is True or ("draft" not in result_json and is_submitted_draft):
+            provider_id = result_json.get("id")
+            if not isinstance(provider_id, str) or not provider_id.strip():
+                self._draft_result_lacked_task_id = True
+                self._set_status_results(
+                    was_successful=False,
+                    result_details="The completed Draft did not include a provider task ID; it cannot be used in Final mode.",
+                )
+                return
+            self.parameter_output_values["draft_task_id_output"] = provider_id.strip()
+        self._update_parameter_visibility()
+
         if self.get_parameter_value("return_last_frame"):
             await self._save_last_frame(result_json)
+
+    async def _refresh_async(self) -> None:
+        # Refresh can retrieve a different generation from the node's currently selected mode.
+        self.parameter_output_values["draft_task_id_output"] = ""
+        await super()._refresh_async()
+        self._update_parameter_visibility()
 
     async def _save_last_frame(self, result_json: dict[str, Any]) -> None:
         """Download the returned last frame, if any, into its own project file.
@@ -1036,6 +1226,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
     def _set_safe_defaults(self) -> None:
         """Clear all output parameters on error."""
         self.parameter_output_values["generation_id"] = ""
+        self.parameter_output_values["draft_task_id_output"] = ""
         self.parameter_output_values["provider_response"] = None
         self.parameter_output_values["video_url"] = None
         self.parameter_output_values["last_frame_url"] = None

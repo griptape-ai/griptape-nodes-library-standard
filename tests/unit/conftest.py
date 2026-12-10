@@ -51,17 +51,18 @@ def run_test_in_isolated_env() -> Generator[None, None, None]:
 
 
 @pytest.fixture
-def open_workflow() -> None:
-    """Open a workflow, as the editor always has one open.
+def open_workflow() -> Generator[None, None, None]:
+    """Open a workflow and bind it for the test, as the editor always has one open.
 
-    Engine 0.107 binds each request to an open workflow and allows one at a time. A test that builds
-    a node straight from the library and runs it sends its model invocation declaration unbound, and
-    the engine falls back to the one open workflow; with none open it denies the invocation. Tests
-    that open their own workflow must not use this.
+    The engine runs a workflow-scoped request against the workflow bound to the caller and rejects
+    one sent with none bound, so a test that builds and runs a node straight from the library needs
+    both. Tests that open their own workflow must not use this.
     """
     engine = GriptapeNodes()
     entry = engine.workflow_registry.register_unsaved("test workflow")
-    engine.open_workflow(entry.workflow_id)
+    workflow = engine.open_workflow(entry.workflow_id)
+    with engine.bind_workflow(workflow):
+        yield
 
 
 @pytest.fixture(autouse=True)

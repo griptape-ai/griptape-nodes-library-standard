@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import subprocess
+
 import pytest
 from griptape_nodes.retained_mode.events.artifact_events import (
     CheckArtifactReadPermissionRequest,
@@ -70,3 +73,36 @@ def test_check_read_codec_permission_raises_when_permission_check_fails(monkeypa
 
     with pytest.raises(ValueError, match="video codec permission check failed"):
         node._check_read_codec_permission("/tmp/input.mp4")
+
+
+def _stub_ffprobe(monkeypatch: pytest.MonkeyPatch, stream: dict[str, object]) -> None:
+    """Make ``subprocess.run`` return ffprobe JSON describing a single video stream."""
+    stdout = json.dumps({"streams": [stream]})
+    monkeypatch.setattr(
+        subprocess, "run", lambda cmd, **_kwargs: subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+    )
+
+
+_LANDSCAPE_STREAM = {"width": 640, "height": 360, "r_frame_rate": "30/1", "duration": "2.0"}
+
+
+@pytest.mark.parametrize(
+    ("rotation_fields", "expected_size"),
+    [
+        ({}, (640, 360)),
+        ({"side_data_list": [{"side_data_type": "Display Matrix", "rotation": 90}]}, (360, 640)),
+        ({"side_data_list": [{"side_data_type": "Display Matrix", "rotation": -90}]}, (360, 640)),
+        ({"side_data_list": [{"side_data_type": "Display Matrix", "rotation": 180}]}, (640, 360)),
+        ({"tags": {"rotate": "270"}}, (360, 640)),
+        ({"tags": {"rotate": "not-a-number"}}, (640, 360)),
+    ],
+)
+def test_detect_video_properties_reports_the_displayed_size(
+    monkeypatch: pytest.MonkeyPatch, rotation_fields: dict[str, object], expected_size: tuple[int, int]
+) -> None:
+    _stub_ffprobe(monkeypatch, {**_LANDSCAPE_STREAM, **rotation_fields})
+    node = _StubVideoProcessor(name="Stub")
+
+    _, size, _ = node._detect_video_properties("/tmp/input.mp4", "ffprobe")
+
+    assert size == expected_size

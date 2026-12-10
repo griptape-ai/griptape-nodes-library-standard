@@ -38,8 +38,8 @@
   "metadata": {
     "author": "Griptape, Inc",
     "description": "Default nodes for Griptape Nodes",
-    "library_version": "0.90.3",
-    "engine_version": "0.108.0",
+    "library_version": "0.92.1",
+    "engine_version": "0.114.1",
     "tags": [
       "Griptape",
       "AI"
@@ -47,7 +47,7 @@
     "dependencies": {
       "pip_dependencies": [
         "griptape[loaders-image,loaders-pdf]>=1.11.0",
-        "pydantic-ai-slim[anthropic,bedrock,cohere,mcp,openai]>=2.48.0",
+        "pydantic-ai-slim[anthropic,bedrock,cohere,mcp,openai]>=2.77.0",
         "ddgs>=9.0.0",
         "exa-py>=2.0.0",
         "trafilatura>=2.0",
@@ -130,6 +130,17 @@
                 "family": "Claude 5",
                 "provider_model_id": "claude-sonnet-5",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              }
+            }
+          },
+          "amazon": {
+            "display_name": "Amazon",
+            "models": {
+              "gtc_ergo_1_0": {
+                "display_name": "Amazon Ergo 1.0",
+                "family": "Ergo",
+                "provider_model_id": "ergo-1-0",
+                "key_support": "REQUIRES_GRIPTAPE_KEY"
               }
             }
           },
@@ -242,12 +253,6 @@
                 "provider_model_id": "gemini-3.6-flash",
                 "key_support": "REQUIRES_GRIPTAPE_KEY"
               },
-              "gtc_gemini_3_5_flash": {
-                "display_name": "Gemini 3.5 Flash",
-                "family": "Gemini",
-                "provider_model_id": "gemini-3.5-flash",
-                "key_support": "REQUIRES_GRIPTAPE_KEY"
-              },
               "gtc_gemini_3_5_flash_lite": {
                 "display_name": "Gemini 3.5 Flash-Lite",
                 "family": "Gemini",
@@ -307,12 +312,6 @@
                 "provider_model_id": "gpt-5.2",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               },
-              "gtc_gpt_5_2_chat": {
-                "display_name": "GPT-5.2 Chat",
-                "family": "GPT",
-                "provider_model_id": "gpt-5.2-chat",
-                "key_support": "REQUIRES_GRIPTAPE_KEY"
-              },
               "gtc_gpt_5_1": {
                 "display_name": "GPT-5.1",
                 "family": "GPT",
@@ -361,46 +360,10 @@
                 "provider_model_id": "gpt-4o",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               },
-              "gtc_o4_mini": {
-                "display_name": "o4 mini",
-                "family": "o-series",
-                "provider_model_id": "o4-mini",
-                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
-              },
-              "gtc_o3": {
-                "display_name": "o3",
-                "family": "o-series",
-                "provider_model_id": "o3",
-                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
-              },
-              "gtc_o3_mini": {
-                "display_name": "o3 mini",
-                "family": "o-series",
-                "provider_model_id": "o3-mini",
-                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
-              },
-              "gtc_o1": {
-                "display_name": "o1",
-                "family": "o-series",
-                "provider_model_id": "o1",
-                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
-              },
               "gtc_gpt_image_1": {
                 "display_name": "GPT Image 1",
                 "family": "GPT Image",
                 "provider_model_id": "gpt-image-1",
-                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
-              },
-              "gtc_gpt_image_1_mini": {
-                "display_name": "GPT Image 1 Mini",
-                "family": "GPT Image",
-                "provider_model_id": "gpt-image-1-mini",
-                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
-              },
-              "gtc_gpt_image_1_5": {
-                "display_name": "GPT Image 1.5",
-                "family": "GPT Image",
-                "provider_model_id": "gpt-image-1.5",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               },
               "gtc_gpt_image_2": {
@@ -419,6 +382,18 @@
                 "display_name": "GPT Image 2.5 Flare",
                 "family": "GPT Image",
                 "provider_model_id": "gpt-image-2.5-flare",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_gpt_image_2_6_sunburst": {
+                "display_name": "GPT Image 2.6 Sunburst",
+                "family": "GPT Image",
+                "provider_model_id": "gpt-image-2.6-sunburst",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_gpt_image_2_6_flare": {
+                "display_name": "GPT Image 2.6 Flare",
+                "family": "GPT Image",
+                "provider_model_id": "gpt-image-2.6-flare",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               },
               "gtc_whisper_1": {
@@ -1022,6 +997,18 @@
                 "family": "LTX",
                 "provider_model_id": "ltx",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_ltx_compositing": {
+                "display_name": "LTX Video Compositing",
+                "family": "LTX",
+                "provider_model_id": "ltx",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_ltx_shot_edit": {
+                "display_name": "LTX Shot Edit",
+                "family": "LTX",
+                "provider_model_id": "ltx",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               }
             }
           },
@@ -1362,6 +1349,11 @@
       "description": "Multi-shot editor for Kling v3 customize mode."
     },
     {
+      "name": "PdfPageViewer",
+      "path": "widgets/PdfPageViewer/PdfPageViewer.js",
+      "description": "Steps through the pages of a PDF in the browser."
+    },
+    {
       "name": "MaskAdjustmentPreview",
       "path": "widgets/MaskAdjustmentPreview.js",
       "description": "Interactive preview for mask adjustment with timeline scrubbing and dilation/erosion controls."
@@ -1377,6 +1369,11 @@
       "description": "Interactive crop editor — drag to move/resize the crop rectangle, draw a new crop area, with rule-of-thirds guides and live coordinate readout."
     },
     {
+      "name": "BoundingBoxEditor",
+      "path": "widgets/BoundingBoxEditor/BoundingBoxEditor.js",
+      "description": "Interactive bounding box editor — drag to move/resize/draw a box on a fixed-size canvas, optionally over an image, with live coordinate readout."
+    },
+    {
       "name": "ImageProcessorPreview",
       "path": "widgets/ImageProcessorPreview/ImageProcessorPreview.js",
       "description": "Live preview for the image and video processor nodes, drawn on the image or on a frame of the video picked with a scrubber, on a canvas that scales with the node."
@@ -1385,6 +1382,11 @@
       "name": "CropVideoEditor",
       "path": "widgets/CropVideoEditor/CropVideoEditor.js",
       "description": "Interactive video crop editor — drag handles on a live video frame with frame scrubber, aspect ratio, resolution, and position presets."
+    },
+    {
+      "name": "TrimAudioEditor",
+      "path": "widgets/TrimAudioEditor.js",
+      "description": "Audio player with a waveform and draggable in and out handles that set the start and end time to trim."
     },
     {
       "name": "SelectFromGrid",
@@ -1693,6 +1695,15 @@
         "title": "Classification",
         "icon": "Scale",
         "description": "Text classification nodes"
+      }
+    },
+    {
+      "classification/questions": {
+        "color": "border-emerald-500",
+        "title": "Questions",
+        "icon": "Scale",
+        "description": "Ask several JEV questions about the same text and images in one call",
+        "group": "classification"
       }
     }
   ],
@@ -2212,7 +2223,6 @@
               "gtc_claude_haiku_5_5",
               "gtc_claude_haiku_4_5",
               "gtc_gemini_3_6_flash",
-              "gtc_gemini_3_5_flash",
               "gtc_gemini_3_5_flash_lite",
               "gtc_gemini_3_1_pro",
               "gtc_gemini_3_1_flash_lite",
@@ -2228,7 +2238,6 @@
               "gtc_gpt_5_5",
               "gtc_gpt_5_4",
               "gtc_gpt_5_2",
-              "gtc_gpt_5_2_chat",
               "gtc_gpt_5_1",
               "gtc_gpt_5",
               "gtc_gpt_5_mini",
@@ -2237,10 +2246,7 @@
               "gtc_gpt_4_1_mini",
               "gtc_gpt_4_1_nano",
               "gtc_gpt_4o",
-              "gtc_o4_mini",
-              "gtc_o3",
-              "gtc_o3_mini",
-              "gtc_o1",
+              "gtc_ergo_1_0",
               "gtc_deepseek_v3",
               "gtc_deepseek_r1",
               "gtc_llama_3_3_70b",
@@ -2463,6 +2469,22 @@
       }
     },
     {
+      "class_name": "TrimAudio",
+      "file_path": "griptape_nodes_library/audio/trim_audio.py",
+      "metadata": {
+        "category": "audio",
+        "description": "Trim audio to a start and end time by dragging in and out points on the waveform",
+        "display_name": "Trim Audio",
+        "icon": "scissors",
+        "group": "edit",
+        "tags": [
+          "audio",
+          "trim",
+          "ffmpeg"
+        ]
+      }
+    },
+    {
       "class_name": "CombineAudio",
       "file_path": "griptape_nodes_library/audio/combine_audio.py",
       "metadata": {
@@ -2614,6 +2636,9 @@
         "display_name": "Seedance Video Generation",
         "icon": "Sparkles",
         "group": "create",
+        "deprecation": {
+          "deprecation_message": "BytePlus no longer serves Seedance 1.0 Pro, 1.0 Pro Fast or 1.5 Pro through Griptape Cloud. Use Seedance 2.0 Video Generation or Seedance 2.5 Video Generation instead."
+        },
         "tags": [
           "video",
           "generation",
@@ -2698,6 +2723,27 @@
         "group": "create",
         "tags": [
           "seedance",
+          "reference",
+          "asset",
+          "image",
+          "video",
+          "audio"
+        ]
+      }
+    },
+    {
+      "class_name": "ModelArkAssetLibrary",
+      "file_path": "griptape_nodes_library/video/modelark_asset_library.py",
+      "metadata": {
+        "category": "video/seedance",
+        "description": "Browse, preview, and reuse private assets registered in your own ModelArk account.",
+        "display_name": "ModelArk Asset Library",
+        "icon": "Library",
+        "group": "create",
+        "tags": [
+          "seedance",
+          "modelark",
+          "byteplus",
           "reference",
           "asset",
           "image",
@@ -2792,7 +2838,7 @@
       "file_path": "griptape_nodes_library/video/omnihuman_subject_detection.py",
       "metadata": {
         "category": "image",
-        "description": "Detect and locate subjects in an image, returning masks and bounding boxes using OmniHuman 1.5",
+        "description": "Detect subjects in an image, returning a mask image for each, using OmniHuman 1.5",
         "display_name": "OmniHuman Subject Detection",
         "icon": "ScanFace",
         "group": "describe",
@@ -2819,7 +2865,7 @@
       "file_path": "griptape_nodes_library/video/omnihuman_video_generation.py",
       "metadata": {
         "category": "video",
-        "description": "Generate talking head videos from image and audio using OmniHuman 1.5",
+        "description": "Generate talking head videos from image and audio using OmniHuman",
         "display_name": "OmniHuman Video Generation",
         "icon": "UserCircle",
         "group": "create",
@@ -3191,6 +3237,63 @@
       }
     },
     {
+      "class_name": "LTXVideoCompositing",
+      "file_path": "griptape_nodes_library/video/ltx_video_compositing.py",
+      "metadata": {
+        "category": "video",
+        "description": "Blend an element placed over background footage into the shot using LTX AI via Griptape Cloud model proxy, matching lighting, colour and edges and adding contact shadows and reflections.",
+        "display_name": "LTX Video Compositing",
+        "icon": "Sparkles",
+        "group": "edit",
+        "tags": [
+          "video",
+          "compositing",
+          "vfx",
+          "composite",
+          "ai",
+          "api",
+          "ltx"
+        ],
+        "declarations": [
+          {
+            "type": "model_usage",
+            "model_ids": [
+              "gtc_ltx_compositing"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "class_name": "LTXVideoShotEdit",
+      "file_path": "griptape_nodes_library/video/ltx_video_shot_edit.py",
+      "metadata": {
+        "category": "video",
+        "description": "Carry edits made to up to three edited still frames across a whole video using LTX AI via Griptape Cloud model proxy.",
+        "display_name": "LTX Shot Edit",
+        "icon": "Sparkles",
+        "group": "edit",
+        "tags": [
+          "video",
+          "shot edit",
+          "vfx",
+          "keyframe",
+          "edit",
+          "ai",
+          "api",
+          "ltx"
+        ],
+        "declarations": [
+          {
+            "type": "model_usage",
+            "model_ids": [
+              "gtc_ltx_shot_edit"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "class_name": "LTXVideoUpscale",
       "file_path": "griptape_nodes_library/video/ltx_video_upscale.py",
       "metadata": {
@@ -3226,6 +3329,9 @@
         "display_name": "Kling Video Extension",
         "icon": "Sparkles",
         "group": "create",
+        "deprecation": {
+          "deprecation_message": "Kling no longer serves video extension through Griptape Cloud, so this node can no longer run. To extend a clip, use LTX Video Extend, or Kling Omni Video Generation with the clip as a reference video."
+        },
         "tags": [
           "video",
           "extend",
@@ -4427,8 +4533,7 @@
           {
             "type": "model_usage",
             "model_ids": [
-              "gtc_gpt_image_1_mini",
-              "gtc_gpt_image_1_5"
+              "gtc_gpt_image_2"
             ]
           }
         ]
@@ -4622,7 +4727,6 @@
               "gtc_claude_haiku_5_5",
               "gtc_claude_haiku_4_5",
               "gtc_gemini_3_6_flash",
-              "gtc_gemini_3_5_flash",
               "gtc_gemini_3_5_flash_lite",
               "gtc_gemini_3_1_pro",
               "gtc_gemini_3_1_flash_lite",
@@ -4638,7 +4742,6 @@
               "gtc_gpt_5_5",
               "gtc_gpt_5_4",
               "gtc_gpt_5_2",
-              "gtc_gpt_5_2_chat",
               "gtc_gpt_5_1",
               "gtc_gpt_5",
               "gtc_gpt_5_mini",
@@ -4647,10 +4750,7 @@
               "gtc_gpt_4_1_mini",
               "gtc_gpt_4_1_nano",
               "gtc_gpt_4o",
-              "gtc_o4_mini",
-              "gtc_o3",
-              "gtc_o3_mini",
-              "gtc_o1",
+              "gtc_ergo_1_0",
               "gtc_deepseek_v3",
               "gtc_deepseek_r1",
               "gtc_llama_3_3_70b",
@@ -4837,13 +4937,24 @@
               "gtc_gpt_4_1",
               "gtc_gpt_4_1_mini",
               "gtc_gpt_4_1_nano",
-              "gtc_gpt_4o",
-              "gtc_o4_mini",
-              "gtc_o3",
-              "gtc_o3_mini",
-              "gtc_o1"
+              "gtc_gpt_4o"
             ]
           }
+        ]
+      }
+    },
+    {
+      "class_name": "Display",
+      "file_path": "griptape_nodes_library/misc/display.py",
+      "metadata": {
+        "category": "misc",
+        "description": "Displays any input: image, video, audio, 3D, text, numbers, lists, or a dictionary",
+        "display_name": "Display",
+        "group": "display",
+        "tags": [
+          "display",
+          "any",
+          "preview"
         ]
       }
     },
@@ -4900,7 +5011,6 @@
               "gtc_claude_opus_5",
               "gtc_claude_haiku_5_5",
               "gtc_gemini_3_6_flash",
-              "gtc_gemini_3_5_flash",
               "gtc_gemini_3_5_flash_lite",
               "gtc_gemini_3_1_pro",
               "gtc_gemini_3_1_flash_lite",
@@ -4922,9 +5032,7 @@
               "gtc_gpt_4_1",
               "gtc_gpt_4_1_mini",
               "gtc_gpt_4_1_nano",
-              "gtc_gpt_4o",
-              "gtc_o4_mini",
-              "gtc_o3"
+              "gtc_gpt_4o"
             ]
           }
         ]
@@ -4977,8 +5085,7 @@
           {
             "type": "model_usage",
             "model_ids": [
-              "gtc_gpt_image_1_mini",
-              "gtc_gpt_image_1_5",
+              "gtc_gpt_image_2",
               "gtc_gpt_4o"
             ]
           }
@@ -5380,6 +5487,24 @@
       }
     },
     {
+      "class_name": "CreateBoundingBox",
+      "file_path": "griptape_nodes_library/image/create_bounding_box.py",
+      "metadata": {
+        "category": "image",
+        "description": "Draw a bounding box on a canvas and output it as an array and a dictionary, with configurable coordinate order. Optionally fit the canvas to an image.",
+        "display_name": "Create Bounding Box",
+        "icon": "square-dashed",
+        "group": "detection",
+        "tags": [
+          "image",
+          "bounding box",
+          "bbox",
+          "annotation",
+          "detection"
+        ]
+      }
+    },
+    {
       "class_name": "InvertMask",
       "file_path": "griptape_nodes_library/image/invert_mask.py",
       "metadata": {
@@ -5686,7 +5811,7 @@
       "file_path": "griptape_nodes_library/image/write_image_metadata.py",
       "metadata": {
         "category": "image",
-        "description": "Write custom key-value metadata to PNG images using PNG text chunks",
+        "description": "Write custom key-value metadata to images (PNG text chunks for PNG, EXIF UserComment for JPEG/TIFF/MPO/WEBP)",
         "display_name": "Write Image Metadata",
         "icon": "tag",
         "group": "Input/Output",
@@ -5909,19 +6034,17 @@
           "api",
           "openai",
           "gpt-image",
-          "gpt-image-2",
-          "gpt-image-1",
-          "gpt-image-1.5"
+          "gpt-image-2"
         ],
         "declarations": [
           {
             "type": "model_usage",
             "model_ids": [
-              "gtc_gpt_image_1",
-              "gtc_gpt_image_1_5",
               "gtc_gpt_image_2",
               "gtc_gpt_image_2_5_sunburst",
-              "gtc_gpt_image_2_5_flare"
+              "gtc_gpt_image_2_5_flare",
+              "gtc_gpt_image_2_6_sunburst",
+              "gtc_gpt_image_2_6_flare"
             ]
           }
         ]
@@ -6582,6 +6705,7 @@
           {
             "type": "model_usage",
             "model_ids": [
+              "gtc_claude_haiku_5_5",
               "gtc_claude_sonnet_5",
               "gtc_claude_opus_5",
               "gtc_claude_haiku_4_5",
@@ -6594,7 +6718,6 @@
               "gtc_gpt_5_5",
               "gtc_gpt_5_4",
               "gtc_gpt_5_2",
-              "gtc_gpt_5_2_chat",
               "gtc_gpt_5_1",
               "gtc_gpt_5",
               "gtc_gpt_5_mini",
@@ -6731,6 +6854,23 @@
           "workflow",
           "execution",
           "condition"
+        ]
+      }
+    },
+    {
+      "class_name": "Switch",
+      "file_path": "griptape_nodes_library/execution/switch.py",
+      "metadata": {
+        "category": "execution_flow",
+        "description": "Send the flow down the exit whose case matches a value, with wildcard matching and a path into structured data",
+        "display_name": "Switch",
+        "group": "comparison",
+        "tags": [
+          "workflow",
+          "execution",
+          "condition",
+          "branch",
+          "route"
         ]
       }
     },
@@ -7274,6 +7414,22 @@
       }
     },
     {
+      "class_name": "DirectoryOutputSettings",
+      "file_path": "griptape_nodes_library/filesystem/directory_output_settings.py",
+      "metadata": {
+        "category": "filesystem",
+        "description": "Configure folder save paths using situation templates and macro expansion. Outputs a Directory object with an unresolved macro path.",
+        "display_name": "Directory Output Settings",
+        "icon": "FolderCog",
+        "tags": [
+          "folder",
+          "directory",
+          "workflow",
+          "config"
+        ]
+      }
+    },
+    {
       "class_name": "ListFiles",
       "file_path": "griptape_nodes_library/files/list_files.py",
       "metadata": {
@@ -7450,7 +7606,7 @@
       "file_path": "griptape_nodes_library/files/move_files.py",
       "metadata": {
         "category": "files",
-        "description": "Move files and/or directories from source to destination. Implemented as copy + delete. Supports glob patterns and multiple sources.",
+        "description": "Move files and/or directories from source to destination. Each item is moved with a rename, so nothing is copied. Supports glob patterns and multiple sources.",
         "display_name": "Move Files",
         "icon": "ArrowRight",
         "tags": [
@@ -7671,6 +7827,59 @@
             ]
           }
         ]
+      }
+    },
+    {
+      "class_name": "JevAsk",
+      "file_path": "griptape_nodes_library/classification/jev_ask.py",
+      "metadata": {
+        "category": "classification/questions",
+        "description": "Ask several questions about the same text and images in one TypeSafe JEV call.",
+        "display_name": "Questions (JEV)",
+        "icon": "messages-square",
+        "group": "classification",
+        "declarations": [
+          {
+            "type": "model_usage",
+            "model_ids": [
+              "gtc_jev_latest",
+              "gtc_jev_preview"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "class_name": "JevYesNoQuestion",
+      "file_path": "griptape_nodes_library/classification/jev_yes_no_question.py",
+      "metadata": {
+        "category": "classification/questions",
+        "description": "Describe a yes/no question for the Questions (JEV) node.",
+        "display_name": "Yes/No Question (JEV)",
+        "icon": "check-circle",
+        "group": "classification"
+      }
+    },
+    {
+      "class_name": "JevPickOneQuestion",
+      "file_path": "griptape_nodes_library/classification/jev_pick_one_question.py",
+      "metadata": {
+        "category": "classification/questions",
+        "description": "Describe a pick-one question for the Questions (JEV) node.",
+        "display_name": "Pick One Question (JEV)",
+        "icon": "list-checks",
+        "group": "classification"
+      }
+    },
+    {
+      "class_name": "JevRateQuestion",
+      "file_path": "griptape_nodes_library/classification/jev_rate_question.py",
+      "metadata": {
+        "category": "classification/questions",
+        "description": "Describe a rating question for the Questions (JEV) node.",
+        "display_name": "Rate Question (JEV)",
+        "icon": "bar-chart-2",
+        "group": "classification"
       }
     }
   ],

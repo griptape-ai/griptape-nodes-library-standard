@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 
@@ -7,15 +8,23 @@ import pytest
 from griptape.artifacts import ImageUrlArtifact
 from griptape.artifacts.video_url_artifact import VideoUrlArtifact
 from griptape_nodes.exe_types.core_types import ParameterList, ParameterMode
+from griptape_nodes.exe_types.param_components.artifact_url.public_artifact_url_parameter import (
+    PublicArtifactUrlParameter,
+)
 from griptape_nodes.traits.options import Options
 from PIL import Image
 
+import griptape_nodes_library.video.seedance_common as seedance_common
 from griptape_nodes_library.assets import (
+    ASSET_GROUP_TYPE_LIVENESS_FACE,
     ASSET_KIND_AUDIO,
     ASSET_KIND_IMAGE,
     ASSET_KIND_VIDEO,
+    create_byok_provider_asset_reference,
     create_provider_asset_reference,
+    create_registered_provider_asset_reference,
 )
+from griptape_nodes_library.proxy.griptape_proxy_node import GriptapeProxyNode
 from griptape_nodes_library.video.seedance_2_5_video_generation import (
     ADAPTIVE_ONLY_RATIO_CHOICES,
     ALL_DURATION_CHOICES,
@@ -28,10 +37,13 @@ from griptape_nodes_library.video.seedance_2_5_video_generation import (
     SEEDANCE_2_5_MODEL_ID,
     SMART_DURATION,
     TASK_CONSTRAINTS,
+    GenerationMode,
     OmniReferenceTaskType,
     Seedance25VideoGeneration,
     SeedanceTask,
 )
+
+pytestmark = pytest.mark.usefixtures("open_workflow")
 
 
 def _parameter_list_by_name(node: Seedance25VideoGeneration, parameter_name: str) -> ParameterList:
@@ -97,15 +109,10 @@ def test_frame_inputs_remain_input_only() -> None:
     ],
 )
 def test_reference_list_caps_match_seedance_2_5_limits(parameter_name: str, cap: int) -> None:
-    # ParameterList keeps its cap private, so assert it the way the editor sees it: the list accepts
-    # exactly `cap` children and refuses the next one.
     node = Seedance25VideoGeneration(name="Seedance25")
     parameter_list = _parameter_list_by_name(node, parameter_name)
-    for _ in range(cap):
-        parameter_list.add_child_parameter()
 
-    with pytest.raises(ValueError, match=f"Maximum {cap} items allowed"):
-        parameter_list.add_child_parameter()
+    assert parameter_list.max_items == cap
 
 
 def test_reference_videos_carries_upload_badge() -> None:
@@ -225,7 +232,7 @@ def test_narrowed_choices_recover_after_a_save_reload_cycle() -> None:
 
 def test_resolution_dropdown_offers_every_supported_tier() -> None:
     node = Seedance25VideoGeneration(name="Seedance25")
-    assert _option_choices(node, "resolution") == ["480p", "720p", "1080p"]
+    assert _option_choices(node, "resolution") == ["480p", "720p", "1080p", "4k"]
 
 
 @pytest.mark.parametrize("task", list(SeedanceTask))
@@ -428,14 +435,14 @@ def test_unknown_task_is_reported() -> None:
 # --- Validation: resolution ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("resolution", ["4k", "1080P", "720", "", None])
+@pytest.mark.parametrize("resolution", ["4K", "1080P", "720", "8k", "", None])
 def test_unsupported_resolution_arriving_over_a_connection_is_rejected(resolution: str | None) -> None:
     # The dropdown only offers supported tiers, but a connected value bypasses the dropdown.
     node = Seedance25VideoGeneration(name="Seedance25")
     params = node._get_parameters()
     params["resolution"] = resolution
 
-    with pytest.raises(ValueError, match="supports resolution 480p, 720p, 1080p"):
+    with pytest.raises(ValueError, match="supports resolution 480p, 720p, 1080p, 4k"):
         node._validate_parameters(params)
 
 
@@ -475,6 +482,15 @@ async def test_text_to_video_payload_carries_all_settings() -> None:
         "return_last_frame": True,
         "content": [{"type": "text", "text": "A fox runs through a forest"}],
     }
+
+
+@pytest.mark.asyncio
+async def test_4k_reaches_the_payload_verbatim() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("prompt", "A fox runs through a forest")
+    node.set_parameter_value("resolution", "4k")
+
+    assert (await node._build_payload())["resolution"] == "4k"
 
 
 @pytest.mark.asyncio
@@ -653,17 +669,19 @@ async def test_build_payload_registers_private_asset_references(monkeypatch: pyt
 
     registered: list[tuple[str, str]] = []
 
-    async def fake_create_provider_asset(self, public_url: str, asset_kind: str, headers: dict[str, str]) -> str:
+    async def fake_create_provider_asset(self, ref, public_url: str, asset_kind: str, headers: dict[str, str]) -> str:  # noqa: ANN001, ARG001
         registered.append((public_url, asset_kind))
         return "provider-asset-id"
 
-    async def fake_poll_provider_asset(self, provider_asset_id: str, headers: dict[str, str]) -> str:
+    async def fake_poll_provider_asset(
+        self, provider_asset_id: str, headers: dict[str, str]
+    ) -> seedance_common.ActiveProviderAsset:
         assert provider_asset_id == "provider-asset-id"
-        return "generated-asset-id"
+        return seedance_common.ActiveProviderAsset(asset_id="generated-asset-id", group_id=None)
 
     monkeypatch.setattr(Seedance25VideoGeneration, "_create_provider_asset", fake_create_provider_asset)
     monkeypatch.setattr(Seedance25VideoGeneration, "_poll_provider_asset", fake_poll_provider_asset)
-    monkeypatch.setattr(Seedance25VideoGeneration, "_validate_api_key", lambda self: "test-key")
+    monkeypatch.setattr(seedance_common, "require_proxy_credential", lambda _name, *, attempted: "test-key")
 
     payload = await node._build_payload()
 
@@ -721,16 +739,16 @@ def test_every_task_declares_a_value_the_provider_accepts() -> None:
 # --- Private-asset gating --------------------------------------------------------------------
 
 
-def test_private_assets_inactive_when_byok_enabled() -> None:
+def test_private_assets_active_regardless_of_byok() -> None:
     node = Seedance25VideoGeneration(name="Seedance25")
     assert node._private_assets_active() is True
 
     node.set_parameter_value("api_key_provider", True)
     assert node._is_byok_enabled() is True
-    assert node._private_assets_active() is False
+    assert node._private_assets_active() is True
 
 
-def test_byok_rejects_private_asset_reference() -> None:
+def test_byok_node_rejects_a_griptape_account_reference() -> None:
     node = Seedance25VideoGeneration(name="Seedance25")
     node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
     node.set_parameter_value("api_key_provider", True)
@@ -740,8 +758,173 @@ def test_byok_rejects_private_asset_reference() -> None:
         [create_provider_asset_reference(value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE)],
     )
 
-    with pytest.raises(ValueError, match="require Griptape authentication"):
+    with pytest.raises(ValueError, match="Turn this node.s API Key Provider"):
         node._validate_parameters(node._get_parameters())
+
+
+def test_griptape_account_node_rejects_a_byok_reference() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            create_byok_provider_asset_reference(
+                value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="Turn this node.s API Key Provider"):
+        node._validate_parameters(node._get_parameters())
+
+
+@pytest.mark.usefixtures("byteplus_asset_secrets")
+def test_byok_node_accepts_a_matching_byok_reference() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
+    node.set_parameter_value("api_key_provider", True)
+    node.set_parameter_value("auto_register", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            create_byok_provider_asset_reference(
+                value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE
+            )
+        ],
+    )
+
+    node._validate_parameters(node._get_parameters())
+
+
+@pytest.mark.usefixtures("byteplus_asset_secrets")
+def test_liveness_face_reference_requires_byok() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
+    node.set_parameter_value("api_key_provider", True)
+    node.set_parameter_value("auto_register", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            create_byok_provider_asset_reference(
+                value="https://public.example/portrait.png",
+                asset_kind=ASSET_KIND_IMAGE,
+                group_type=ASSET_GROUP_TYPE_LIVENESS_FACE,
+                group_id="grp_1",
+            )
+        ],
+    )
+
+    node._validate_parameters(node._get_parameters())
+
+
+# --- auto_register: BYOK-only visibility and the refusal when it's off ---------------------
+
+
+def test_auto_register_hidden_until_byok_is_enabled() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    auto_register = _parameter_by_name(node, "auto_register")
+    assert auto_register.ui_options.get("hide") is True
+
+    node.set_parameter_value("api_key_provider", True)
+    assert auto_register.ui_options.get("hide") is False
+
+    node.set_parameter_value("api_key_provider", False)
+    assert auto_register.ui_options.get("hide") is True
+
+
+def test_byok_refuses_an_unregistered_reference_when_auto_register_is_off() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
+    node.set_parameter_value("api_key_provider", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            create_byok_provider_asset_reference(
+                value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="Auto-Register References is off"):
+        node._validate_parameters(node._get_parameters())
+
+
+def test_byok_allows_an_already_registered_reference_when_auto_register_is_off() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
+    node.set_parameter_value("api_key_provider", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [create_registered_provider_asset_reference("asset_123", ASSET_KIND_IMAGE)],
+    )
+
+    node._validate_parameters(node._get_parameters())
+
+
+def test_griptape_account_ignores_auto_register() -> None:
+    """auto_register is BYOK-only: the Griptape account registers per run regardless of it."""
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [create_provider_asset_reference(value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE)],
+    )
+
+    node._validate_parameters(node._get_parameters())
+
+
+def test_byok_asset_credential_is_checked_before_a_run_that_will_register(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _raise(_config: object) -> str:
+        msg = "BYTEPLUS_ACCESS_KEY is not set. Add it in Settings → API Keys & Secrets, then run the node again."
+        raise ValueError(msg)
+
+    monkeypatch.setattr(seedance_common, "resolve_auth_info", _raise)
+
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
+    node.set_parameter_value("api_key_provider", True)
+    node.set_parameter_value("auto_register", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            create_byok_provider_asset_reference(
+                value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="BYTEPLUS_ACCESS_KEY is not set"):
+        node._validate_parameters(node._get_parameters())
+
+
+def test_byok_asset_credential_is_not_checked_when_nothing_needs_registering(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _raise(_config: object) -> str:
+        pytest.fail("the asset credential must not be resolved when no reference needs registering")
+
+    monkeypatch.setattr(seedance_common, "resolve_auth_info", _raise)
+
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
+    node.set_parameter_value("api_key_provider", True)
+    node.set_parameter_value("auto_register", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [create_registered_provider_asset_reference("asset_123", ASSET_KIND_IMAGE)],
+    )
+
+    node._validate_parameters(node._get_parameters())
 
 
 def test_mismatched_private_asset_kind_is_rejected() -> None:
@@ -909,3 +1092,476 @@ async def test_parse_result_skips_last_frame_when_video_is_not_hosted(monkeypatc
     assert node.parameter_output_values["video_url"] is None
     assert node.parameter_output_values["was_successful"] is False
     assert "last_frame_url" not in node.parameter_output_values
+
+
+# --- Draft and final generation ---------------------------------------------------------------
+
+
+def test_default_mode_and_visibility() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    assert node.get_parameter_value("mode") == GenerationMode.NORMAL
+    assert _option_choices(node, "mode") == [mode.value for mode in GenerationMode]
+    assert _parameter_by_name(node, "draft_task_id").ui_options.get("hide") is True
+    assert _parameter_by_name(node, "draft_task_id_output").ui_options.get("hide") is True
+    assert _parameter_by_name(node, "resolution").ui_options.get("hide", False) is False
+
+
+def test_draft_task_id_input_and_output_are_distinguishable() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    draft_input = _parameter_by_name(node, "draft_task_id")
+    draft_output = _parameter_by_name(node, "draft_task_id_output")
+    assert draft_input.ui_options["display_name"] != draft_output.ui_options["display_name"]
+    assert draft_input.ui_options["placeholder_text"]
+    assert draft_output.ui_options["placeholder_text"]
+    assert draft_input.ui_options["placeholder_text"] != draft_output.ui_options["placeholder_text"]
+
+
+@pytest.mark.parametrize("initial_setup", [False, True])
+def test_mode_visibility_and_workflow_load(initial_setup: bool) -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
+    node.set_parameter_value("mode", GenerationMode.FINAL, initial_setup=initial_setup)
+    for name in ("task", "prompt", "resolution", "ratio", "duration", "generate_audio", "reference_images"):
+        assert _parameter_by_name(node, name).ui_options.get("hide") is True
+    assert not _parameter_by_name(node, "draft_task_id").ui_options.get("hide", False)
+    for name in ("final_resolution", "output_format", "watermark", "return_last_frame"):
+        assert not _parameter_by_name(node, name).ui_options.get("hide", False)
+
+    node.set_parameter_value("mode", GenerationMode.DRAFT, initial_setup=initial_setup)
+    assert _parameter_by_name(node, "draft_task_id").ui_options.get("hide") is True
+    assert _parameter_by_name(node, "final_resolution").ui_options.get("hide") is True
+    assert _parameter_by_name(node, "resolution").ui_options.get("hide") is True
+    assert not _parameter_by_name(node, "draft_task_id_output").ui_options.get("hide", False)
+    assert not _parameter_by_name(node, "reference_images").ui_options.get("hide", False)
+
+    node.set_parameter_value("mode", GenerationMode.NORMAL, initial_setup=initial_setup)
+    assert not _parameter_by_name(node, "resolution").ui_options.get("hide", False)
+    assert _parameter_by_name(node, "final_resolution").ui_options.get("hide") is True
+
+
+@pytest.mark.asyncio
+async def test_draft_payload_forces_480p_without_changing_normal_resolution() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("resolution", "1080p")
+    node.set_parameter_value("mode", GenerationMode.DRAFT)
+    node.set_parameter_value("prompt", "A fox")
+    payload = await node._build_payload()
+    assert payload["draft"] is True
+    assert payload["resolution"] == "480p"
+    assert payload["content"] == [{"type": "text", "text": "A fox"}]
+    node.set_parameter_value("mode", GenerationMode.NORMAL)
+    assert (await node._build_payload())["resolution"] == "1080p"
+    assert "draft" not in await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_final_payload_omits_all_inherited_inputs() -> None:
+    node = _editing_node()
+    node.set_parameter_value("mode", GenerationMode.FINAL)
+    node.set_parameter_value("draft_task_id", "  cgt-draft-123  ")
+    node.set_parameter_value("output_format", "mov")
+    node.set_parameter_value("watermark", True)
+    node.set_parameter_value("return_last_frame", True)
+    node.set_parameter_value("resolution", "invalid connected value")
+    node.set_parameter_value("ratio", "invalid connected value")
+    node.set_parameter_value("duration", 99)
+    assert await node._build_payload() == {
+        "model": SEEDANCE_2_5_MODEL_ID,
+        "resolution": "1080p",
+        "content": [{"type": "draft_task", "draft_task": {"id": "cgt-draft-123"}}],
+        "output_format": "mov",
+        "watermark": True,
+        "return_last_frame": True,
+    }
+
+
+def test_final_resolution_defaults_to_1080p_and_offers_4k() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    assert node.get_parameter_value("final_resolution") == "1080p"
+    assert _option_choices(node, "final_resolution") == ["1080p", "4k"]
+
+
+@pytest.mark.asyncio
+async def test_final_4k_payload_keeps_normal_resolution() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("resolution", "720p")
+    node.set_parameter_value("mode", GenerationMode.FINAL)
+    node.set_parameter_value("draft_task_id", "cgt-draft-123")
+    node.set_parameter_value("final_resolution", "4k")
+    assert (await node._build_payload())["resolution"] == "4k"
+    node.set_parameter_value("mode", GenerationMode.NORMAL)
+    node.set_parameter_value("prompt", "A fox")
+    assert (await node._build_payload())["resolution"] == "720p"
+
+
+@pytest.mark.parametrize("final_resolution", ["480p", "720p", "4K", "", None])
+def test_unsupported_final_resolution_over_a_connection_is_rejected(final_resolution: str | None) -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("mode", GenerationMode.FINAL)
+    params = node._get_parameters()
+    params.update(draft_task_id="cgt-draft-123", final_resolution=final_resolution)
+    with pytest.raises(ValueError, match="Final supports resolution 1080p, 4k"):
+        node._validate_parameters(params)
+
+
+@pytest.mark.asyncio
+async def test_final_requires_provider_task_id() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("mode", GenerationMode.FINAL)
+    node.set_parameter_value("draft_task_id", "   ")
+    with pytest.raises(ValueError, match="completed provider Draft Task ID"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_unknown_connected_mode_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    original_get = node.get_parameter_value
+    monkeypatch.setattr(
+        node, "get_parameter_value", lambda name: "unexpected" if name == "mode" else original_get(name)
+    )
+    with pytest.raises(ValueError, match="Unknown mode"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_result_exposes_provider_id_only_for_completed_draft(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+
+    async def save_media(self, generation_id, output_param, artifact_factory, **kwargs) -> bool:
+        return True
+
+    monkeypatch.setattr(Seedance25VideoGeneration, "_save_generated_media", save_media)
+    # The result, not the current mode, identifies the generation during Refresh.
+    await node._parse_result({"draft": True, "id": "provider-draft"}, "proxy-generation")
+    assert node.parameter_output_values["draft_task_id_output"] == "provider-draft"
+    assert not _parameter_by_name(node, "draft_task_id_output").ui_options.get("hide", False)
+    await node._parse_result({"draft": False, "id": "provider-final"}, "proxy-generation-2")
+    assert node.parameter_output_values["draft_task_id_output"] == ""
+
+
+@pytest.mark.asyncio
+async def test_draft_missing_provider_id_fails_and_clears_stale_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.parameter_output_values["draft_task_id_output"] = "stale"
+
+    async def save_media(self, generation_id, output_param, artifact_factory, **kwargs) -> bool:
+        return True
+
+    monkeypatch.setattr(Seedance25VideoGeneration, "_save_generated_media", save_media)
+    await node._parse_result({"draft": True}, "proxy-generation")
+    assert node.parameter_output_values["draft_task_id_output"] == ""
+    assert node.parameter_output_values["was_successful"] is False
+
+
+def test_failure_clears_provider_task_id() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.parameter_output_values["draft_task_id_output"] = "stale"
+    node._set_safe_defaults()
+    assert node.parameter_output_values["draft_task_id_output"] == ""
+
+
+def test_validation_failure_clears_provider_task_id() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("mode", GenerationMode.FINAL)
+    node.parameter_output_values["draft_task_id_output"] = "stale"
+    assert node.validate_before_node_run()
+    assert node.parameter_output_values["draft_task_id_output"] == ""
+
+
+@pytest.mark.asyncio
+async def test_refresh_uses_original_result_not_current_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("mode", GenerationMode.FINAL)
+    node.parameter_output_values["generation_id"] = "proxy-generation"
+
+    async def fetch_result(self, generation_id):
+        assert generation_id == "proxy-generation"
+        return {"draft": True, "id": "provider-draft"}
+
+    async def save_media(self, generation_id, output_param, artifact_factory, **kwargs) -> bool:
+        return True
+
+    monkeypatch.setattr(Seedance25VideoGeneration, "_fetch_generation_result", fetch_result)
+    monkeypatch.setattr(Seedance25VideoGeneration, "_save_generated_media", save_media)
+    await node._refresh_completed("proxy-generation")
+    assert node.parameter_output_values["draft_task_id_output"] == "provider-draft"
+    assert node.parameter_output_values["generation_id"] == "proxy-generation"
+    assert node.parameter_output_values["was_successful"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("marker_fields", "generation_id", "expected"),
+    [
+        ({}, "proxy-draft", "provider-id"),
+        ({"draft": False}, "proxy-draft", ""),
+        ({"draft": None}, "proxy-draft", ""),
+        ({"draft": "true"}, "proxy-draft", ""),
+        ({}, "other-generation", ""),
+        ({"draft": True}, "other-generation", "provider-id"),
+    ],
+)
+async def test_missing_draft_marker_uses_submitted_generation_not_current_mode(
+    monkeypatch: pytest.MonkeyPatch, marker_fields: dict[str, object], generation_id: str, expected: str
+) -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node._submitted_draft_generation_id = "proxy-draft"
+    node.set_parameter_value("mode", GenerationMode.FINAL)
+
+    async def save_media(self, generation_id, output_param, artifact_factory, **kwargs) -> bool:
+        return True
+
+    monkeypatch.setattr(Seedance25VideoGeneration, "_save_generated_media", save_media)
+    result = {"id": "provider-id", **marker_fields}
+    await node._parse_result(result, generation_id)
+    assert node.parameter_output_values["draft_task_id_output"] == expected
+
+
+@pytest.mark.asyncio
+async def test_submitted_generation_tracks_payload_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+
+    node = Seedance25VideoGeneration(name="Seedance25")
+
+    async def submit(self, payload, headers, api_model_id):
+        return "proxy-draft"
+
+    monkeypatch.setattr(GriptapeProxyNode, "_submit_generation", submit)
+    await node._submit_generation({"draft": True}, {}, SEEDANCE_2_5_MODEL_ID)
+    assert node._submitted_draft_generation_id == "proxy-draft"
+    await node._submit_generation({}, {}, SEEDANCE_2_5_MODEL_ID)
+    assert node._submitted_draft_generation_id is None
+
+
+@pytest.mark.asyncio
+async def test_connected_final_mode_and_task_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    original_get = node.get_parameter_value
+    connected = {"mode": GenerationMode.FINAL, "draft_task_id": "connected-provider-id"}
+    monkeypatch.setattr(node, "get_parameter_value", lambda name: connected.get(name, original_get(name)))
+    assert (await node._build_payload())["content"] == [
+        {"type": "draft_task", "draft_task": {"id": "connected-provider-id"}}
+    ]
+
+
+# --- Reference uploads after a Draft -----------------------------------------------------------
+
+
+class _UploadRun:
+    """A faked run that uploads references, recording which uploads cleanup deleted."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path, **outcome: object) -> None:
+        self.node = Seedance25VideoGeneration(name="Seedance25")
+        self.scratch_names: list[str] = []
+        self.registration_helpers: list[PublicArtifactUrlParameter] = []
+        self.deleted: list[PublicArtifactUrlParameter] = []
+        local_clip = tmp_path / "local-clip.mp4"
+        local_clip.write_bytes(b"clip bytes")
+        portrait = tmp_path / "portrait.png"
+        portrait.write_bytes(b"portrait bytes")
+        run = self
+
+        async def process_generation(self: Seedance25VideoGeneration) -> None:
+            # A payload reference, then a private-asset registration whose URL never reaches it.
+            await self._resolve_public_url_for_media(
+                VideoUrlArtifact(str(local_clip)), artifact_type="VideoUrlArtifact"
+            )
+            if outcome.get("register_private_asset"):
+                await self._resolve_public_url_for_asset(
+                    create_provider_asset_reference(value=str(portrait), asset_kind=ASSET_KIND_IMAGE),
+                    asset_kind=ASSET_KIND_IMAGE,
+                )
+                run.registration_helpers.extend(self._registration_only_uploads)
+            run.scratch_names.extend(name for _, name in self._pending_asset_uploads)
+            if outcome.get("submitted_draft"):
+                self._submitted_draft_generation_id = "generation-id"
+            self.parameter_output_values["generation_status"] = outcome.get("status", "")
+            self.parameter_output_values["draft_task_id_output"] = outcome.get("draft_task_id", "")
+            self._draft_result_lacked_task_id = bool(outcome.get("result_lacked_task_id"))
+            if outcome.get("cancelled_by_user"):
+                # The base class's own cancel request, against a faked proxy, then the unwind.
+                await self._cancel_generation_best_effort("generation-id", {})
+                raise asyncio.CancelledError
+
+        async def adelete_uploaded_artifact(helper: PublicArtifactUrlParameter) -> None:
+            run.deleted.append(helper)
+
+        monkeypatch.setattr(GriptapeProxyNode, "_process_generation", process_generation)
+        monkeypatch.setattr(PublicArtifactUrlParameter, "adelete_uploaded_artifact", adelete_uploaded_artifact)
+
+
+@pytest.mark.asyncio
+async def test_completed_draft_keeps_its_reference_uploads(
+    upload_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    # The Final carries only the Draft's task ID and the provider can fetch the Draft's reference
+    # URLs again, so deleting them made the Final fail with InvalidParameter (#1148).
+    run = _UploadRun(monkeypatch, tmp_path, submitted_draft=True, status="COMPLETED", draft_task_id="cgt-draft")
+
+    await run.node._process_generation()
+
+    assert len(upload_env.uploaded_keys) == 1
+    assert run.deleted == []
+    # The scratch parameter still goes, so parameters don't pile up on the node across runs.
+    assert run.scratch_names
+    assert all(run.node.get_parameter_by_name(name) is None for name in run.scratch_names)
+    assert all(name not in run.node.parameter_values for name in run.scratch_names)
+
+
+@pytest.mark.asyncio
+async def test_timed_out_draft_keeps_its_reference_uploads(
+    upload_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    # Polling gave up while the provider was still rendering. Refresh can still recover the
+    # Draft's task ID, so its Final needs the references as much as a completed Draft's does.
+    run = _UploadRun(monkeypatch, tmp_path, submitted_draft=True, status="TIMED_OUT")
+
+    await run.node._process_generation()
+
+    assert len(upload_env.uploaded_keys) == 1
+    assert run.deleted == []
+
+
+@pytest.mark.asyncio
+async def test_completed_draft_whose_video_was_not_saved_keeps_its_reference_uploads(
+    upload_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    # Saving the video failed, so the run ends COMPLETED with no task ID shown. Refresh can still
+    # retrieve the result and fill the task ID in, so its Final needs the references.
+    run = _UploadRun(monkeypatch, tmp_path, submitted_draft=True, status="COMPLETED")
+
+    await run.node._process_generation()
+
+    assert len(upload_env.uploaded_keys) == 1
+    assert run.deleted == []
+
+
+@pytest.mark.parametrize(
+    ("result_json", "saved", "lacked_task_id"),
+    [
+        pytest.param({"draft": True}, True, True, id="saved-without-task-id"),
+        pytest.param({"draft": True, "id": "cgt-draft"}, True, False, id="saved-with-task-id"),
+        pytest.param({"draft": True}, False, False, id="not-saved"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_parse_result_records_a_draft_result_without_a_task_id(
+    monkeypatch: pytest.MonkeyPatch, result_json: dict[str, object], *, saved: bool, lacked_task_id: bool
+) -> None:
+    # Only a saved result that names no provider task ID marks the Draft unusable; a result that
+    # was never saved says nothing about its task ID.
+    node = Seedance25VideoGeneration(name="Seedance25")
+
+    async def save_generated_media(self, *_args: object, **_kwargs: object) -> bool:
+        return saved
+
+    monkeypatch.setattr(Seedance25VideoGeneration, "_save_generated_media", save_generated_media)
+
+    await node._parse_result(result_json, "generation-id")
+
+    assert node._draft_result_lacked_task_id is lacked_task_id
+
+
+class _CancelResponse:
+    """The proxy's answer to POST generations/<id>/cancel."""
+
+    def __init__(self, status_code: int, body: object) -> None:
+        self.status_code = status_code
+        self._body = body
+
+    @property
+    def is_success(self) -> bool:
+        return 200 <= self.status_code < 300  # noqa: PLR2004
+
+    def json(self) -> object:
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
+
+
+@pytest.mark.parametrize(
+    ("status_code", "body", "keeps_uploads"),
+    [
+        # Cancelled while queued: the proxy reports CANCELLED, nothing ran, so no Final is possible.
+        pytest.param(200, {"status": "CANCELLED"}, False, id="cancelled-before-it-ran"),
+        # Too late to cancel: the Draft runs to completion and Refresh can still pick it up.
+        pytest.param(400, {"status": "RUNNING"}, True, id="already-started"),
+        # An unreadable answer leaves the last polled status, so the uploads are kept.
+        pytest.param(200, ValueError("not JSON"), True, id="unreadable-response"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_user_cancelled_draft_keeps_uploads_only_if_it_may_still_run(
+    upload_env, monkeypatch: pytest.MonkeyPatch, tmp_path, status_code: int, body: object, *, keeps_uploads: bool
+) -> None:
+    # The cancel path records the proxy's reported status on generation_status, which is what
+    # decides whether the Draft's uploads go. Exercised through the real cancel request.
+    class FakeAsyncClient:
+        async def __aenter__(self) -> FakeAsyncClient:
+            return self
+
+        async def __aexit__(self, *_exc_info: object) -> None:
+            return None
+
+        async def post(self, *_args: object, **_kwargs: object) -> _CancelResponse:
+            return _CancelResponse(status_code, body)
+
+    monkeypatch.setattr("griptape_nodes_library.proxy.griptape_proxy_node.httpx.AsyncClient", FakeAsyncClient)
+    run = _UploadRun(monkeypatch, tmp_path, submitted_draft=True, status="RUNNING", cancelled_by_user=True)
+
+    with pytest.raises(asyncio.CancelledError):
+        await run.node._process_generation()
+
+    assert len(upload_env.uploaded_keys) == 1
+    assert len(run.deleted) == (0 if keeps_uploads else 1)
+    assert all(run.node.get_parameter_by_name(name) is None for name in run.scratch_names)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        pytest.param({"submitted_draft": True, "status": "FAILED"}, id="failed-draft"),
+        pytest.param({"submitted_draft": True, "status": "CANCELLED"}, id="cancelled-draft"),
+        pytest.param(
+            {"submitted_draft": True, "status": "COMPLETED", "result_lacked_task_id": True},
+            id="draft-result-without-task-id",
+        ),
+        pytest.param({"status": "COMPLETED"}, id="normal-run"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_run_with_no_usable_draft_deletes_its_reference_uploads(
+    upload_env, monkeypatch: pytest.MonkeyPatch, tmp_path, outcome: dict[str, object]
+) -> None:
+    run = _UploadRun(monkeypatch, tmp_path, **outcome)
+
+    await run.node._process_generation()
+
+    assert len(upload_env.uploaded_keys) == 1
+    assert len(run.deleted) == 1
+    assert all(run.node.get_parameter_by_name(name) is None for name in run.scratch_names)
+
+
+@pytest.mark.asyncio
+async def test_draft_deletes_uploads_made_only_for_private_asset_registration(
+    upload_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    # The payload sends the asset:// ID, so no Final reads the upload that fed the registration.
+    run = _UploadRun(
+        monkeypatch,
+        tmp_path,
+        submitted_draft=True,
+        status="COMPLETED",
+        draft_task_id="cgt-draft",
+        register_private_asset=True,
+    )
+    monkeypatch.setattr(Seedance25VideoGeneration, "_validate_api_key", lambda self: "test-key")
+    monkeypatch.setattr(seedance_common, "require_proxy_credential", lambda _name, *, attempted: "test-key")
+
+    await run.node._process_generation()
+
+    assert len(upload_env.uploaded_keys) == 2
+    assert len(run.registration_helpers) == 1
+    assert len(run.deleted) == 1
+    assert run.deleted[0] is run.registration_helpers[0]
+    assert run.node._registration_only_uploads == []

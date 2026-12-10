@@ -62,7 +62,7 @@ top_level_unique_values_dict = {
     ),
     "a9e76088-3628-49dd-a8f3-90770d373ac5": pickle.loads(b"\x80\x04\x89."),
     "5aeee4a2-df96-4242-a89b-212197c089df": pickle.loads(
-        b"\x80\x04\x95\x18\x00\x00\x00\x00\x00\x00\x00\x8c\x14gtc_gpt_image_1_mini\x94."
+        b"\x80\x04\x95\x0f\x00\x00\x00\x00\x00\x00\x00\x8c\x0bgpt-image-2\x94."
     ),
     "6917b7b2-3920-459c-8fea-abc6f0606377": pickle.loads(
         b"\x80\x04\x95\r\x00\x00\x00\x00\x00\x00\x00\x8c\t1024x1024\x94."
