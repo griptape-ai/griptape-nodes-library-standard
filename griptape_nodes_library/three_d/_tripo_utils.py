@@ -174,15 +174,6 @@ MODEL_VERSIONS: tuple[TripoModelVersion, ...] = (
         ),
     ),
     TripoModelVersion(
-        value="v2.5-20250123",
-        label="H2 v2.5",
-        subtitle="Standard quality (2025-01-23)",
-        endpoints=_EVERY_ENDPOINT,
-        capabilities=frozenset(
-            {TripoCapability.TEXTURE, TripoCapability.TEXTURE_ALIGNMENT, TripoCapability.NEGATIVE_PROMPT}
-        ),
-    ),
-    TripoModelVersion(
         value="v1.4-20240625",
         label="v1.4",
         subtitle="Legacy; basic parameters only (2024-06-25)",
@@ -209,14 +200,17 @@ DEFAULT_MODEL_VERSION = "v3.1-20260211"
 DEPRECATED_VERSIONS: dict[TripoEndpoint, dict[str, str]] = {
     TripoEndpoint.TEXT: {
         "Turbo-v1.0-20250506": DEFAULT_MODEL_VERSION,
-        "v2.0-20240919": "v2.5-20250123",
+        "v2.0-20240919": DEFAULT_MODEL_VERSION,
+        "v2.5-20250123": DEFAULT_MODEL_VERSION,
     },
     TripoEndpoint.IMAGE: {
         "Turbo-v1.0-20250506": DEFAULT_MODEL_VERSION,
-        "v2.0-20240919": "v2.5-20250123",
+        "v2.0-20240919": DEFAULT_MODEL_VERSION,
+        "v2.5-20250123": DEFAULT_MODEL_VERSION,
     },
     TripoEndpoint.MULTIVIEW: {
-        "v2.0-20240919": "v2.5-20250123",
+        "v2.0-20240919": DEFAULT_MODEL_VERSION,
+        "v2.5-20250123": DEFAULT_MODEL_VERSION,
         "v1.4-20240625": DEFAULT_MODEL_VERSION,
     },
 }

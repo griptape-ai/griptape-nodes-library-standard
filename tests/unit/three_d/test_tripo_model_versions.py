@@ -49,7 +49,6 @@ LIVE_VERSIONS: dict[TripoEndpoint, list[str]] = {
         "P1-20260311",
         "v3.1-20260211",
         "v3.0-20250812",
-        "v2.5-20250123",
         "v1.4-20240625",
     ],
     TripoEndpoint.IMAGE: [
@@ -57,7 +56,6 @@ LIVE_VERSIONS: dict[TripoEndpoint, list[str]] = {
         "P1-20260311",
         "v3.1-20260211",
         "v3.0-20250812",
-        "v2.5-20250123",
         "v1.4-20240625",
     ],
     TripoEndpoint.MULTIVIEW: [
@@ -65,15 +63,26 @@ LIVE_VERSIONS: dict[TripoEndpoint, list[str]] = {
         "P1-20260311",
         "v3.1-20260211",
         "v3.0-20250812",
-        "v2.5-20250123",
     ],
 }
 
 # Deprecated by Tripo (code 2015), with the live version a stored value becomes.
 DEPRECATED_VERSIONS: dict[TripoEndpoint, dict[str, str]] = {
-    TripoEndpoint.TEXT: {"Turbo-v1.0-20250506": "v3.1-20260211", "v2.0-20240919": "v2.5-20250123"},
-    TripoEndpoint.IMAGE: {"Turbo-v1.0-20250506": "v3.1-20260211", "v2.0-20240919": "v2.5-20250123"},
-    TripoEndpoint.MULTIVIEW: {"v2.0-20240919": "v2.5-20250123", "v1.4-20240625": "v3.1-20260211"},
+    TripoEndpoint.TEXT: {
+        "Turbo-v1.0-20250506": "v3.1-20260211",
+        "v2.0-20240919": "v3.1-20260211",
+        "v2.5-20250123": "v3.1-20260211",
+    },
+    TripoEndpoint.IMAGE: {
+        "Turbo-v1.0-20250506": "v3.1-20260211",
+        "v2.0-20240919": "v3.1-20260211",
+        "v2.5-20250123": "v3.1-20260211",
+    },
+    TripoEndpoint.MULTIVIEW: {
+        "v2.0-20240919": "v3.1-20260211",
+        "v2.5-20250123": "v3.1-20260211",
+        "v1.4-20240625": "v3.1-20260211",
+    },
 }
 
 NODE_CLASSES: dict[TripoEndpoint, Any] = {
@@ -218,7 +227,7 @@ def test_a_replacement_that_is_not_offered_raises_at_construction(monkeypatch: p
 
 def test_a_deprecated_key_that_is_still_offered_raises_at_construction(monkeypatch: pytest.MonkeyPatch) -> None:
     """A version cannot be both migrated away from and offered as a fresh choice."""
-    monkeypatch.setitem(REGISTRY_DEPRECATED_VERSIONS, TripoEndpoint.IMAGE, {"v2.5-20250123": "v3.1-20260211"})
+    monkeypatch.setitem(REGISTRY_DEPRECATED_VERSIONS, TripoEndpoint.IMAGE, {"v3.0-20250812": "v3.1-20260211"})
 
     with pytest.raises(ValueError, match="already a current choice"):
         TripoImageTo3DGeneration(name="TripoImage")
@@ -230,7 +239,6 @@ def test_geometry_quality_is_gated_to_the_h3_line() -> None:
         assert supports(endpoint, "v3.1-20260211", TripoCapability.GEOMETRY_QUALITY)
         assert supports(endpoint, "v3.0-20250812", TripoCapability.GEOMETRY_QUALITY)
         assert not supports(endpoint, "P1-20260311", TripoCapability.GEOMETRY_QUALITY)
-        assert not supports(endpoint, "v2.5-20250123", TripoCapability.GEOMETRY_QUALITY)
 
 
 def test_capabilities_need_both_a_model_and_an_endpoint_that_has_them() -> None:

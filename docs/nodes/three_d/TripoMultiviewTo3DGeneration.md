@@ -28,7 +28,7 @@ Optional views. You need at least two in total, counting the front. Connect each
 
 ### model_version
 
-Which Tripo model to use. The node shows only the options that version supports and hides the rest. The multiview node offers P2, P1, H3 v3.1 (default), H3 v3.0 and H2 v2.5. The legacy v1.4 is not available here.
+Which Tripo model to use. The node shows only the options that version supports and hides the rest. The multiview node offers P2, P1, H3 v3.1 (default) and H3 v3.0. The legacy v1.4 is not available here.
 
 Which versions offer each option:
 
