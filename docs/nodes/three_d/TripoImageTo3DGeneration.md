@@ -32,7 +32,6 @@ Which Tripo model to use. The node shows only the options that version supports 
 | P1 | Premium. Low-poly with stable topology. |
 | H3 v3.1 (default) | High detail with geometry control. |
 | H3 v3.0 | High detail with geometry control. |
-| H2 v2.5 | Standard quality. |
 | v1.4 | Legacy. Basic parameters only, with no texture options. |
 
 Which versions offer each option:

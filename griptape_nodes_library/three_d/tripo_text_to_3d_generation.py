@@ -47,7 +47,7 @@ class TripoTextTo3DGeneration(GriptapeProxyNode):
     Inputs:
         - prompt (str): Text description of the 3D model to generate
         - negative_prompt (str): Optional negative prompt
-        - model_version (str): Tripo model version (e.g. v2.5-20250123, P1-20260311)
+        - model_version (str): Tripo model version (e.g. v3.1-20260211, P1-20260311)
         - texture (bool): Whether to generate textures (default True)
         - pbr (bool): Whether to produce a PBR material (default True)
         - texture_quality (str): "standard" or "detailed" (HD)
