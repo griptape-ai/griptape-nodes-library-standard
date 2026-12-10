@@ -10,6 +10,128 @@ the `library_version` in `griptape_nodes_library.json`.
 
 <!-- Entries go in changelog.d/, one file each. See changelog.d/README.md. -->
 
+## [0.93.0] - 2026-12-10
+
+### Added
+
+- `Agent` and `Griptape Cloud Prompt` offer Amazon Ergo 1.0 through Griptape Cloud.
+- `Display` shows any input and picks the viewer from what is connected: image, video, audio, 3D,
+  dictionary, text, or a list. Lists appear as a thumbnail grid with the column count and
+  fullscreen controls of `Select From Grid`. A list that contains lists shows each inner item as its
+  own cell, and a `Flatten` checkbox in the toolbar turns that off to show each inner list as one
+  card. Other types show as JSON. When an image, video, 3D model or text arrives, the node resizes to fit
+  it, the way a dropped file does. It passes the value through on its output.
+- Math Expression can output `bool`, so comparisons like `a > b` give true or false, and it has
+  execution in/out pins for use in control flow.
+  [#938](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/938)
+- New `ModelArk Asset Library` node browses, previews and deletes the private assets in your own
+  ModelArk account, including ones made in the ModelArk console. Pick one to feed it straight into
+  `Seedance 2.0 Video Generation` or `Seedance 2.5 Video Generation` without re-registering it.
+- `Google Nano Banana Image Generation` offers Nano Banana 2.1 (`gemini-nano-banana-2.1`) as a
+  `model`, with 1K, 2K and 4K sizes, the 1:4, 4:1, 1:8 and 8:1 aspect ratios, and Google Image
+  Search grounding.
+  [#929](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/929)
+- `Seedance 2.0 Video Generation` and `Seedance 2.5 Video Generation` get an **Auto-Register
+  References** setting, shown when **API Key Provider** is on. Off (default), a private-asset
+  reference must already be registered in your ModelArk account or the run stops before it starts.
+  On, the node registers it for you, adding a new asset on every run.
+- `Seedance Human Reference Asset` gets an **API Key Provider** toggle that registers the media in
+  your own ModelArk account and outputs the registered asset. Re-running with the same media and
+  settings reuses it. `Seedance 2.0 Video Generation` and `Seedance 2.5 Video Generation` accept
+  these references when their **API Key Provider** setting matches.
+- `Select From Grid` and `Display` have a copy button in the grid toolbar that copies the items as
+  text, one per line, or only the selected items when there is a selection. In the `List` layout
+  each row also has its own copy button on hover.
+- `Select From Grid` has a `List` layout next to `Grid` and `Masonry`, which shows one line of text
+  per item: the path for images, video and audio, the JSON for a dictionary, and the text itself
+  for strings. `Display` uses the same widget for lists.
+
+### Changed
+
+- `Agent`, `Griptape Cloud Prompt`, `Describe Image`, and `MCP Task` default to Claude Haiku 5.5.
+  `MCP Task` now offers it too. A node already saved keeps its model. `Transcribe Audio` with no
+  agent connected hands its output agent the default model when it runs, so a saved workflow that
+  feeds that agent onward moves from Claude Sonnet 5 to Claude Haiku 5.5.
+- The library now requires Griptape Nodes engine 0.114.1 or later.
+- **API Key Provider** on Seedance and Seedream nodes now reads "BytePlus ModelArk" instead of
+  "ByteDance Seed", and links to the ModelArk API key page. `SEED_API_KEY` is unchanged.
+
+### Deprecated
+
+- Kling Video Extension is deprecated. Kling no longer serves video extension through Griptape
+  Cloud, so the node can no longer run. Saved workflows that use it still load; to extend a clip,
+  use LTX Video Extend, or Kling Omni Video Generation with the clip as a reference video.
+
+### Removed
+
+- OpenAI Prompt's declared models no longer include `o3`, `o4-mini`, `o3-mini` or `o1`, which
+  OpenAI no longer serves.
+- Agent, Griptape Cloud Prompt, Describe Image and MCP Task no longer offer `o4-mini`,
+  `gpt-5.2-chat` or `gemini-3.5-flash`, which Griptape Cloud no longer serves. Saved workflows
+  that use them load as `gpt-5-mini`, `gpt-5.2` and `gemini-3.6-flash`.
+- Agent, Griptape Cloud Prompt and Describe Image no longer offer `o3`, `o3-mini` or `o1`, which
+  Griptape Cloud no longer serves. Saved workflows that use `o3` or `o1` load as `gpt-5`, and
+  `o3-mini` loads as `gpt-5-mini`. Requires engine 0.114.1.
+- OpenAI Image Generation, Generate Image and Griptape Cloud Image no longer offer GPT Image 1,
+  GPT Image 1 Mini or GPT Image 1.5, which are retired and failed with a 404. Saved workflows that
+  used one load on `gpt-image-2`, and a saved `transparent` background loads as `auto`. Generate
+  Image and Griptape Cloud Image now default to `gpt-image-2`.
+  [#1139](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1139)
+- Kling Text to Video Generation loads a saved `kling-v1` as `kling-v2-6`.
+- `Tripo Text to 3D`, `Tripo Image to 3D` and `Tripo Multiview to 3D` no longer offer H2 v2.5, which
+  Tripo has retired. A saved workflow set to H2 v2.5 or v2.0 now loads on H3 v3.1 instead of failing.
+
+### Fixed
+
+- **Breaking:** `Load Image`, `Load Video`, `Load Audio` and `Load 3D` keep macros such as `{outputs}`
+  in their **File Path or URL** output after a run, so a saved workflow no longer stores an absolute
+  path. Nodes wired to **File Path or URL** now receive the macro, including any workflow variables in
+  it, instead of the absolute path. If one needs the absolute path, put `Resolve Macro Path` in
+  between. Changing a variable used in the path no longer re-runs the loader on its own.
+  [#704](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/704)
+- **Breaking:** Open Ai Prompt offers a fixed `model` list, so it can be added and saved workflows
+  load without a working OpenAI key or network. A saved workflow whose model isn't on the list
+  keeps it, and the run fails before it starts with an error naming that model; pick a model from
+  the list to fix it. Models your license does not permit are flagged, and the run fails if one is
+  selected. Requires engine 0.114.0.
+  [#529](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/529)
+- Anthropic Prompt no longer fails with a `top_p` error on Claude models such as Sonnet 4.6 and
+  Haiku 4.5.
+  [#1171](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1171)
+- Create Dictionary's `keys` input accepts plain list outputs, such as those from Split Text and
+  Create List.
+  [#1175](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1175)
+- The `Fill in the Story` template runs to completion: its `Execute Python` node assigns `result`.
+  [#1153](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1153)
+- Load Text run with no `path`, for example when an upstream node outputs nothing, fails with an
+  error saying no file path was provided, instead of `'NoneType' object is not subscriptable`.
+  [#977](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/977)
+- LTX Video Alpha Generation checks the frame limit for the video's resolution (3,072 frames up to
+  1080p, 2,800 up to 1440p, 720 above that) and a minimum of 1 fps, so clips LTX would reject fail
+  before upload. Its price hint now shows LTX's current rates, and it reads only the
+  `matte_video_url` and `cutout_video_url` result fields.
+  [#1178](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1178)
+- `LTX Image to Video Generation` uploads `Input Image` and `Last Frame Image` to Griptape Cloud
+  so LTX fetches them by URL, and no longer fails during polling on images over LTX's 7 MB inline
+  limit. Images over 15 MB, or not PNG, JPEG or WEBP, are rejected before submitting, as is an image
+  over 7 MB when the upload can't run.
+  [#1010](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1010)
+- Agent and Describe Image drop every connection the new output type can't feed when the output
+  switches between text and JSON, rather than leaving some of them connected.
+  [#939](https://github.com/griptape-ai/griptape-nodes-library-standard/pull/939)
+- Rename File and Move Files with `overwrite` on no longer delete the existing destination before
+  the move. If the move fails, the destination is left as it was. Move Files' description no longer
+  says it copies and deletes, and its always-empty `copied_paths` output is gone; use `moved_paths`.
+  A saved workflow that connected `copied_paths` loses that connection when it opens.
+  [#1031](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1031)
+- Seedance 2.5 Video Generation renders a Final from a Draft whose reference media was uploaded from
+  a local file. The Draft deleted those uploads when it finished, so some of its Finals failed with
+  `InvalidParameter: Bad Request`. A Draft that does not fail now keeps them in your Griptape Cloud
+  bucket, including one recovered with Refresh after it timed out.
+  [#1148](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1148)
+- `Select From Grid` shows an item that is itself a list as one line of JSON, with images, video and
+  audio shown as their paths, instead of the Python representation of the artifacts.
+
 ## [0.92.1] - 2026-12-02
 
 ### Added
@@ -537,7 +659,8 @@ the `library_version` in `griptape_nodes_library.json`.
   old look.
   [#888](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/888)
 
-[Unreleased]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.92.1...HEAD
+[Unreleased]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.93.0...HEAD
+[0.93.0]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.92.1...v0.93.0
 [0.92.1]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.92.0...v0.92.1
 [0.92.0]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.91.1...v0.92.0
 [0.91.1]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.91.0...v0.91.1
