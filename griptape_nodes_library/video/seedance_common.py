@@ -23,12 +23,13 @@ from abc import ABC
 from collections.abc import Iterable
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urljoin, urlparse
 from uuid import uuid4
 
 import httpx
 from griptape_nodes.exe_types.core_types import NodeError, Parameter, ParameterMode
+from griptape_nodes.exe_types.node_types import BaseNode
 from griptape_nodes.exe_types.param_components.artifact_url.public_artifact_url_parameter import (
     PublicArtifactUrlParameter,
 )
@@ -38,11 +39,19 @@ from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 from PIL import Image, ImageOps
 
 from griptape_nodes_library.assets import (
+    ASSET_GROUP_TYPE_AIGC,
     ASSET_KIND_AUDIO,
     ASSET_KIND_IMAGE,
     ASSET_KIND_VIDEO,
+    get_provider_asset_byok,
+    get_provider_asset_group,
     get_provider_asset_kind,
+    get_provider_asset_moderation,
+    get_provider_asset_name,
+    get_provider_asset_project,
     get_provider_asset_value,
+    get_registered_asset_id,
+    is_provider_asset_reference,
 )
 from griptape_nodes_library.media import (
     coerce_media_url_or_data_uri,
@@ -51,6 +60,9 @@ from griptape_nodes_library.media import (
 )
 from griptape_nodes_library.media.public_urls import adelete_uploaded_artifacts
 from griptape_nodes_library.proxy import GriptapeProxyNode
+from griptape_nodes_library.proxy.griptape_proxy_node import extract_proxy_error_message, require_proxy_credential
+from griptape_nodes_library.proxy.proxy_api_key_providers import BYTEPLUS_MODELARK_ASSETS
+from griptape_nodes_library.proxy.proxy_auth_provider_parameter import resolve_auth_info
 from griptape_nodes_library.utils.griptape_cloud_headers import build_griptape_cloud_headers_async
 from griptape_nodes_library.utils.node_error_utils import (
     FieldValue,
@@ -69,30 +81,47 @@ __all__ = [
     "ASSET_STATUS_ACTIVE",
     "ASSET_STATUS_DELETED",
     "ASSET_STATUS_FAILED",
+    "ActiveProviderAsset",
+    "AUTO_REGISTER_PARAMETER",
+    "AUTO_REGISTER_TOOLTIP",
     "SEEDANCE_AUDIO_SUBTYPE_ALIASES",
     "SEEDANCE_MAX_IMAGE_DIMENSION_PX",
+    "PrivateAssetRegistrationMixin",
     "SeedanceProxyNode",
     "coerce_video_url",
     "downscale_oversized_image_data_uri",
     "downscale_oversized_image_file",
     "normalize_audio_data_uri_subtype",
     "parse_provider_response",
+    "seedance_error_message",
     "summarize_media_input",
 ]
 
-# Provider-asset (private asset) registration via the GTC proxy. Gated to Griptape auth (not BYOK).
+# Provider-asset (private asset) registration via the GTC proxy, for the Griptape account and,
+# under BYOK, the customer's own ModelArk account.
 ASSET_PROVIDER = "byteplus_ark"
 ASSET_POLL_INTERVAL = 3  # seconds
 ASSET_MAX_ATTEMPTS = 60  # ~3 min cap, independent of the generation timeout
 ASSET_STATUS_ACTIVE = "ACTIVE"
 ASSET_STATUS_FAILED = "FAILED"
 ASSET_STATUS_DELETED = "DELETED"
-# Skip provider-side moderation on private-asset ingestion (content is already moderated upstream).
+# Griptape-account moderation: content is already moderated upstream, so provider-side moderation
+# is skipped. BYOK registrations send the reference's own moderation strategy instead.
 ASSET_MODERATION = {"Strategy": "Skip"}
 # BytePlus moderation still rejects some inputs at registration, with a code like
 # `InputImageSensitiveContentDetected.PolicyViolation`. The middle word names the media kind.
 _MODERATION_CODE = re.compile(r"^Input(Image|Video|Audio)SensitiveContentDetected\b")
 _PROVIDER_REQUEST_ID = re.compile(r"\s*Request ID:\s*(\S+?)\.?\s*$")
+
+# BYOK-only: whether to register a not-yet-registered reference automatically at generation time.
+# Hidden and ignored on the Griptape account, where registration always happens per run.
+AUTO_REGISTER_PARAMETER = "auto_register"
+AUTO_REGISTER_TOOLTIP = (
+    "Register a connected private-asset reference that isn't registered yet. Each run adds a new "
+    "asset to your ModelArk account. A Seedance Human Reference Asset node with its API Key "
+    "Provider on registers once when it runs and outputs a registered reference, as does an "
+    "asset picked in the ModelArk Asset Library, so neither needs this."
+)
 
 # Artifact type name to wrap each asset kind in when uploading it for a public URL.
 _ASSET_KIND_ARTIFACT_TYPES = {
@@ -137,6 +166,13 @@ def normalize_audio_data_uri_subtype(data_uri: str) -> str:
     if normalized_subtype is None or normalized_subtype == subtype:
         return data_uri
     return f"{prefix}{normalized_subtype};{rest}"
+
+
+class ActiveProviderAsset(NamedTuple):
+    """A provider private asset that reached ACTIVE: its asset id and the group it landed in."""
+
+    asset_id: str
+    group_id: str | None
 
 
 class DownscaledImage(NamedTuple):
@@ -269,6 +305,23 @@ def parse_provider_response(provider_response: Any) -> dict[str, Any] | None:
     return None
 
 
+def seedance_error_message(response_json: dict[str, Any]) -> str:
+    """Surface the BytePlus error object, which the proxy nests under provider_response."""
+    if not response_json:
+        return extract_proxy_error_message(response_json)
+
+    parsed_provider_response = parse_provider_response(response_json.get("provider_response"))
+    if parsed_provider_response:
+        provider_error = parsed_provider_response.get("error")
+        if provider_error:
+            # The caller attaches the full response, so the code and type stay visible there.
+            if isinstance(provider_error, dict):
+                return str(provider_error.get("message") or provider_error.get("code") or "")
+            return str(provider_error)
+
+    return extract_proxy_error_message(response_json)
+
+
 def summarize_media_input(val: Any) -> str:
     """Describe a media input's shape for logs without dumping base64 payloads."""
     if val is None:
@@ -334,12 +387,21 @@ def provider_asset_failure(
     return msg, fields
 
 
-class SeedanceProxyNode(GriptapeProxyNode, ABC):
-    """Base class for Seedance video generation nodes.
+class PrivateAssetRegistrationMixin(BaseNode):
+    """Registers a provider-asset reference's media as a provider private asset via the GTC proxy.
 
-    Provides the media preparation and private-asset registration that every Seedance node
-    needs; subclasses own their parameters, validation, and payload shape.
+    Shared by the Seedance generation nodes (registering at generation time) and the Seedance
+    Human Reference Asset node (registering once, under BYOK). The host node supplies the proxy
+    base URL, the proxy API key secret name, the account choice, and logging, typed below.
     """
+
+    if TYPE_CHECKING:
+        _proxy_base: str
+        API_KEY_NAME: str
+
+        def _is_byok_enabled(self) -> bool: ...
+
+        def _log(self, message: str) -> None: ...
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -352,6 +414,329 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
         # The subset of those uploads made only to feed CreateProviderAsset. The payload carries
         # the asset:// ID instead of their URL, so nothing reads them once registration is done.
         self._registration_only_uploads: list[PublicArtifactUrlParameter] = []
+
+    async def _register_provider_asset(self, ref: Any, *, asset_kind: str, label: str) -> ActiveProviderAsset:
+        """Register the reference's media as a provider private asset and wait for it to be ACTIVE.
+
+        Obtains a public URL for the media, registers it via the proxy -- under BYOK, with the
+        customer's AK/SK in the asset routes' auth header -- and polls until ACTIVE. `label` names
+        the input being registered (e.g. "reference image 2") in a failure.
+        """
+        public_url = await self._resolve_public_url_for_asset(ref, asset_kind=asset_kind)
+        api_key = require_proxy_credential(self.API_KEY_NAME, attempted=f"register {self.name}'s asset")
+        create_headers = await build_griptape_cloud_headers_async(api_key, attribution=True)
+        # Built separately rather than reused: the status poll spends nothing, so it has nothing
+        # to attribute. Free to build -- `attribution=False` skips the engine round trip.
+        poll_headers = await build_griptape_cloud_headers_async(api_key, attribution=False)
+        if self._is_byok_enabled():
+            # Asset routes take the customer's AK/SK, not the API key the generation route sends
+            # (resolve_auth_info raises with a settings link if either secret is unset).
+            asset_auth_info = resolve_auth_info(BYTEPLUS_MODELARK_ASSETS)
+            create_headers["X-GTC-PROXY-AUTH-INFO"] = asset_auth_info
+            poll_headers["X-GTC-PROXY-AUTH-INFO"] = asset_auth_info
+
+        provider_asset_id = await self._create_provider_asset(ref, public_url, asset_kind, create_headers)
+        return await self._poll_provider_asset(provider_asset_id, poll_headers, label=label)
+
+    async def _resolve_public_url_for_asset(self, ref: Any, *, asset_kind: str) -> str:
+        """Return a publicly fetchable URL for the reference's media.
+
+        CreateProviderAsset requires a fetchable URL, so data URIs / unresolvable inputs raise.
+        """
+        media_value = get_provider_asset_value(ref)
+        if not media_value:
+            msg = "The private-asset reference has no media to register. Connect media to the Seedance Human Reference Asset."
+            raise ValueError(msg)
+
+        public_url = await self._resolve_public_url_for_media(
+            media_value, artifact_type=_ASSET_KIND_ARTIFACT_TYPES[asset_kind], registration_only=True
+        )
+        if not is_publicly_reachable_url(public_url):
+            msg = (
+                f"Could not get a public URL for the {asset_kind} private asset. "
+                "Provider asset registration requires a publicly fetchable URL (data URIs are not supported)."
+            )
+            raise RuntimeError(msg)
+        return public_url
+
+    def _local_path_for_static_server_url(self, url: str) -> str | None:
+        """Map one of our own static-server URLs back to the file on disk, or None if it isn't one.
+
+        Mirrors StaticServerFileDriver._resolve_to_local_path, which does the same thing for the
+        `localhost` spelling only: take the path after `/workspace/` and anchor it to the workspace
+        directory. Query parameters are stripped because the static server appends a cachebuster.
+
+        Returns None unless the result is a file on this machine, so a static server running on a
+        different host degrades to base64 rather than uploading whatever the path happens to hit.
+        """
+        path = urlparse(url.split("?", maxsplit=1)[0]).path
+        if "/workspace/" not in path:
+            return None
+        workspace_relative = path.split("/workspace/", 1)[1]
+        if not workspace_relative:
+            return None
+        # A request, not GriptapeNodes.ConfigManager(), so this resolves correctly from a worker process.
+        workspace_result = GriptapeNodes.handle_request(GetWorkspaceRequest(broadcast_result=False))
+        if not isinstance(workspace_result, GetWorkspaceResultSuccess):
+            return None
+        candidate = Path(workspace_result.workspace_path) / workspace_relative
+        return str(candidate) if candidate.is_file() else None
+
+    async def _resolve_public_url_for_media(
+        self, media_value: Any, *, artifact_type: str, registration_only: bool = False
+    ) -> str:
+        """Upload media to GTC static storage through a transient parameter and return its URL.
+
+        A URL the provider can already fetch passes through untouched, per
+        is_publicly_reachable_url. The static server's own address does not qualify, whether it is
+        spelled localhost, a loopback or LAN IP, or a container name, so it uploads like any local
+        path. PublicArtifactUrlParameter binds to a named parameter, so a hidden scratch parameter
+        is created per call and torn down together with the upload by _cleanup_pending_asset_uploads.
+
+        `registration_only` marks an upload whose URL only feeds CreateProviderAsset and never
+        reaches the generation payload, so cleanup deletes it even when it keeps the others.
+
+        Raises if the upload did not happen, rather than returning a URL the provider cannot fetch.
+        Callers that can inline instead catch this and fall back to base64; the private-asset path,
+        which has no fallback, surfaces it.
+        """
+        # Media reaches this node as a URL string, an artifact, or a serialized artifact dict, and
+        # any of the three can already carry a public URL that needs no upload.
+        if isinstance(media_value, dict):
+            url = media_value.get("value")
+        else:
+            url = getattr(media_value, "value", media_value)
+        if not isinstance(url, str) or not url:
+            msg = f"Could not get a public URL for a {type(media_value).__name__} value: it has no media path or URL."
+            raise ValueError(msg)
+        if is_publicly_reachable_url(url):
+            return url
+
+        # A URL naming our own static server is uploaded by nobody as it stands: the engine's
+        # StaticServerFileDriver only recognizes one spelled `localhost`
+        # (static_server_file_driver.py:42), and PublicArtifactUrlParameter only uploads a value
+        # that is not an http(s) URL at all. Handing over the file it resolves to is what gets it
+        # uploaded rather than inlined, which is the whole point of this path for a static server
+        # reached by LAN IP or container name. Falls back to the URL when it resolves to nothing on
+        # this machine -- the file may well live on another host -- and the guard below catches it.
+        upload_value = self._local_path_for_static_server_url(url) or url
+
+        # Adding this scratch parameter during aprocess trips the strict-mode
+        # "parameter-mutation-during-aprocess" warning. That is expected and harmless here: the
+        # parameter is a transient, worker-local helper that only exists to feed the upload
+        # (PublicArtifactUrlParameter reads its value locally) and is removed before the run ends,
+        # so there is nothing for the orchestrator to stay in sync with.
+        scratch_name = f"_asset_upload_{uuid4().hex}"
+        helper = PublicArtifactUrlParameter(
+            node=self,
+            artifact_url_parameter=Parameter(
+                name=scratch_name,
+                input_types=[artifact_type],
+                type=artifact_type,
+                default_value="",
+                tooltip="",
+                allowed_modes={ParameterMode.PROPERTY},
+                hide=True,
+                hide_property=True,
+            ),
+        )
+        helper.add_input_parameters()
+        self._pending_asset_uploads.append((helper, scratch_name))
+        if registration_only:
+            self._registration_only_uploads.append(helper)
+        self.set_parameter_value(scratch_name, upload_value)
+
+        public_url = await helper.aget_public_url_for_parameter()
+
+        # The engine's upload opens with its own "is this already public?" test, and in
+        # engine 0.96.0 that test is the weak substring form this module no longer uses
+        # (public_artifact_url_parameter.py:172). So for a URL it considers public but we do not --
+        # a LAN IP, a container name, plain http on a non-routable host -- it returns the value
+        # unchanged and uploads nothing, and the truthy return would otherwise read as success.
+        # gtc_file_path is the engine's own record of having uploaded (delete_uploaded_artifact
+        # keys off it), and it stays None on that pass-through, so it is what distinguishes the two.
+        if helper.gtc_file_path is None:
+            msg = (
+                f"{url} was not uploaded. The engine treated it as already public "
+                "and returned it unchanged, but the provider cannot fetch it."
+            )
+            raise RuntimeError(msg)
+
+        return public_url
+
+    def _create_provider_asset_payload(self, ref: Any, public_url: str, asset_kind: str) -> dict[str, Any]:
+        """The POST proxy/v2/assets body, per the account this registration uses.
+
+        `group_type`/`group_id`/`name`/`project_name` are top-level body fields, not inside
+        `provider_body` -- `provider_body` only ever carries `asset_type` and `moderation`, and
+        the cloud's `provider_body` allowlist silently drops any other key it is given. The
+        Griptape-account shape is unchanged from before BYOK existed (AIGC, moderation Skip, no
+        top-level extras at all: the cloud 400s on `group_id`/`project_name` without BYOK). BYOK
+        sends the reference's own group/name/moderation/project instead.
+        """
+        if not self._is_byok_enabled():
+            return {
+                "url": public_url,
+                "provider": ASSET_PROVIDER,
+                "provider_body": {"asset_type": asset_kind, "moderation": ASSET_MODERATION},
+            }
+
+        group_id, group_type = get_provider_asset_group(ref)
+        payload: dict[str, Any] = {
+            "url": public_url,
+            "provider": ASSET_PROVIDER,
+            "provider_body": {
+                "asset_type": asset_kind,
+                "moderation": {"Strategy": get_provider_asset_moderation(ref)},
+            },
+            "group_type": group_type or ASSET_GROUP_TYPE_AIGC,
+            "project_name": get_provider_asset_project(ref),
+        }
+        if group_id:
+            payload["group_id"] = group_id
+        asset_name = get_provider_asset_name(ref)
+        if asset_name:
+            payload["name"] = asset_name
+        return payload
+
+    async def _create_provider_asset(self, ref: Any, public_url: str, asset_kind: str, headers: dict[str, str]) -> str:
+        """POST proxy/v2/assets; return the provider asset id to poll to ACTIVE.
+
+        Args:
+            ref: The private-asset reference being registered. Under BYOK its group/name/
+                moderation/project ride along in the payload; the Griptape-account path keeps its
+                fixed shape (AIGC, moderation Skip) unchanged.
+            public_url: Publicly fetchable URL the provider will pull the media from.
+            asset_kind: The provider's asset type for the reference being registered.
+            headers: Headers for the registering POST -- attributed; this is the billable call.
+        """
+        create_url = urljoin(self._proxy_base, "assets")
+        payload = self._create_provider_asset_payload(ref, public_url, asset_kind)
+        self._log(f"{self.name} registering {asset_kind} private asset via {create_url}")
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(create_url, json=payload, headers=headers, timeout=60)
+                response.raise_for_status()
+                response_json = response.json()
+        except httpx.HTTPStatusError as e:
+            body = GriptapeProxyNode._json_or_none(e.response)
+            reason = seedance_error_message(body) if isinstance(body, dict) else e.response.text.strip()
+            msg = f"Could not register the {asset_kind} private asset"
+            msg = f"{msg}: {reason}" if reason else f"{msg}. Griptape Cloud refused the request."
+            raise NodeError(
+                msg,
+                fields=error_fields(
+                    status_code=e.response.status_code, request_id=request_id_from_headers(e.response.headers)
+                ),
+                response=error_response(body),
+            ) from e
+        except Exception as e:
+            msg = f"Could not reach Griptape Cloud to register the {asset_kind} private asset: {e}"
+            raise RuntimeError(msg) from e
+
+        provider_asset_id = response_json.get("provider_asset_id")
+        if not provider_asset_id:
+            msg = f"Griptape Cloud registered the {asset_kind} private asset but returned no provider_asset_id."
+            raise NodeError(msg, response=error_response(response_json))
+        return str(provider_asset_id)
+
+    async def _poll_provider_asset(
+        self, provider_asset_id: str, headers: dict[str, str], *, label: str
+    ) -> ActiveProviderAsset:
+        """Poll GET proxy/v2/assets/<id> until ACTIVE; return the asset id and its group.
+
+        Transient errors (a network blip, a 5xx, or the eventual-consistency 404 right after the
+        asset id is minted) are logged and retried until attempts are exhausted, mirroring the
+        base class's generation poll. Only a terminal status (FAILED/DELETED) fails immediately.
+
+        Args:
+            provider_asset_id: The provider asset id returned by the registering POST.
+            headers: HTTP headers including Authorization, built with `attribution=False` --
+                these GETs cost nothing, and the POST that preceded them already attributed
+                the registration.
+            label: The input being registered (e.g. "reference image 2"), named in a failure.
+        """
+        get_url = urljoin(self._proxy_base, f"assets/{provider_asset_id}")
+        async with httpx.AsyncClient() as client:
+            for attempt in range(ASSET_MAX_ATTEMPTS):
+                try:
+                    response = await client.get(get_url, headers=headers, timeout=60)
+                    response.raise_for_status()
+                    result_json = response.json()
+                except Exception as e:
+                    # Transient — log and retry rather than aborting an otherwise-successful run.
+                    self._log(
+                        f"{self.name} error polling private asset {provider_asset_id} (attempt {attempt + 1}): {e}"
+                    )
+                    await asyncio.sleep(ASSET_POLL_INTERVAL)
+                    continue
+
+                status = result_json.get("status", "unknown")
+                self._log(f"{self.name} private asset {provider_asset_id} status: {status} (attempt {attempt + 1})")
+
+                if status == ASSET_STATUS_ACTIVE:
+                    asset_id = result_json.get("asset_id")
+                    if not asset_id:
+                        msg = f"Private asset {provider_asset_id} is ACTIVE but Griptape Cloud returned no asset_id."
+                        raise NodeError(msg, fields=error_fields(status=status), response=error_response(result_json))
+                    group_id = result_json.get("group_id")
+                    return ActiveProviderAsset(asset_id=str(asset_id), group_id=str(group_id) if group_id else None)
+
+                if status in (ASSET_STATUS_FAILED, ASSET_STATUS_DELETED):
+                    msg, fields = provider_asset_failure(
+                        provider_asset_id, status, result_json.get("status_detail"), label=label
+                    )
+                    raise NodeError(msg, fields=fields, response=error_response(result_json))
+
+                await asyncio.sleep(ASSET_POLL_INTERVAL)
+
+        msg = (
+            f"Private asset {provider_asset_id} did not become ACTIVE within "
+            f"{ASSET_MAX_ATTEMPTS * ASSET_POLL_INTERVAL} seconds."
+        )
+        raise RuntimeError(msg)
+
+    async def _cleanup_pending_asset_uploads(
+        self, extra_helpers: Iterable[PublicArtifactUrlParameter] = (), *, keep_uploads: bool = False
+    ) -> None:
+        """Delete the transient uploads and scratch parameters minted during a run.
+
+        With `keep_uploads`, the uploads whose URLs went into the generation payload stay in the
+        bucket. Registration-only uploads and `extra_helpers` are still deleted, and the scratch
+        parameters are still removed. Seedance 2.5 needs this after a Draft: its Final carries only
+        the Draft's task ID, and the provider can fetch the Draft's reference URLs again when it
+        renders the Final.
+
+        Provider assets are reclaimed by the backend: a submitted generation deletes its linked
+        assets on terminal state, and assets we register but never submit (e.g. a build failure
+        after registration) are reclaimed by the backend's orphan sweeper. The transient GTC
+        static-storage upload made to feed CreateProviderAsset is ours to clean up, along with the
+        scratch parameter created to perform the upload (its name is unique per call, so leaving it
+        would accumulate parameters on the node). `extra_helpers` are deleted in the same concurrent
+        pass, after the scratch parameters are gone.
+        """
+        pending = self._pending_asset_uploads
+        registration_only = self._registration_only_uploads
+        self._pending_asset_uploads = []
+        self._registration_only_uploads = []
+        # Scratch parameters go first, because a second cancel can cut the awaited deletes short.
+        for _, scratch_name in pending:
+            with suppress(Exception):
+                self.remove_parameter_element_by_name(scratch_name)
+            # Removing the parameter leaves its value behind, which the next run would replay.
+            self.parameter_values.pop(scratch_name, None)
+        helpers = [helper for helper, _ in pending]
+        if keep_uploads:
+            helpers = [helper for helper in helpers if any(helper is kept for kept in registration_only)]
+        await adelete_uploaded_artifacts([*helpers, *extra_helpers], node_name=self.name)
+
+
+class SeedanceProxyNode(PrivateAssetRegistrationMixin, GriptapeProxyNode, ABC):
+    """Base class for Seedance video generation nodes.
+
+    Provides the media preparation and private-asset registration that every Seedance node
+    needs; subclasses own their parameters, validation, and payload shape.
+    """
 
     # --- Media preparation ------------------------------------------------------------------
 
@@ -489,13 +874,103 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
             self._log(f"{self.name} {audio_label} failed to load from {audio_url}: {e}")
             return None
 
-    # --- Provider private-asset registration (Griptape auth only) ---------------------------
+    # --- Provider private-asset registration (Griptape account or BYOK) ---------------------
+
+    def _is_byok_enabled(self) -> bool:
+        """Whether the node is configured to use the customer's own key (BYOK) instead of Griptape auth."""
+        return bool(self._api_key_provider and self._api_key_provider.is_user_auth_enabled())
+
+    def after_value_set(self, parameter: Parameter, value: Any) -> None:
+        super().after_value_set(parameter, value)
+        if self._api_key_provider and parameter.name == self._api_key_provider.parameter_name:
+            self._update_auto_register_visibility()
+
+    def _update_auto_register_visibility(self) -> None:
+        """Show `auto_register` only while the customer-account toggle is on.
+
+        Hidden state round-trips through the parameter's own ui_options on save/load, the same as
+        every other BYOK-only parameter, so no load-time hook is needed here.
+        """
+        if self._is_byok_enabled():
+            self.show_parameter_by_name(AUTO_REGISTER_PARAMETER)
+        else:
+            self.hide_parameter_by_name(AUTO_REGISTER_PARAMETER)
+
+    def _iter_reference_asset_checks(self, params: dict[str, Any]) -> list[tuple[Any, str]]:  # noqa: ARG002
+        """List (reference value, expected kind) pairs across this node's reference inputs.
+
+        Each subclass overrides this for its own reference-parameter layout.
+        """
+        raise NotImplementedError
+
+    def _validate_auto_register(self, params: dict[str, Any]) -> None:
+        """Under BYOK with auto_register off, refuse a reference that still needs registering.
+
+        A reference already carrying a registered asset id needs no registration and is let
+        through either way; registration itself works on either account.
+        """
+        if not self._is_byok_enabled() or self.get_parameter_value(AUTO_REGISTER_PARAMETER):
+            return
+        for value, _expected_kind in self._iter_reference_asset_checks(params):
+            if is_provider_asset_reference(value) and not get_registered_asset_id(value):
+                msg = (
+                    "This reference isn't registered in your ModelArk account, and Auto-Register "
+                    "References is off. Turn on the Seedance Human Reference Asset node's API Key "
+                    "Provider so it registers the media when it runs, pick an already-registered "
+                    "asset in the ModelArk Asset Library, or turn on Auto-Register References."
+                )
+                raise ValueError(msg)
+
+    def _validate_byok_asset_credential(self, params: dict[str, Any]) -> None:
+        """Under BYOK, resolve the asset-routes credential before a run that will register one.
+
+        `_append_private_asset` resolves this same credential lazily, mid-run; checking it here
+        instead raises before the run starts, naming the missing secret and where to set it.
+        """
+        if not self._is_byok_enabled() or not self.get_parameter_value(AUTO_REGISTER_PARAMETER):
+            return
+        needs_registration = any(
+            is_provider_asset_reference(value) and not get_registered_asset_id(value)
+            for value, _expected_kind in self._iter_reference_asset_checks(params)
+        )
+        if needs_registration:
+            resolve_auth_info(BYTEPLUS_MODELARK_ASSETS)
+
+    def _validate_private_asset_account(self, params: dict[str, Any]) -> None:
+        """Raise if a reference's account doesn't match this node's.
+
+        A private asset is registered into whichever account built the reference (the Seedance
+        Human Reference Asset's own customer-account toggle), so that must match this node's --
+        registering into one account and generating against the other would never resolve.
+        Real-person (LivenessFace) references only exist on the customer account, so this same
+        check refuses one on the Griptape account.
+        """
+        node_is_byok = self._is_byok_enabled()
+        for value, _ in self._iter_reference_asset_checks(params):
+            if not is_provider_asset_reference(value):
+                continue
+            reference_is_byok = get_provider_asset_byok(value)
+            if reference_is_byok != node_is_byok:
+                # Not named here: a mismatched reference can come from either the Seedance Human
+                # Reference Asset node (its own toggle) or the ModelArk Asset Library node (always
+                # customer-account, no toggle at all), and only this node's own toggle is always
+                # the one that can actually be changed to fix it.
+                msg = (
+                    f"The private-asset reference uses the {'customer' if reference_is_byok else 'Griptape'} "
+                    f"account, but this node is set to the {'customer' if node_is_byok else 'Griptape'} account. "
+                    "Turn this node's API Key Provider to match the reference's account, or connect a "
+                    "reference built for this node's account instead."
+                )
+                raise ValueError(msg)
 
     async def _append_private_asset(self, ref: Any, *, expected_kind: str, label: str) -> str:
         """Resolve a private-asset reference to an `asset://{asset_id}` URL.
 
-        Cross-checks the reference kind against the receiving input, obtains a public URL for
-        the media, registers it as a provider private asset via the proxy, and polls until ACTIVE.
+        Cross-checks the reference kind against the receiving input. A reference that already
+        names an existing asset (the registered variant, e.g. from a library/browser node) skips
+        registration entirely. Otherwise this obtains a public URL for the media, registers it as
+        a provider private asset via the proxy -- under BYOK, with the customer's AK/SK in the
+        asset routes' auth header -- and polls until ACTIVE.
         """
         actual_kind = get_provider_asset_kind(ref)
         if actual_kind != expected_kind:
@@ -506,285 +981,14 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
             )
             raise ValueError(msg)
 
-        public_url = await self._resolve_public_url_for_asset(ref, asset_kind=expected_kind)
-        api_key = self._validate_api_key()
-        create_headers = await build_griptape_cloud_headers_async(api_key, attribution=True)
-        provider_asset_id = await self._create_provider_asset(public_url, expected_kind, create_headers)
-        # Built separately rather than reused: the status poll spends nothing, so it has nothing
-        # to attribute. Free to build -- `attribution=False` skips the engine round trip.
-        poll_headers = await build_griptape_cloud_headers_async(api_key, attribution=False)
-        asset_id = await self._poll_provider_asset(provider_asset_id, poll_headers, label=label)
-        return f"asset://{asset_id}"
+        registered_asset_id = get_registered_asset_id(ref)
+        if registered_asset_id:
+            return f"asset://{registered_asset_id}"
 
-    async def _resolve_public_url_for_asset(self, ref: Any, *, asset_kind: str) -> str:
-        """Return a publicly fetchable URL for the reference's media.
-
-        CreateProviderAsset requires a fetchable URL, so data URIs / unresolvable inputs raise.
-        """
-        media_value = get_provider_asset_value(ref)
-        if not media_value:
-            msg = "The private-asset reference has no media to register. Connect media to the Seedance Human Reference Asset."
-            raise ValueError(msg)
-
-        public_url = await self._resolve_public_url_for_media(
-            media_value, artifact_type=_ASSET_KIND_ARTIFACT_TYPES[asset_kind], registration_only=True
-        )
-        if not is_publicly_reachable_url(public_url):
-            msg = (
-                f"Could not get a public URL for the {asset_kind} private asset. "
-                "Provider asset registration requires a publicly fetchable URL (data URIs are not supported)."
-            )
-            raise RuntimeError(msg)
-        return public_url
-
-    def _local_path_for_static_server_url(self, url: str) -> str | None:
-        """Map one of our own static-server URLs back to the file on disk, or None if it isn't one.
-
-        Mirrors StaticServerFileDriver._resolve_to_local_path, which does the same thing for the
-        `localhost` spelling only: take the path after `/workspace/` and anchor it to the workspace
-        directory. Query parameters are stripped because the static server appends a cachebuster.
-
-        Returns None unless the result is a file on this machine, so a static server running on a
-        different host degrades to base64 rather than uploading whatever the path happens to hit.
-        """
-        path = urlparse(url.split("?", maxsplit=1)[0]).path
-        if "/workspace/" not in path:
-            return None
-        workspace_relative = path.split("/workspace/", 1)[1]
-        if not workspace_relative:
-            return None
-        # A request, not GriptapeNodes.ConfigManager(), so this resolves correctly from a worker process.
-        workspace_result = GriptapeNodes.handle_request(GetWorkspaceRequest(broadcast_result=False))
-        if not isinstance(workspace_result, GetWorkspaceResultSuccess):
-            return None
-        candidate = Path(workspace_result.workspace_path) / workspace_relative
-        return str(candidate) if candidate.is_file() else None
-
-    async def _resolve_public_url_for_media(
-        self, media_value: Any, *, artifact_type: str, registration_only: bool = False
-    ) -> str:
-        """Upload media to GTC static storage through a transient parameter and return its URL.
-
-        A URL the provider can already fetch passes through untouched, per
-        is_publicly_reachable_url. The static server's own address does not qualify, whether it is
-        spelled localhost, a loopback or LAN IP, or a container name, so it uploads like any local
-        path. PublicArtifactUrlParameter binds to a named parameter, so a hidden scratch parameter
-        is created per call and torn down together with the upload by _cleanup_pending_asset_uploads.
-
-        `registration_only` marks an upload whose URL only feeds CreateProviderAsset and never
-        reaches the generation payload, so cleanup deletes it even when it keeps the others.
-
-        Raises if the upload did not happen, rather than returning a URL the provider cannot fetch.
-        Callers that can inline instead catch this and fall back to base64; the private-asset path,
-        which has no fallback, surfaces it.
-        """
-        # Media reaches this node as a URL string, an artifact, or a serialized artifact dict, and
-        # any of the three can already carry a public URL that needs no upload.
-        if isinstance(media_value, dict):
-            url = media_value.get("value")
-        else:
-            url = getattr(media_value, "value", media_value)
-        if not isinstance(url, str) or not url:
-            msg = f"Could not get a public URL for a {type(media_value).__name__} value: it has no media path or URL."
-            raise ValueError(msg)
-        if is_publicly_reachable_url(url):
-            return url
-
-        # A URL naming our own static server is uploaded by nobody as it stands: the engine's
-        # StaticServerFileDriver only recognizes one spelled `localhost`
-        # (static_server_file_driver.py:42), and PublicArtifactUrlParameter only uploads a value
-        # that is not an http(s) URL at all. Handing over the file it resolves to is what gets it
-        # uploaded rather than inlined, which is the whole point of this path for a static server
-        # reached by LAN IP or container name. Falls back to the URL when it resolves to nothing on
-        # this machine -- the file may well live on another host -- and the guard below catches it.
-        upload_value = self._local_path_for_static_server_url(url) or url
-
-        # Adding this scratch parameter during aprocess trips the strict-mode
-        # "parameter-mutation-during-aprocess" warning. That is expected and harmless here: the
-        # parameter is a transient, worker-local helper that only exists to feed the upload
-        # (PublicArtifactUrlParameter reads its value locally) and is removed before the run ends,
-        # so there is nothing for the orchestrator to stay in sync with.
-        scratch_name = f"_asset_upload_{uuid4().hex}"
-        helper = PublicArtifactUrlParameter(
-            node=self,
-            artifact_url_parameter=Parameter(
-                name=scratch_name,
-                input_types=[artifact_type],
-                type=artifact_type,
-                default_value="",
-                tooltip="",
-                allowed_modes={ParameterMode.PROPERTY},
-                hide=True,
-                hide_property=True,
-            ),
-        )
-        helper.add_input_parameters()
-        self._pending_asset_uploads.append((helper, scratch_name))
-        if registration_only:
-            self._registration_only_uploads.append(helper)
-        self.set_parameter_value(scratch_name, upload_value)
-
-        public_url = await helper.aget_public_url_for_parameter()
-
-        # The engine's upload opens with its own "is this already public?" test, and in
-        # engine 0.96.0 that test is the weak substring form this module no longer uses
-        # (public_artifact_url_parameter.py:172). So for a URL it considers public but we do not --
-        # a LAN IP, a container name, plain http on a non-routable host -- it returns the value
-        # unchanged and uploads nothing, and the truthy return would otherwise read as success.
-        # gtc_file_path is the engine's own record of having uploaded (delete_uploaded_artifact
-        # keys off it), and it stays None on that pass-through, so it is what distinguishes the two.
-        if helper.gtc_file_path is None:
-            msg = (
-                f"{url} was not uploaded. The engine treated it as already public "
-                "and returned it unchanged, but the provider cannot fetch it."
-            )
-            raise RuntimeError(msg)
-
-        return public_url
-
-    async def _create_provider_asset(self, public_url: str, asset_kind: str, headers: dict[str, str]) -> str:
-        """POST proxy/v2/assets; return the provider asset id to poll to ACTIVE.
-
-        Args:
-            public_url: Publicly fetchable URL the provider will pull the media from.
-            asset_kind: The provider's asset type for the reference being registered.
-            headers: Headers for the registering POST -- attributed; this is the billable call.
-        """
-        create_url = urljoin(self._proxy_base, "assets")
-        payload = {
-            "url": public_url,
-            "provider": ASSET_PROVIDER,
-            "provider_body": {"asset_type": asset_kind, "moderation": ASSET_MODERATION},
-        }
-        self._log(f"{self.name} registering {asset_kind} private asset via {create_url}")
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.post(create_url, json=payload, headers=headers, timeout=60)
-                response.raise_for_status()
-                response_json = response.json()
-        except httpx.HTTPStatusError as e:
-            body = self._json_or_none(e.response)
-            reason = self._extract_error_message(body) if isinstance(body, dict) else e.response.text.strip()
-            msg = f"Could not register the {asset_kind} private asset"
-            msg = f"{msg}: {reason}" if reason else f"{msg}. Griptape Cloud refused the request."
-            raise NodeError(
-                msg,
-                fields=error_fields(
-                    status_code=e.response.status_code, request_id=request_id_from_headers(e.response.headers)
-                ),
-                response=error_response(body),
-            ) from e
-        except Exception as e:
-            msg = f"Could not reach Griptape Cloud to register the {asset_kind} private asset: {e}"
-            raise RuntimeError(msg) from e
-
-        provider_asset_id = response_json.get("provider_asset_id")
-        if not provider_asset_id:
-            msg = f"Griptape Cloud registered the {asset_kind} private asset but returned no provider_asset_id."
-            raise NodeError(msg, response=error_response(response_json))
-        return str(provider_asset_id)
-
-    async def _poll_provider_asset(self, provider_asset_id: str, headers: dict[str, str], *, label: str) -> str:
-        """Poll GET proxy/v2/assets/<id> until ACTIVE; return the provider asset id.
-
-        Transient errors (a network blip, a 5xx, or the eventual-consistency 404 right after the
-        asset id is minted) are logged and retried until attempts are exhausted, mirroring the
-        base class's generation poll. Only a terminal status (FAILED/DELETED) fails immediately.
-
-        Args:
-            provider_asset_id: The provider asset id returned by the registering POST.
-            headers: HTTP headers including Authorization, built with `attribution=False` --
-                these GETs cost nothing, and the POST that preceded them already attributed
-                the registration.
-            label: The input being registered (e.g. "reference image 2"), named in a failure.
-        """
-        get_url = urljoin(self._proxy_base, f"assets/{provider_asset_id}")
-        async with httpx.AsyncClient() as client:
-            for attempt in range(ASSET_MAX_ATTEMPTS):
-                try:
-                    response = await client.get(get_url, headers=headers, timeout=60)
-                    response.raise_for_status()
-                    result_json = response.json()
-                except Exception as e:
-                    # Transient — log and retry rather than aborting an otherwise-successful run.
-                    self._log(
-                        f"{self.name} error polling private asset {provider_asset_id} (attempt {attempt + 1}): {e}"
-                    )
-                    await asyncio.sleep(ASSET_POLL_INTERVAL)
-                    continue
-
-                status = result_json.get("status", "unknown")
-                self._log(f"{self.name} private asset {provider_asset_id} status: {status} (attempt {attempt + 1})")
-
-                if status == ASSET_STATUS_ACTIVE:
-                    asset_id = result_json.get("asset_id")
-                    if not asset_id:
-                        msg = f"Private asset {provider_asset_id} is ACTIVE but Griptape Cloud returned no asset_id."
-                        raise NodeError(msg, fields=error_fields(status=status), response=error_response(result_json))
-                    return str(asset_id)
-
-                if status in (ASSET_STATUS_FAILED, ASSET_STATUS_DELETED):
-                    msg, fields = provider_asset_failure(
-                        provider_asset_id, status, result_json.get("status_detail"), label=label
-                    )
-                    raise NodeError(msg, fields=fields, response=error_response(result_json))
-
-                await asyncio.sleep(ASSET_POLL_INTERVAL)
-
-        msg = (
-            f"Private asset {provider_asset_id} did not become ACTIVE within "
-            f"{ASSET_MAX_ATTEMPTS * ASSET_POLL_INTERVAL} seconds."
-        )
-        raise RuntimeError(msg)
-
-    async def _cleanup_pending_asset_uploads(
-        self, extra_helpers: Iterable[PublicArtifactUrlParameter] = (), *, keep_uploads: bool = False
-    ) -> None:
-        """Delete the transient uploads and scratch parameters minted during a run.
-
-        With `keep_uploads`, the uploads whose URLs went into the generation payload stay in the
-        bucket. Registration-only uploads and `extra_helpers` are still deleted, and the scratch
-        parameters are still removed. Seedance 2.5 needs this after a Draft: its Final carries only
-        the Draft's task ID, and the provider can fetch the Draft's reference URLs again when it
-        renders the Final.
-
-        Provider assets are reclaimed by the backend: a submitted generation deletes its linked
-        assets on terminal state, and assets we register but never submit (e.g. a build failure
-        after registration) are reclaimed by the backend's orphan sweeper. The transient GTC
-        static-storage upload made to feed CreateProviderAsset is ours to clean up, along with the
-        scratch parameter created to perform the upload (its name is unique per call, so leaving it
-        would accumulate parameters on the node). `extra_helpers` are deleted in the same concurrent
-        pass, after the scratch parameters are gone.
-        """
-        pending = self._pending_asset_uploads
-        registration_only = self._registration_only_uploads
-        self._pending_asset_uploads = []
-        self._registration_only_uploads = []
-        # Scratch parameters go first, because a second cancel can cut the awaited deletes short.
-        for _, scratch_name in pending:
-            with suppress(Exception):
-                self.remove_parameter_element_by_name(scratch_name)
-            # Removing the parameter leaves its value behind, which the next run would replay.
-            self.parameter_values.pop(scratch_name, None)
-        helpers = [helper for helper, _ in pending]
-        if keep_uploads:
-            helpers = [helper for helper in helpers if any(helper is kept for kept in registration_only)]
-        await adelete_uploaded_artifacts([*helpers, *extra_helpers], node_name=self.name)
+        active_asset = await self._register_provider_asset(ref, asset_kind=expected_kind, label=label)
+        return f"asset://{active_asset.asset_id}"
 
     # --- Provider error reporting ------------------------------------------------------------
 
     def _extract_error_message(self, response_json: dict[str, Any]) -> str:
-        """Surface the BytePlus error object, which the proxy nests under provider_response."""
-        if not response_json:
-            return super()._extract_error_message(response_json)
-
-        parsed_provider_response = parse_provider_response(response_json.get("provider_response"))
-        if parsed_provider_response:
-            provider_error = parsed_provider_response.get("error")
-            if provider_error:
-                # The base attaches the full response, so the code and type stay visible there.
-                if isinstance(provider_error, dict):
-                    return str(provider_error.get("message") or provider_error.get("code") or "")
-                return str(provider_error)
-
-        return super()._extract_error_message(response_json)
+        return seedance_error_message(response_json)

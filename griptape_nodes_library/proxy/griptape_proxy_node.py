@@ -46,6 +46,7 @@ from griptape_nodes_library.proxy.provider_asset_access import (
 )
 from griptape_nodes_library.proxy.proxy_api_key_providers import get_proxy_api_key_provider_config
 from griptape_nodes_library.proxy.proxy_auth_provider_parameter import ProxyAuthProviderParameter
+from griptape_nodes_library.utils.cloud_credential_utils import MissingCredentialError
 from griptape_nodes_library.utils.griptape_cloud_headers import build_griptape_cloud_headers_async
 from griptape_nodes_library.utils.model_invocation import declare_model_invocation
 from griptape_nodes_library.utils.node_error_utils import (
@@ -63,7 +64,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("griptape_nodes")
 
-__all__ = ["GriptapeProxyNode"]
+__all__ = ["GriptapeProxyNode", "extract_proxy_error_message", "require_proxy_credential"]
 
 STATUS_QUEUED = "QUEUED"
 STATUS_CANCELLED = "CANCELLED"
@@ -119,6 +120,53 @@ class GenerationSubmitError(NodeError):
 class GenerationIncompleteError(NodeError):
     """The generation was submitted but its result never arrived: polling gave up or timed out,
     or the result could not be fetched."""
+
+
+def extract_proxy_error_message(response_json: dict[str, Any]) -> str:
+    """The provider's reason from a failed proxy response, or "" if it has none.
+
+    Tries status_detail.details (user-oriented), then a top-level error, then a top-level
+    detail or message.
+    """
+    if not response_json:
+        return ""
+
+    # First, try to extract from status_detail.details (user-oriented message)
+    status_detail = response_json.get("status_detail")
+    if status_detail and isinstance(status_detail, dict):
+        details = status_detail.get("details")
+        if details:
+            return str(details)
+
+    # Try top-level error field
+    error = response_json.get("error")
+    if error:
+        if isinstance(error, dict):
+            return str(error.get("message") or error.get("error") or error)
+        return str(error)
+
+    # A top-level "detail" or "message", as FastAPI-style APIs send
+    return provider_error_message(response_json) or ""
+
+
+def require_proxy_credential(api_key_name: str, *, attempted: str) -> str:
+    """Return the credential used for proxy requests.
+
+    Resolution spans GT_CLOUD_PROXY_API_KEY, the Griptape Nodes License, and `api_key_name`
+    (see `resolve_proxy_credential`), so the failure message names every credential the proxy
+    accepts rather than only the last one checked.
+
+    Args:
+        api_key_name: The API key secret checked after the debug override and the License.
+        attempted: What the credential was needed for, worded into the failure message.
+
+    Raises:
+        MissingCredentialError: If no source holds a usable credential. It is a ValueError.
+    """
+    credential = resolve_proxy_credential(api_key_name)
+    if not credential.value:
+        raise missing_proxy_credential_error(credential, attempted=attempted)
+    return credential.value
 
 
 class GriptapeProxyNode(SuccessFailureNode, ABC):
@@ -418,25 +466,7 @@ class GriptapeProxyNode(SuccessFailureNode, ABC):
         Returns:
             str: The provider's reason, or "" if there is none
         """
-        if not response_json:
-            return ""
-
-        # First, try to extract from status_detail.details (user-oriented message)
-        status_detail = response_json.get("status_detail")
-        if status_detail and isinstance(status_detail, dict):
-            details = status_detail.get("details")
-            if details:
-                return str(details)
-
-        # Try top-level error field
-        error = response_json.get("error")
-        if error:
-            if isinstance(error, dict):
-                return str(error.get("message") or error.get("error") or error)
-            return str(error)
-
-        # A top-level "detail" or "message", as FastAPI-style APIs send
-        return provider_error_message(response_json) or ""
+        return extract_proxy_error_message(response_json)
 
     def _get_api_model_id(self) -> str:
         """Get the API model ID for this generation.
@@ -473,11 +503,9 @@ class GriptapeProxyNode(SuccessFailureNode, ABC):
         return self._get_api_model_id()
 
     def _validate_api_key(self) -> str:
-        """Validate and return the credential used for proxy requests.
+        """Validate and return the credential used for proxy requests, per `require_proxy_credential`.
 
-        Resolution spans GT_CLOUD_PROXY_API_KEY, the Griptape Nodes License, and
-        GT_CLOUD_API_KEY (see `resolve_proxy_credential`), so the failure message names every
-        credential the proxy accepts rather than only the last one checked.
+        Clears the outputs before raising, so a missing credential leaves no stale result.
 
         Returns:
             str: The credential to send as the bearer token
@@ -485,11 +513,11 @@ class GriptapeProxyNode(SuccessFailureNode, ABC):
         Raises:
             MissingCredentialError: If no source holds a usable credential. It is a ValueError.
         """
-        credential = resolve_proxy_credential(self.API_KEY_NAME)
-        if not credential.value:
+        try:
+            return require_proxy_credential(self.API_KEY_NAME, attempted=f"run {self.name}")
+        except MissingCredentialError:
             self._set_safe_defaults()
-            raise missing_proxy_credential_error(credential, attempted=f"run {self.name}")
-        return credential.value
+            raise
 
     def _log(self, message: str) -> None:
         """Log a message with error suppression."""

@@ -11,7 +11,7 @@ from griptape_nodes_library.utils.cloud_credential_utils import (
 # --- Constants ---
 
 SERVICE = "Griptape"
-API_KEY_URL = "https://cloud.griptape.ai/configuration/api-keys"
+API_KEY_URL = "https://app.nodes.griptape.ai"
 API_KEY_ENV_VAR = "GT_CLOUD_API_KEY"
 MODEL_CHOICES = ["gpt-image-2"]
 DEFAULT_MODEL = MODEL_CHOICES[0]
