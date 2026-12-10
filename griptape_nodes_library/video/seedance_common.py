@@ -292,13 +292,14 @@ def summarize_media_input(val: Any) -> str:
 
 
 def provider_asset_failure(
-    provider_asset_id: str, status: str, status_detail: Any
+    provider_asset_id: str, status: str, status_detail: Any, *, label: str
 ) -> tuple[str, dict[str, FieldValue]]:
     """The message and fields for a private asset that ended FAILED or DELETED.
 
     `status_detail.details` is the provider's `{"Code", "Message"}` error object when Griptape
     Cloud passes it on, or a string. A moderation code gets a message that says a different
-    input is needed, since running again with the same one fails the same way.
+    input is needed, since running again with the same one fails the same way. `label` names the
+    input that was registered (e.g. "reference image 2") so the user knows which one to swap.
     """
     error = details = None
     if isinstance(status_detail, dict):
@@ -323,13 +324,13 @@ def provider_asset_failure(
     moderation = _MODERATION_CODE.match(code or "")
     if moderation:
         kind = moderation.group(1).lower()
-        msg = f"The provider's content moderation rejected the reference {kind}"
+        msg = f"The provider's content moderation rejected {label}"
         msg = f"{msg}: {reason}." if reason else f"{msg}."
         msg += f" Running again with the same {kind} will fail the same way; use a different {kind}."
     elif reason or code:
-        msg = f"The provider could not register private asset {provider_asset_id}: {reason or code}."
+        msg = f"The provider could not register {label} (private asset {provider_asset_id}): {reason or code}."
     else:
-        msg = f"Private asset {provider_asset_id} ended as {status} and the provider gave no reason."
+        msg = f"Private asset {provider_asset_id} for {label} ended as {status} and the provider gave no reason."
     return msg, fields
 
 
@@ -512,7 +513,7 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
         # Built separately rather than reused: the status poll spends nothing, so it has nothing
         # to attribute. Free to build -- `attribution=False` skips the engine round trip.
         poll_headers = await build_griptape_cloud_headers_async(api_key, attribution=False)
-        asset_id = await self._poll_provider_asset(provider_asset_id, poll_headers)
+        asset_id = await self._poll_provider_asset(provider_asset_id, poll_headers, label=label)
         return f"asset://{asset_id}"
 
     async def _resolve_public_url_for_asset(self, ref: Any, *, asset_kind: str) -> str:
@@ -683,7 +684,7 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
             raise NodeError(msg, response=error_response(response_json))
         return str(provider_asset_id)
 
-    async def _poll_provider_asset(self, provider_asset_id: str, headers: dict[str, str]) -> str:
+    async def _poll_provider_asset(self, provider_asset_id: str, headers: dict[str, str], *, label: str) -> str:
         """Poll GET proxy/v2/assets/<id> until ACTIVE; return the provider asset id.
 
         Transient errors (a network blip, a 5xx, or the eventual-consistency 404 right after the
@@ -695,6 +696,7 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
             headers: HTTP headers including Authorization, built with `attribution=False` --
                 these GETs cost nothing, and the POST that preceded them already attributed
                 the registration.
+            label: The input being registered (e.g. "reference image 2"), named in a failure.
         """
         get_url = urljoin(self._proxy_base, f"assets/{provider_asset_id}")
         async with httpx.AsyncClient() as client:
@@ -722,7 +724,9 @@ class SeedanceProxyNode(GriptapeProxyNode, ABC):
                     return str(asset_id)
 
                 if status in (ASSET_STATUS_FAILED, ASSET_STATUS_DELETED):
-                    msg, fields = provider_asset_failure(provider_asset_id, status, result_json.get("status_detail"))
+                    msg, fields = provider_asset_failure(
+                        provider_asset_id, status, result_json.get("status_detail"), label=label
+                    )
                     raise NodeError(msg, fields=fields, response=error_response(result_json))
 
                 await asyncio.sleep(ASSET_POLL_INTERVAL)

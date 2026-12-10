@@ -12,6 +12,7 @@ from griptape_nodes_library.video.seedance_2_5_video_generation import Seedance2
 from griptape_nodes_library.video.seedance_common import provider_asset_failure
 
 ASSET_ID = "provider-asset-id"
+LABEL = "reference image 2"
 MODERATION_DETAIL = {
     "error": "invalid input",
     "details": {
@@ -23,10 +24,10 @@ MODERATION_DETAIL = {
 
 
 def test_a_moderation_rejection_says_to_use_a_different_input() -> None:
-    msg, fields = provider_asset_failure(ASSET_ID, "FAILED", MODERATION_DETAIL)
+    msg, fields = provider_asset_failure(ASSET_ID, "FAILED", MODERATION_DETAIL, label=LABEL)
 
     assert msg == (
-        "The provider's content moderation rejected the reference image: The request failed because the "
+        "The provider's content moderation rejected reference image 2: The request failed because the "
         "input image may be related to copyright restrictions. Running again with the same image will fail "
         "the same way; use a different image."
     )
@@ -40,10 +41,10 @@ def test_a_moderation_rejection_says_to_use_a_different_input() -> None:
 def test_a_moderation_rejection_names_the_media_kind() -> None:
     detail = {"error": "invalid input", "details": {"Code": "InputVideoSensitiveContentDetected"}}
 
-    msg, fields = provider_asset_failure(ASSET_ID, "FAILED", detail)
+    msg, fields = provider_asset_failure(ASSET_ID, "FAILED", detail, label="reference video 1")
 
     assert msg == (
-        "The provider's content moderation rejected the reference video. "
+        "The provider's content moderation rejected reference video 1. "
         "Running again with the same video will fail the same way; use a different video."
     )
     assert fields["error_code"] == "InputVideoSensitiveContentDetected"
@@ -52,34 +53,34 @@ def test_a_moderation_rejection_names_the_media_kind() -> None:
 def test_another_provider_error_object_shows_its_message() -> None:
     detail = {"error": "invalid input", "details": {"Code": "InvalidParameter", "Message": "Image is too small."}}
 
-    msg, fields = provider_asset_failure(ASSET_ID, "FAILED", detail)
+    msg, fields = provider_asset_failure(ASSET_ID, "FAILED", detail, label=LABEL)
 
-    assert msg == f"The provider could not register private asset {ASSET_ID}: Image is too small."
+    assert msg == f"The provider could not register {LABEL} (private asset {ASSET_ID}): Image is too small."
     assert fields == {"status": "FAILED", "error_code": "InvalidParameter"}
 
 
 def test_a_string_detail_is_shown_as_is() -> None:
     detail = {"error": "invalid input", "details": "Pixel count must be between 409600 and 2086876."}
 
-    msg, fields = provider_asset_failure(ASSET_ID, "FAILED", detail)
+    msg, fields = provider_asset_failure(ASSET_ID, "FAILED", detail, label=LABEL)
 
-    assert (
-        msg
-        == f"The provider could not register private asset {ASSET_ID}: Pixel count must be between 409600 and 2086876."
+    assert msg == (
+        f"The provider could not register {LABEL} (private asset {ASSET_ID}): "
+        "Pixel count must be between 409600 and 2086876."
     )
     assert fields == {"status": "FAILED"}
 
 
 def test_a_withheld_detail_falls_back_to_the_error_label() -> None:
-    msg, _ = provider_asset_failure(ASSET_ID, "FAILED", {"error": "provider processing failed"})
+    msg, _ = provider_asset_failure(ASSET_ID, "FAILED", {"error": "provider processing failed"}, label=LABEL)
 
-    assert msg == f"The provider could not register private asset {ASSET_ID}: provider processing failed."
+    assert msg == f"The provider could not register {LABEL} (private asset {ASSET_ID}): provider processing failed."
 
 
 def test_no_detail_says_the_provider_gave_no_reason() -> None:
-    msg, fields = provider_asset_failure(ASSET_ID, "DELETED", None)
+    msg, fields = provider_asset_failure(ASSET_ID, "DELETED", None, label=LABEL)
 
-    assert msg == f"Private asset {ASSET_ID} ended as DELETED and the provider gave no reason."
+    assert msg == f"Private asset {ASSET_ID} for {LABEL} ended as DELETED and the provider gave no reason."
     assert fields == {"status": "DELETED"}
 
 
@@ -108,8 +109,8 @@ async def test_the_poll_raises_the_moderation_message(monkeypatch: pytest.Monkey
     node = Seedance25VideoGeneration(name="Seedance25")
 
     with pytest.raises(NodeError) as raised:
-        await node._poll_provider_asset(ASSET_ID, {"Authorization": "Bearer key"})
+        await node._poll_provider_asset(ASSET_ID, {"Authorization": "Bearer key"}, label=LABEL)
 
-    assert str(raised.value).startswith("The provider's content moderation rejected the reference image")
+    assert str(raised.value).startswith("The provider's content moderation rejected reference image 2")
     assert raised.value.fields["error_code"] == "InputImageSensitiveContentDetected.PolicyViolation"
     assert raised.value.fields["request_id"] == "2025abc"
