@@ -34,12 +34,12 @@ def test_output_parameter_keeps_image_generation_driver_type() -> None:
 
 def test_griptape_cloud_image_outputs_selected_model_size_and_quality() -> None:
     node = _create_node("GriptapeCloudImage")
-    node.set_parameter_value("model", "gpt-image-1.5")
+    node.set_parameter_value("model", "gpt-image-2")
     node.set_parameter_value("image_size", "1536x1024")
     node.set_parameter_value("quality", "high")
 
     assert _output(node) == ImageGenerationConfig(
-        provider=ImageProvider.GRIPTAPE_CLOUD, model="gpt-image-1.5", image_size="1536x1024", quality="high"
+        provider=ImageProvider.GRIPTAPE_CLOUD, model="gpt-image-2", image_size="1536x1024", quality="high"
     )
 
 

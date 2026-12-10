@@ -12,7 +12,6 @@ from typing import Any
 from griptape_nodes.drivers.cloud_models import (
     MODEL_CHOICES,
     MODEL_CHOICES_ARGS,
-    O_SERIES_MODELS,
 )
 from griptape_nodes.exe_types.core_types import Parameter
 
@@ -27,9 +26,8 @@ from griptape_nodes_library.utils.cloud_legacy_models import cloud_legacy_values
 # --- Constants ---
 
 SERVICE = "Griptape"
-BASE_URL = "https://cloud.griptape.ai"
-API_KEY_URL = f"{BASE_URL}/configuration/api-keys"
-DEFAULT_MODEL = "gpt-4.1-mini"
+API_KEY_URL = "https://app.nodes.griptape.ai"
+DEFAULT_MODEL = "claude-haiku-5-5"
 
 API_KEY_ENV_VAR = "GT_CLOUD_API_KEY"
 
@@ -115,8 +113,6 @@ class GriptapeCloudPrompt(BasePrompt):
 
         provider_model_id = self._get_selected_model_id()
         settings = self._common_settings()
-        if provider_model_id in O_SERIES_MODELS:
-            settings.pop("top_p", None)
 
         model_args = next((model["args"] for model in MODEL_CHOICES_ARGS if model["name"] == provider_model_id), {})
         for arg, value in model_args.items():

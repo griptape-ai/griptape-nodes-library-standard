@@ -43,7 +43,7 @@ Where the model runs. Use the refresh button to update the list.
 
 ### model
 
-A vision-capable model from the selected provider. For Griptape Cloud the default is the first one in the list. You can also connect a prompt model config, such as [Griptape Cloud Prompt](../config/GriptapeCloudPrompt.md), which replaces the dropdown.
+A vision-capable model from the selected provider. For Griptape Cloud the default is `claude-haiku-5-5`. You can also connect a prompt model config, such as [Griptape Cloud Prompt](../config/GriptapeCloudPrompt.md), which replaces the dropdown.
 
 ### images
 

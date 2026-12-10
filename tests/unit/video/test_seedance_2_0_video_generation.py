@@ -19,10 +19,14 @@ from griptape_nodes.retained_mode.events.os_events import FileIOFailureReason
 from griptape_nodes.traits.options import Options
 from PIL import Image
 
+import griptape_nodes_library.video.seedance_common as seedance_common
 from griptape_nodes_library.assets import (
+    ASSET_GROUP_TYPE_LIVENESS_FACE,
     ASSET_KIND_AUDIO,
     ASSET_KIND_IMAGE,
+    create_byok_provider_asset_reference,
     create_provider_asset_reference,
+    create_registered_provider_asset_reference,
 )
 from griptape_nodes_library.video.seedance_2_0_video_generation import (
     SEEDANCE_2_0_FAST_MODEL_ID,
@@ -31,7 +35,7 @@ from griptape_nodes_library.video.seedance_2_0_video_generation import (
     SEEDANCE_MODEL_CAPABILITIES,
     Seedance20VideoGeneration,
 )
-from griptape_nodes_library.video.seedance_common import normalize_audio_data_uri_subtype
+from griptape_nodes_library.video.seedance_common import ActiveProviderAsset, normalize_audio_data_uri_subtype
 
 pytestmark = pytest.mark.usefixtures("open_workflow")
 
@@ -773,17 +777,17 @@ async def test_build_payload_registers_private_asset_reference_for_seedance_2_0(
 
     registered: list[tuple[str, str]] = []
 
-    async def fake_create_provider_asset(self, public_url: str, asset_kind: str, headers: dict[str, str]) -> str:
+    async def fake_create_provider_asset(self, ref, public_url: str, asset_kind: str, headers: dict[str, str]) -> str:  # noqa: ANN001, ARG001
         registered.append((public_url, asset_kind))
         return "provider-asset-id"
 
-    async def fake_poll_provider_asset(self, provider_asset_id: str, headers: dict[str, str]) -> str:
+    async def fake_poll_provider_asset(self, provider_asset_id: str, headers: dict[str, str]) -> ActiveProviderAsset:
         assert provider_asset_id == "provider-asset-id"
-        return "generated-asset-id"
+        return ActiveProviderAsset(asset_id="generated-asset-id", group_id=None)
 
     monkeypatch.setattr(Seedance20VideoGeneration, "_create_provider_asset", fake_create_provider_asset)
     monkeypatch.setattr(Seedance20VideoGeneration, "_poll_provider_asset", fake_poll_provider_asset)
-    monkeypatch.setattr(Seedance20VideoGeneration, "_validate_api_key", lambda self: "test-key")
+    monkeypatch.setattr(seedance_common, "require_proxy_credential", lambda _name, *, attempted: "test-key")
 
     payload = await node._build_payload()
 
@@ -826,23 +830,21 @@ async def test_build_payload_does_not_register_assets_for_plain_media(
     ]
 
 
-# --- Private-asset reference gating (Griptape auth only, not BYOK) --------------------------
+# --- Private-asset reference gating: account must match, LivenessFace needs BYOK ------------
 
 
-def test_private_assets_inactive_when_byok_enabled() -> None:
+def test_private_assets_active_regardless_of_byok() -> None:
     node = Seedance20VideoGeneration(name="Seedance20")
     node.set_parameter_value("model_id", "Seedance 2.0")
 
-    # Griptape auth (default): active on Seedance 2.0.
     assert node._private_assets_active(SEEDANCE_2_0_MODEL_ID) is True
 
-    # BYOK (customer key): inactive even on Seedance 2.0.
     node.set_parameter_value("api_key_provider", True)
     assert node._is_byok_enabled() is True
-    assert node._private_assets_active(SEEDANCE_2_0_MODEL_ID) is False
+    assert node._private_assets_active(SEEDANCE_2_0_MODEL_ID) is True
 
 
-def test_byok_rejects_private_asset_reference() -> None:
+def test_byok_node_rejects_a_griptape_account_reference() -> None:
     node = Seedance20VideoGeneration(name="Seedance20")
     node.set_parameter_value("model_id", "Seedance 2.0")
     node.set_parameter_value("input_mode", "Multimodal References")
@@ -853,8 +855,264 @@ def test_byok_rejects_private_asset_reference() -> None:
         [create_provider_asset_reference(value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE)],
     )
 
-    with pytest.raises(ValueError, match="require Griptape authentication"):
+    with pytest.raises(ValueError, match="Turn this node.s API Key Provider"):
         node._validate_parameters(node._get_parameters())
+
+
+def test_griptape_account_node_rejects_a_byok_reference() -> None:
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("model_id", "Seedance 2.0")
+    node.set_parameter_value("input_mode", "Multimodal References")
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            create_byok_provider_asset_reference(
+                value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="Turn this node.s API Key Provider"):
+        node._validate_parameters(node._get_parameters())
+
+
+@pytest.mark.usefixtures("byteplus_asset_secrets")
+def test_byok_node_accepts_a_matching_byok_reference() -> None:
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("model_id", "Seedance 2.0")
+    node.set_parameter_value("input_mode", "Multimodal References")
+    node.set_parameter_value("api_key_provider", True)
+    node.set_parameter_value("auto_register", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            create_byok_provider_asset_reference(
+                value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE
+            )
+        ],
+    )
+
+    node._validate_parameters(node._get_parameters())
+
+
+@pytest.mark.usefixtures("byteplus_asset_secrets")
+def test_liveness_face_reference_requires_byok() -> None:
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("model_id", "Seedance 2.0")
+    node.set_parameter_value("input_mode", "Multimodal References")
+    node.set_parameter_value("api_key_provider", True)
+    node.set_parameter_value("auto_register", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            create_byok_provider_asset_reference(
+                value="https://public.example/portrait.png",
+                asset_kind=ASSET_KIND_IMAGE,
+                group_type=ASSET_GROUP_TYPE_LIVENESS_FACE,
+                group_id="grp_1",
+            )
+        ],
+    )
+
+    # BYOK on, account matches -- the LivenessFace check must not need a separate account mismatch.
+    node._validate_parameters(node._get_parameters())
+
+
+def test_griptape_account_create_asset_payload_has_no_top_level_extras() -> None:
+    """The Griptape-account payload is unchanged: no group_type/group_id/name/project_name at all.
+
+    The cloud side 400s on those fields without BYOK.
+    """
+    node = Seedance20VideoGeneration(name="Seedance20")
+    ref = create_provider_asset_reference(value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE)
+
+    payload = node._create_provider_asset_payload(ref, "https://public.example/portrait.png", ASSET_KIND_IMAGE)
+
+    assert payload == {
+        "url": "https://public.example/portrait.png",
+        "provider": "byteplus_ark",
+        "provider_body": {"asset_type": ASSET_KIND_IMAGE, "moderation": {"Strategy": "Skip"}},
+    }
+
+
+def test_byok_create_asset_payload_puts_group_and_project_at_the_top_level() -> None:
+    """group_type/group_id/name/project_name are top-level fields, not nested in provider_body --
+    the cloud's provider_body allowlist silently drops unknown keys, so nesting them there would
+    register a LivenessFace asset as AIGC with no error."""
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("api_key_provider", True)
+    ref = create_byok_provider_asset_reference(
+        value="https://public.example/portrait.png",
+        asset_kind=ASSET_KIND_IMAGE,
+        group_id="grp_1",
+        group_type=ASSET_GROUP_TYPE_LIVENESS_FACE,
+        asset_name="Alice",
+        moderation="Default",
+        project_name="custom",
+    )
+
+    payload = node._create_provider_asset_payload(ref, "https://public.example/portrait.png", ASSET_KIND_IMAGE)
+
+    assert payload == {
+        "url": "https://public.example/portrait.png",
+        "provider": "byteplus_ark",
+        "provider_body": {"asset_type": ASSET_KIND_IMAGE, "moderation": {"Strategy": "Default"}},
+        "group_type": ASSET_GROUP_TYPE_LIVENESS_FACE,
+        "project_name": "custom",
+        "group_id": "grp_1",
+        "name": "Alice",
+    }
+
+
+def test_byok_create_asset_payload_omits_empty_group_id_and_name() -> None:
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("api_key_provider", True)
+    ref = create_byok_provider_asset_reference(value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE)
+
+    payload = node._create_provider_asset_payload(ref, "https://public.example/portrait.png", ASSET_KIND_IMAGE)
+
+    assert payload == {
+        "url": "https://public.example/portrait.png",
+        "provider": "byteplus_ark",
+        "provider_body": {"asset_type": ASSET_KIND_IMAGE, "moderation": {"Strategy": "Default"}},
+        "group_type": "AIGC",
+        "project_name": "default",
+    }
+
+
+# --- auto_register: BYOK-only visibility and the refusal when it's off ---------------------
+
+
+def test_auto_register_hidden_until_byok_is_enabled() -> None:
+    node = Seedance20VideoGeneration(name="Seedance20")
+    auto_register = _parameter_by_name(node, "auto_register")
+    assert auto_register.ui_options.get("hide") is True
+
+    node.set_parameter_value("api_key_provider", True)
+    assert auto_register.ui_options.get("hide") is False
+
+    node.set_parameter_value("api_key_provider", False)
+    assert auto_register.ui_options.get("hide") is True
+
+
+def test_byok_refuses_an_unregistered_reference_when_auto_register_is_off() -> None:
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("model_id", "Seedance 2.0")
+    node.set_parameter_value("input_mode", "Multimodal References")
+    node.set_parameter_value("api_key_provider", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            create_byok_provider_asset_reference(
+                value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="Auto-Register References is off"):
+        node._validate_parameters(node._get_parameters())
+
+
+@pytest.mark.usefixtures("byteplus_asset_secrets")
+def test_byok_allows_an_unregistered_reference_when_auto_register_is_on() -> None:
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("model_id", "Seedance 2.0")
+    node.set_parameter_value("input_mode", "Multimodal References")
+    node.set_parameter_value("api_key_provider", True)
+    node.set_parameter_value("auto_register", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            create_byok_provider_asset_reference(
+                value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE
+            )
+        ],
+    )
+
+    node._validate_parameters(node._get_parameters())
+
+
+def test_byok_allows_an_already_registered_reference_when_auto_register_is_off() -> None:
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("model_id", "Seedance 2.0")
+    node.set_parameter_value("input_mode", "Multimodal References")
+    node.set_parameter_value("api_key_provider", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [create_registered_provider_asset_reference("asset_123", ASSET_KIND_IMAGE)],
+    )
+
+    node._validate_parameters(node._get_parameters())
+
+
+def test_griptape_account_ignores_auto_register() -> None:
+    """auto_register is BYOK-only: the Griptape account registers per run regardless of it."""
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("model_id", "Seedance 2.0")
+    node.set_parameter_value("input_mode", "Multimodal References")
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [create_provider_asset_reference(value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE)],
+    )
+
+    node._validate_parameters(node._get_parameters())
+
+
+def test_byok_asset_credential_is_checked_before_a_run_that_will_register(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _raise(_config: object) -> str:
+        msg = "BYTEPLUS_ACCESS_KEY is not set. Add it in Settings → API Keys & Secrets, then run the node again."
+        raise ValueError(msg)
+
+    monkeypatch.setattr(seedance_common, "resolve_auth_info", _raise)
+
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("model_id", "Seedance 2.0")
+    node.set_parameter_value("input_mode", "Multimodal References")
+    node.set_parameter_value("api_key_provider", True)
+    node.set_parameter_value("auto_register", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            create_byok_provider_asset_reference(
+                value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="BYTEPLUS_ACCESS_KEY is not set"):
+        node._validate_parameters(node._get_parameters())
+
+
+def test_byok_asset_credential_is_not_checked_when_nothing_needs_registering(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _raise(_config: object) -> str:
+        pytest.fail("the asset credential must not be resolved when no reference needs registering")
+
+    monkeypatch.setattr(seedance_common, "resolve_auth_info", _raise)
+
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("model_id", "Seedance 2.0")
+    node.set_parameter_value("input_mode", "Multimodal References")
+    node.set_parameter_value("api_key_provider", True)
+    node.set_parameter_value("auto_register", True)
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [create_registered_provider_asset_reference("asset_123", ASSET_KIND_IMAGE)],
+    )
+
+    node._validate_parameters(node._get_parameters())
 
 
 @pytest.mark.asyncio

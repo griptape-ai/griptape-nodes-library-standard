@@ -9,10 +9,10 @@ You want one node for Seedance 2.5: text-to-video, first and last frames, refere
 
 ## What it needs
 
-- A Griptape Nodes license or a Griptape Cloud API key (`GT_CLOUD_API_KEY`). To use your own ByteDance Seed key (`SEED_API_KEY`) instead, set **API Key Provider** to **Customer**.
+- A Griptape Nodes license or a Griptape Cloud API key (`GT_CLOUD_API_KEY`). To use your own BytePlus ModelArk key (`SEED_API_KEY`) instead, set **API Key Provider** to **Customer**.
 - The node waits for the result. `timeout` sets how long, 600 seconds by default, or 0 for no limit. If a run times out, the **Refresh** button on the node fetches the result later.
 - Seedance does not accept video as base64. Local reference videos are uploaded to Griptape Cloud storage as a short-lived public link, which is deleted after the run.
-- Human likeness or voice references must go through [Seedance Human Reference Asset](SeedanceHumanReferenceAsset.md). That needs a Griptape Nodes license or Griptape Cloud API key and does not work with your own key.
+- Human likeness or voice references must go through [Seedance Human Reference Asset](SeedanceHumanReferenceAsset.md). Its own customer-account toggle must match this node's **API Key Provider** setting -- a reference built for one account and used on the other stops the run with an error. Real-person (LivenessFace) references exist only on the customer account.
 - Each Draft and Final step is billed separately.
 - Reference limits: up to 30 images, 10 videos and 10 audio clips. Each video and audio clip must be 2 to 30 seconds, and 30 seconds in total. The run stops with a message if you connect more than the counts.
 
@@ -51,6 +51,10 @@ Final mode only. Paste the `draft_task_id_output` of a finished Draft run, not i
 - In the prompt, refer to media as `@Image 1`, `@Video 1`, `@Audio 1`, in list order.
 - Audio can be used on its own.
 - Audio cues use `()` for music, `<>` for sound effects, `{}` for dialogue and `【】` for subtitles.
+
+### Auto-Register References
+
+Shown only when **API Key Provider** is **Customer**. Off (the default), every private-asset reference must already be registered in your ModelArk account: one from [Seedance Human Reference Asset](SeedanceHumanReferenceAsset.md) with its own **API Key Provider** on (it registers when it runs), or one picked in [ModelArk Asset Library](ModelArkAssetLibrary.md). A reference that is not registered yet stops the run before anything is sent. On, this node registers such a reference itself, which adds a new asset to your ModelArk account on every run.
 
 ### duration
 
