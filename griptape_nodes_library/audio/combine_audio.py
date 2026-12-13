@@ -1,13 +1,12 @@
 import contextlib
 import subprocess
 import tempfile
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 from griptape.artifacts.audio_url_artifact import AudioUrlArtifact
-from griptape_nodes.exe_types.core_types import (
-    ParameterGroup,
-)
+from griptape_nodes.exe_types.core_types import Parameter, ParameterGroup
 from griptape_nodes.exe_types.node_types import SuccessFailureNode
 from griptape_nodes.exe_types.param_components.project_file_parameter import ProjectFileParameter
 from griptape_nodes.exe_types.param_types.parameter_audio import ParameterAudio
@@ -19,6 +18,19 @@ from griptape_nodes.traits.file_format import FileFormat, FileFormatKind
 from griptape_nodes.traits.options import Options
 
 from griptape_nodes_library.utils.ffmpeg_utils import get_ffmpeg_path
+
+
+class AudioFormat(StrEnum):
+    MP3 = "mp3"
+    WAV = "wav"
+    FLAC = "flac"
+    AAC = "aac"
+    OGG = "ogg"
+
+
+BITRATES = {"low": "128k", "medium": "192k", "high": "320k"}
+# libvorbis rejects a fixed 320 kbps for mono input. Its quality scale works across channel counts.
+VORBIS_QUALITY = {"low": "4", "medium": "6", "high": "9"}
 
 
 class CombineAudio(SuccessFailureNode):
@@ -71,9 +83,9 @@ class CombineAudio(SuccessFailureNode):
                 name="output_format",
                 allow_input=False,
                 allow_output=False,
-                default_value="mp3",
+                default_value=AudioFormat.MP3.value,
                 tooltip="Output audio format",
-                traits={Options(choices=["mp3", "wav", "flac", "aac", "ogg"]), FileFormat(kind=FileFormatKind.AUDIO)},
+                traits={Options(choices=[fmt.value for fmt in AudioFormat]), FileFormat(kind=FileFormatKind.AUDIO)},
             )
 
             self.quality = ParameterString(
@@ -81,8 +93,9 @@ class CombineAudio(SuccessFailureNode):
                 allow_input=False,
                 allow_output=False,
                 default_value="high",
-                tooltip="Audio quality setting",
-                traits={Options(choices=["low", "medium", "high", "lossless"])},
+                tooltip="Encoding quality for MP3, AAC and Ogg. Choose WAV or FLAC for lossless output.",
+                # Preserve a saved "lossless" value so it cannot silently become the first (low) preset.
+                traits={Options(choices=list(BITRATES), keep_unlisted=True)},
             )
         self.add_node_element(output_settings_group)
 
@@ -112,6 +125,16 @@ class CombineAudio(SuccessFailureNode):
         )
 
         self.set_initial_node_size(height=855)
+
+    def after_value_set(self, parameter: Parameter, value: Any) -> None:
+        if parameter.name == "output_format" and value in AudioFormat:
+            current = self.get_parameter_value("output_file")
+            if isinstance(current, str) and current and Path(current).name:
+                updated = str(Path(current).with_suffix(f".{value}"))
+                if updated != current:
+                    self.set_parameter_value("output_file", updated)
+                    self.publish_update_to_parameter("output_file", updated)
+        return super().after_value_set(parameter, value)
 
     def validate_before_node_run(self) -> list[Exception] | None:
         """Validate that at least one track has audio input before running the node."""
@@ -203,6 +226,7 @@ class CombineAudio(SuccessFailureNode):
 
             # Mix tracks using ffmpeg
             mixed_file = self._mix_with_ffmpeg(temp_files, track_settings)
+            temp_files.append(mixed_file)
             logger.debug(f"{self.name}: Successfully mixed audio tracks")
 
             # Upload mixed audio to static storage
@@ -238,10 +262,10 @@ class CombineAudio(SuccessFailureNode):
 
     def _mix_with_ffmpeg(self, temp_files: list[Path], track_settings: list[dict]) -> Path:
         """Mix audio files using ffmpeg with volume and pan controls."""
-        # FAILURE CASES FIRST
+        # FFmpeg picks the muxer from the temporary file, not the project destination.
+        output_format = AudioFormat(self.get_parameter_value("output_format"))
         try:
-            # Generate output filename
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as output_file:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=f".{output_format}") as output_file:
                 output_path = Path(output_file.name)
         except OSError as e:
             error_msg = f"Could not create a temporary output file: {e}"
@@ -340,19 +364,24 @@ class CombineAudio(SuccessFailureNode):
         """Add codec and quality settings to the ffmpeg command."""
         output_format = self.get_parameter_value("output_format")
         quality = self.get_parameter_value("quality")
+        if output_format not in (AudioFormat.WAV, AudioFormat.FLAC) and quality not in BITRATES:
+            msg = "Choose WAV or FLAC for lossless audio, or select low, medium or high quality."
+            raise ValueError(msg)
 
-        if output_format == "mp3":
-            cmd.extend(["-c:a", "libmp3lame"])
-        elif output_format == "wav":
-            cmd.extend(["-c:a", "pcm_s16le"])
-
-        # Add quality settings
-        if quality == "high":
-            cmd.extend(["-b:a", "320k"])
-        elif quality == "medium":
-            cmd.extend(["-b:a", "192k"])
-        elif quality == "low":
-            cmd.extend(["-b:a", "128k"])
+        match output_format:
+            case AudioFormat.WAV:
+                cmd.extend(["-c:a", "pcm_s16le"])
+            case AudioFormat.FLAC:
+                cmd.extend(["-c:a", "flac"])
+            case AudioFormat.MP3:
+                cmd.extend(["-c:a", "libmp3lame", "-b:a", BITRATES[quality]])
+            case AudioFormat.AAC:
+                cmd.extend(["-c:a", "aac", "-b:a", BITRATES[quality]])
+            case AudioFormat.OGG:
+                cmd.extend(["-c:a", "libvorbis", "-q:a", VORBIS_QUALITY[quality]])
+            case _:
+                msg = f"Unsupported audio format: {output_format!r}"
+                raise ValueError(msg)
 
     def _run_ffmpeg_command(self, cmd: list[str]) -> None:
         """Run the ffmpeg command and handle errors."""
