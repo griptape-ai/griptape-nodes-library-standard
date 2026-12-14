@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import dataclasses
+import io
 import json
 import subprocess
 import threading
@@ -12,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from griptape.artifacts import VideoUrlArtifact
 from griptape_nodes.exe_types.core_types import NodeError, Parameter
+from PIL import Image
 
 from griptape_nodes_library.proxy.griptape_proxy_node import DIRECT_DOWNLOAD_PARAMETER
 from griptape_nodes_library.proxy.hosted_artifacts import ArtifactKind, HostedArtifact, HostedArtifactError
@@ -107,6 +110,10 @@ async def test_payload_requires_a_video() -> None:
         (3200, 899, 100, "aspect ratio"),
         (899, 3200, 100, "aspect ratio"),
         (900, 3200, 100, None),
+        (854, 480, 100, None),
+        (480, 854, 100, None),
+        (852, 479, 100, "short side is 479"),
+        (479, 852, 100, "short side is 479"),
     ],
 )
 def test_validation_boundaries(
@@ -555,3 +562,136 @@ def test_direct_download_ignores_the_retired_result_keys() -> None:
     result = {"result": {"video_url": MASK_URL, "rgba_video_url": PRORES_URL}}
 
     assert _node()._direct_download_result_urls(result) == []
+
+
+# --- subject masks (AlphaGen V2) --------------------------------------------------------------
+
+
+def _mask_uri(width: int, height: int, mode: str = "L", colour: object = 255) -> str:
+    buffer = io.BytesIO()
+    Image.new(mode, (width, height), colour).save(buffer, format="PNG")  # type: ignore[arg-type]
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+def _decoded_mask(data_uri: str) -> Any:
+    return Image.open(io.BytesIO(base64.b64decode(data_uri.partition(",")[2])))
+
+
+def _mask_node(monkeypatch: pytest.MonkeyPatch, masks: list[Any], *, fps: float = 24.0) -> LTXVideoAlphaGen:
+    node = _node()
+    node.set_parameter_value("video", VIDEO_URL)
+    node.set_parameter_value("subject_masks", masks)
+    _stub_probe(node, monkeypatch, _probed(1920, 1080, frames=240, duration=10.0, fps=fps))
+    monkeypatch.setattr(node, "_resolve_video_uri", AsyncMock(return_value="https://cdn.example/u.mp4"))
+    monkeypatch.setattr(node, "_upload_image_to_public_url", AsyncMock(return_value=None))
+    return node
+
+
+def _serve_masks(monkeypatch: pytest.MonkeyPatch, *uris: str) -> None:
+    monkeypatch.setattr(alpha_module, "prepare_media_data_uri", AsyncMock(side_effect=list(uris)))
+
+
+@pytest.mark.asyncio
+async def test_without_masks_the_payload_has_no_keyframes(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _mask_node(monkeypatch, [])
+
+    assert await node._build_payload() == {"video_uri": "https://cdn.example/u.mp4"}
+
+
+@pytest.mark.asyncio
+async def test_masks_are_sent_as_keyframes_with_their_times(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png", "{outputs}/m1.png"])
+    node.set_parameter_value("mask_times", [0.0, 2.5])
+    _serve_masks(monkeypatch, _mask_uri(1920, 1080), _mask_uri(1920, 1080))
+
+    payload = await node._build_payload()
+
+    assert [keyframe["time"] for keyframe in payload["keyframes"]] == [0.0, 2.5]
+    assert all(keyframe["image_uri"].startswith("data:image/png;base64,") for keyframe in payload["keyframes"])
+
+
+@pytest.mark.asyncio
+async def test_a_single_mask_without_a_time_is_at_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png"])
+    _serve_masks(monkeypatch, _mask_uri(1920, 1080))
+
+    payload = await node._build_payload()
+
+    assert payload["keyframes"][0]["time"] == 0.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "colour"),
+    [("RGBA", (255, 255, 255, 255)), ("RGB", (255, 255, 255)), ("LA", (255, 255))],
+)
+async def test_a_mask_is_re_encoded_as_greyscale_without_alpha(
+    monkeypatch: pytest.MonkeyPatch, mode: str, colour: object
+) -> None:
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png"])
+    _serve_masks(monkeypatch, _mask_uri(1920, 1080, mode, colour))
+
+    payload = await node._build_payload()
+
+    with _decoded_mask(payload["keyframes"][0]["image_uri"]) as mask:
+        assert mask.mode == "L"
+        assert mask.getpixel((0, 0)) == 255
+
+
+@pytest.mark.asyncio
+async def test_transparent_areas_of_a_mask_become_black(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png"])
+    _serve_masks(monkeypatch, _mask_uri(1920, 1080, "RGBA", (255, 255, 255, 0)))
+
+    payload = await node._build_payload()
+
+    with _decoded_mask(payload["keyframes"][0]["image_uri"]) as mask:
+        assert mask.getpixel((0, 0)) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_mask_must_match_the_videos_aspect_ratio(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png"])
+    _serve_masks(monkeypatch, _mask_uri(1080, 1080))
+
+    with pytest.raises(NodeError, match="subject mask 1' is 1080x1080.*source video is 1920x1080"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_at_most_five_masks(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _mask_node(monkeypatch, [f"{{outputs}}/m{i}.png" for i in range(6)])
+    node.set_parameter_value("mask_times", [float(i) for i in range(6)])
+
+    with pytest.raises(NodeError, match="Alpha Gen takes up to 5 masks; you connected 6"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_two_masks_on_one_frame_are_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png", "{outputs}/m1.png"])
+    node.set_parameter_value("mask_times", [1.0, 1.01])
+
+    with pytest.raises(NodeError, match="Two masks fall on the same frame"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_consecutive_frame_start_times_at_23_976_fps_are_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    fps = 24000 / 1001
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png", "{outputs}/m1.png"], fps=fps)
+    node.set_parameter_value("mask_times", [0.0, 1 / fps])
+    _serve_masks(monkeypatch, _mask_uri(1920, 1080), _mask_uri(1920, 1080))
+
+    payload = await node._build_payload()
+
+    assert len(payload["keyframes"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_negative_mask_time_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png"])
+    node.set_parameter_value("mask_times", [-1.0])
+
+    with pytest.raises(NodeError, match="must be 0 seconds or more"):
+        await node._build_payload()

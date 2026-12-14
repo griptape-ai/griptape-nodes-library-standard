@@ -255,7 +255,156 @@ def video_probe_from_metadata(metadata: ffmpeg_utils.VideoMetadata) -> VideoProb
     )
 
 
-class LTXVideoVfxBase(public_video_url_mixin.PublicVideoUrlMixin, proxy.GriptapeProxyNode):
+class LtxImageInputMixin(public_video_url_mixin.PublicVideoUrlMixin):
+    """Check, prepare and upload image inputs for the LTX endpoints that take stills.
+
+    It uploads through `PublicVideoUrlMixin._upload_media_to_public_url`, the same flow as the video input.
+    """
+
+    name: str
+
+    # Image input ------------------------------------------------------------------------------
+
+    async def _prepare_image(
+        self, image_input: Any, *, label: str, reference_size: tuple[int, int] | None = None
+    ) -> str:
+        """Check an image against LTX's limits, without uploading it. Returns a public URL or a data URI.
+
+        An already-public https URL is returned as it is, after a check of its extension. Any other image is
+        read here, judged by its bytes for format, aspect ratio (against `reference_size`, when given) and
+        size, and returned as a data URI whose MIME type is the one its bytes show.
+        """
+        if not image_input:
+            msg = f"Connect an image to '{label}'."
+            raise core_types.NodeError(msg)
+
+        image_value = media.coerce_media_url_or_data_uri(image_input, kind="image")
+        if image_value and media.is_public_https_domain_url(image_value):
+            self._check_image_url_extension(image_value, label=label)
+            return image_value
+
+        source = await media.prepare_media_data_uri(
+            image_input, kind="image", node_name=self.name, fallback_mime="image/png"
+        )
+        if not source:
+            msg = f"Could not read the image in '{label}'. Check that it exists and is a supported format."
+            raise core_types.NodeError(msg)
+        mime_type, encoded = self._inspect_image(source, label=label)
+        data_uri = f"data:{mime_type};base64,{encoded}"
+        if reference_size is not None:
+            self._check_image_aspect_ratio(encoded, reference_size, label=label)
+
+        decoded_size = public_video_url_mixin.decoded_data_uri_size(data_uri)
+        if decoded_size > MAX_IMAGE_FILE_SIZE_BYTES:
+            msg = (
+                f"The image in '{label}' is {decoded_size / MB:.1f} MB, over LTX's "
+                f"{MAX_IMAGE_FILE_SIZE_BYTES // MB} MB limit for images. Reduce its size or save it as JPEG and try again."
+            )
+            raise core_types.NodeError(msg)
+        return data_uri
+
+    async def _publish_image(self, prepared: str, *, label: str) -> str:
+        """Turn a prepared image into the `image_uri` value: a public URL, else the data URI itself.
+
+        A public URL passes through. A data URI is uploaded to Griptape Cloud, so LTX fetches it and the
+        request body stays small, and it is the corrected data URI that is uploaded, so the uploaded file's
+        type matches its bytes. Where the upload can't run, the data URI is sent, if it fits LTX's 7 MB
+        encoded limit.
+        """
+        if not prepared.startswith("data:"):
+            return prepared
+
+        public_url = await self._upload_image_to_public_url(prepared)
+        if public_url:
+            return public_url
+
+        decoded_size = public_video_url_mixin.decoded_data_uri_size(prepared)
+        if decoded_size > MAX_IMAGE_DATA_URI_SIZE_BYTES:
+            msg = (
+                f"The image in '{label}' is {decoded_size / MB:.1f} MB. It could not be uploaded to Griptape "
+                "Cloud, so it would be sent inside the request, where LTX accepts images up to 7 MB encoded "
+                f"(about {MAX_IMAGE_DATA_URI_SIZE_BYTES / MB:.1f} MB). Check your Griptape Cloud API key, "
+                "or reduce its size or save it as JPEG, and try again."
+            )
+            raise core_types.NodeError(msg)
+        return prepared
+
+    @staticmethod
+    def _displayed_image_size(encoded: str) -> tuple[int, int] | None:
+        """Return the (width, height) of a base64 image as it is displayed, or None when it can't be read.
+
+        An EXIF orientation that turns the image a quarter swaps the two, because the API applies it.
+        """
+        try:
+            with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
+                width, height = image.size
+                orientation = image.getexif().get(EXIF_ORIENTATION_TAG)
+        except Exception:  # noqa: BLE001 - an unreadable image is left for the API to judge
+            return None
+        if orientation in EXIF_QUARTER_TURN_ORIENTATIONS:
+            width, height = height, width
+        return width, height
+
+    @classmethod
+    def _check_image_aspect_ratio(cls, encoded: str, reference_size: tuple[int, int], *, label: str) -> None:
+        """Raise a NodeError when the image's displayed aspect ratio is over 1% from the reference's.
+
+        Skipped when either size is unknown.
+        """
+        size = cls._displayed_image_size(encoded)
+        reference_width, reference_height = reference_size
+        if size is None or reference_width <= 0 or reference_height <= 0:
+            return
+        width, height = size
+        if width <= 0 or height <= 0:
+            return
+        ratio = width / height
+        reference_ratio = reference_width / reference_height
+        if abs(ratio - reference_ratio) / reference_ratio > KEYFRAME_ASPECT_RATIO_TOLERANCE:
+            msg = (
+                f"The image in '{label}' is {width}x{height} (aspect ratio {ratio:.3f}), but the source video is "
+                f"{reference_width}x{reference_height} ({reference_ratio:.3f}). LTX needs an image within 1% of the "
+                "video's aspect ratio. Crop or resize it to match and try again."
+            )
+            raise core_types.NodeError(msg)
+
+    @staticmethod
+    def _check_image_url_extension(url: str, *, label: str) -> None:
+        """Raise a NodeError when a URL's extension names an image format LTX doesn't accept."""
+        path = urllib.parse.urlparse(url).path.lower()
+        extension = path[path.rfind(".") :] if "." in path.rsplit("/", 1)[-1] else ""
+        if extension in OTHER_IMAGE_EXTENSIONS:
+            msg = f"The image in '{label}' is a '{extension}' file. LTX accepts PNG, JPEG or WEBP images. Convert it and try again."
+            raise core_types.NodeError(msg)
+
+    @staticmethod
+    def _inspect_image(data_uri: str, *, label: str) -> tuple[str, str]:
+        """Return the (MIME type, base64 payload) of an image data URI, judged by its bytes.
+
+        The declared MIME type is ignored: a PNG labelled `image/jpg` is still sent as `image/png`.
+        Raises a NodeError for anything that isn't a PNG, JPEG or WEBP.
+        """
+        header, _, encoded = data_uri.partition(",")
+        mime_type = None
+        if ";base64" in header and encoded:
+            try:
+                mime_type = detect_image_mime_type(base64.b64decode(encoded[:64] + "=" * (-len(encoded[:64]) % 4)))
+            except ValueError:
+                mime_type = None
+        if mime_type is None:
+            msg = f"The image in '{label}' isn't a PNG, JPEG or WEBP file, the only formats LTX accepts. Convert it and try again."
+            raise core_types.NodeError(msg)
+        return mime_type, encoded
+
+    async def _upload_image_to_public_url(self, image_input: Any) -> str | None:
+        """Upload the image to Griptape Cloud and return a public URL, or None to fall back to base64.
+
+        The same flow as the video input, through the mixin's `_upload_media_to_public_url`.
+        """
+        return await self._upload_media_to_public_url(image_input, kind="image")
+
+
+class LTXVideoVfxBase(LtxImageInputMixin, proxy.GriptapeProxyNode):
     """Base for LTX nodes that turn one source video into a new video through the Griptape Cloud proxy.
 
     Subclasses set the class attributes below, call the `_add_*` helpers from `__init__` in the order
@@ -512,146 +661,6 @@ class LTXVideoVfxBase(public_video_url_mixin.PublicVideoUrlMixin, proxy.Griptape
                 "Check your Griptape Cloud API key, or use smaller images and a shorter video, and try again."
             )
             raise core_types.NodeError(msg)
-
-    # Image input ------------------------------------------------------------------------------
-
-    async def _prepare_image(
-        self, image_input: Any, *, label: str, reference_size: tuple[int, int] | None = None
-    ) -> str:
-        """Check an image against LTX's limits, without uploading it. Returns a public URL or a data URI.
-
-        An already-public https URL is returned as it is, after a check of its extension. Any other image is
-        read here, judged by its bytes for format, aspect ratio (against `reference_size`, when given) and
-        size, and returned as a data URI whose MIME type is the one its bytes show.
-        """
-        if not image_input:
-            msg = f"Connect an image to '{label}'."
-            raise core_types.NodeError(msg)
-
-        image_value = media.coerce_media_url_or_data_uri(image_input, kind="image")
-        if image_value and media.is_public_https_domain_url(image_value):
-            self._check_image_url_extension(image_value, label=label)
-            return image_value
-
-        source = await media.prepare_media_data_uri(
-            image_input, kind="image", node_name=self.name, fallback_mime="image/png"
-        )
-        if not source:
-            msg = f"Could not read the image in '{label}'. Check that it exists and is a supported format."
-            raise core_types.NodeError(msg)
-        mime_type, encoded = self._inspect_image(source, label=label)
-        data_uri = f"data:{mime_type};base64,{encoded}"
-        if reference_size is not None:
-            self._check_image_aspect_ratio(encoded, reference_size, label=label)
-
-        decoded_size = public_video_url_mixin.decoded_data_uri_size(data_uri)
-        if decoded_size > MAX_IMAGE_FILE_SIZE_BYTES:
-            msg = (
-                f"The image in '{label}' is {decoded_size / MB:.1f} MB, over LTX's "
-                f"{MAX_IMAGE_FILE_SIZE_BYTES // MB} MB limit for images. Reduce its size or save it as JPEG and try again."
-            )
-            raise core_types.NodeError(msg)
-        return data_uri
-
-    async def _publish_image(self, prepared: str, *, label: str) -> str:
-        """Turn a prepared image into the `image_uri` value: a public URL, else the data URI itself.
-
-        A public URL passes through. A data URI is uploaded to Griptape Cloud, so LTX fetches it and the
-        request body stays small, and it is the corrected data URI that is uploaded, so the uploaded file's
-        type matches its bytes. Where the upload can't run, the data URI is sent, if it fits LTX's 7 MB
-        encoded limit.
-        """
-        if not prepared.startswith("data:"):
-            return prepared
-
-        public_url = await self._upload_image_to_public_url(prepared)
-        if public_url:
-            return public_url
-
-        decoded_size = public_video_url_mixin.decoded_data_uri_size(prepared)
-        if decoded_size > MAX_IMAGE_DATA_URI_SIZE_BYTES:
-            msg = (
-                f"The image in '{label}' is {decoded_size / MB:.1f} MB. It could not be uploaded to Griptape "
-                "Cloud, so it would be sent inside the request, where LTX accepts images up to 7 MB encoded "
-                f"(about {MAX_IMAGE_DATA_URI_SIZE_BYTES / MB:.1f} MB). Check your Griptape Cloud API key, "
-                "or reduce its size or save it as JPEG, and try again."
-            )
-            raise core_types.NodeError(msg)
-        return prepared
-
-    @staticmethod
-    def _displayed_image_size(encoded: str) -> tuple[int, int] | None:
-        """Return the (width, height) of a base64 image as it is displayed, or None when it can't be read.
-
-        An EXIF orientation that turns the image a quarter swaps the two, because the API applies it.
-        """
-        try:
-            with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
-                width, height = image.size
-                orientation = image.getexif().get(EXIF_ORIENTATION_TAG)
-        except Exception:  # noqa: BLE001 - an unreadable image is left for the API to judge
-            return None
-        if orientation in EXIF_QUARTER_TURN_ORIENTATIONS:
-            width, height = height, width
-        return width, height
-
-    @classmethod
-    def _check_image_aspect_ratio(cls, encoded: str, reference_size: tuple[int, int], *, label: str) -> None:
-        """Raise a NodeError when the image's displayed aspect ratio is over 1% from the reference's.
-
-        Skipped when either size is unknown.
-        """
-        size = cls._displayed_image_size(encoded)
-        reference_width, reference_height = reference_size
-        if size is None or reference_width <= 0 or reference_height <= 0:
-            return
-        width, height = size
-        if width <= 0 or height <= 0:
-            return
-        ratio = width / height
-        reference_ratio = reference_width / reference_height
-        if abs(ratio - reference_ratio) / reference_ratio > KEYFRAME_ASPECT_RATIO_TOLERANCE:
-            msg = (
-                f"The image in '{label}' is {width}x{height} (aspect ratio {ratio:.3f}), but the source video is "
-                f"{reference_width}x{reference_height} ({reference_ratio:.3f}). LTX needs an image within 1% of the "
-                "video's aspect ratio. Crop or resize it to match and try again."
-            )
-            raise core_types.NodeError(msg)
-
-    @staticmethod
-    def _check_image_url_extension(url: str, *, label: str) -> None:
-        """Raise a NodeError when a URL's extension names an image format LTX doesn't accept."""
-        path = urllib.parse.urlparse(url).path.lower()
-        extension = path[path.rfind(".") :] if "." in path.rsplit("/", 1)[-1] else ""
-        if extension in OTHER_IMAGE_EXTENSIONS:
-            msg = f"The image in '{label}' is a '{extension}' file. LTX accepts PNG, JPEG or WEBP images. Convert it and try again."
-            raise core_types.NodeError(msg)
-
-    @staticmethod
-    def _inspect_image(data_uri: str, *, label: str) -> tuple[str, str]:
-        """Return the (MIME type, base64 payload) of an image data URI, judged by its bytes.
-
-        The declared MIME type is ignored: a PNG labelled `image/jpg` is still sent as `image/png`.
-        Raises a NodeError for anything that isn't a PNG, JPEG or WEBP.
-        """
-        header, _, encoded = data_uri.partition(",")
-        mime_type = None
-        if ";base64" in header and encoded:
-            try:
-                mime_type = detect_image_mime_type(base64.b64decode(encoded[:64] + "=" * (-len(encoded[:64]) % 4)))
-            except ValueError:
-                mime_type = None
-        if mime_type is None:
-            msg = f"The image in '{label}' isn't a PNG, JPEG or WEBP file, the only formats LTX accepts. Convert it and try again."
-            raise core_types.NodeError(msg)
-        return mime_type, encoded
-
-    async def _upload_image_to_public_url(self, image_input: Any) -> str | None:
-        """Upload the image to Griptape Cloud and return a public URL, or None to fall back to base64.
-
-        The same flow as the video input, through the mixin's `_upload_media_to_public_url`.
-        """
-        return await self._upload_media_to_public_url(image_input, kind="image")
 
     # Prompt -----------------------------------------------------------------------------------
 

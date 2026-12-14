@@ -5,21 +5,30 @@ when_to_use: Use it when you need to cut the subject out of a video without a gr
 
 ## When to use it
 
-You want a moving matte for a clip without a green screen. Connect the video to `video` and run the node. `mask_video` is a greyscale video where white is the subject, black is transparent and grey is partly transparent. Turn on `output_rgba_prores` to also get the original footage with that matte as its alpha.
+You want a moving matte for a clip without a green screen. Connect the video to `video` and run the node. `mask_video` is a greyscale video where white is the subject, black is transparent and grey is partly transparent. Turn on `output_rgba_prores` to also get the original footage with that matte as its alpha. Without masks, LTX mattes the main subject of the shot. To choose a different subject, connect rough masks to `subject masks`.
 
 ## What it needs
 
 - A Griptape Nodes license or a Griptape Cloud API key (`GT_CLOUD_API_KEY`). To use your own LTX Studio key (`LTX_API_KEY`) instead, set **API Key Provider** to **Customer**.
 - The node waits for the result. `timeout` sets how long, 600 seconds by default, or 0 for no limit. If a run times out, the **Refresh** button on the node fetches the result later.
-- Input limits: at least 1 fps, a long side of up to 3840 pixels, a short side of up to 2160 pixels, an aspect ratio no wider than 32:9, and 200 MB. The frame limit depends on the short side: up to 1080 pixels 3,072 frames, up to 1440 pixels 2,800 frames, and above that 720 frames.
+- Input limits: at least 1 fps, a long side of up to 3840 pixels, a short side of 480 to 2160 pixels, an aspect ratio no wider than 32:9, and 200 MB. The frame limit depends on the short side: up to 1080 pixels 3,072 frames, up to 1440 pixels 2,800 frames, and above that 720 frames.
 - Billing is per second of video, by its short side. Hover over `video` in the editor to see the rates.
 - A local file is uploaded to Griptape Cloud as a short-lived public link, which is deleted after the run. A public link to another website is sent as it is, and Griptape Cloud downloads it first, which can take about 2.5 minutes for a large file. A local file starts faster. If the upload is not possible, the video is embedded in the request instead, which only works for files up to about 11 MB.
 
 ## Parameters
 
+### subject masks and mask times
+
+Optional rough masks that choose which subject to matte. They are two lists paired by row: the first mask goes with the first time, and so on. Use up to five masks, each on a different frame.
+
+- Paint what to keep white and what to exclude black, on a still from the video, keeping its framing and aspect ratio (within 1%). A rough shape is usually enough. Follow the subject's edges more closely when nearby objects look similar.
+- Add a row to `mask times` with the time of the frame the mask was drawn on, in seconds from the start of the video. Use the frame's start time: its frame number divided by the frame rate. With a single mask and no time, the mask is at 0 seconds.
+- Start with one mask where the subject is clearly visible. Add more after an occlusion, a cut, when the subject re-enters or turns, or when a new object enters that you want to exclude. Select the same subject in every mask.
+- The node sends every mask as an 8-bit greyscale PNG, because LTX refuses masks with an alpha channel. Transparent areas count as black, so a white shape painted on a transparent layer works.
+
 ### output_rgba_prores
 
-Also saves the input as a ProRes 4444 `.mov` with the matte as straight alpha. The files are very large, about 42 MB per second at 1080p and 172 MB per second at 4K. `rgba_video` and `rgba_video_file` only show when this is on. When it is off, the matte is fetched straight from LTX.
+Also saves the input as a ProRes 4444 `.mov` with the matte as straight alpha. Its colour keeps the input's bit depth, up to 10 bits, and its colour tags, so an HDR input stays HDR. Its alpha is the matte at 10 bits, finer than the 8-bit matte MP4. The files are very large, about 42 MB per second at 1080p and 172 MB per second at 4K. `rgba_video` and `rgba_video_file` only show when this is on. When it is off, the matte is fetched straight from LTX.
 
 ### direct_download
 
@@ -27,7 +36,7 @@ Downloads the results straight from LTX to this machine instead of through Gript
 
 ### mask_video
 
-The matte as an MP4, saved at `output_file`.
+The 8-bit matte as an MP4, saved at `output_file`. Both outputs have the input's frames and frame timing, so a 23.976 fps clip stays at 23.976 fps.
 
 ### rgba_video
 
