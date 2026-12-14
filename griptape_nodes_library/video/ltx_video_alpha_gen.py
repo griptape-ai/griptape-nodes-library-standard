@@ -589,7 +589,7 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
                 {"image_uri": mask_uri, "time": seconds}
                 for mask_uri, (_, seconds) in zip(mask_uris, masks, strict=True)
             ]
-        ltx_video_vfx_base.LTXVideoVfxBase._check_request_size(payload)
+        self._check_request_size(payload)
         return payload
 
     def _probe_cached_input(self, video: Any) -> _ProbeResult | None:

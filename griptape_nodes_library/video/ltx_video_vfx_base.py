@@ -263,6 +263,21 @@ class LtxImageInputMixin(public_video_url_mixin.PublicVideoUrlMixin):
 
     name: str
 
+    @staticmethod
+    def _check_request_size(payload: dict[str, Any]) -> None:
+        """Raise a NodeError when the request body would be over LTX's 32 MB limit.
+
+        Only inputs sent as base64 data URIs can push it there: public URLs are a few hundred bytes.
+        """
+        size = len(json.dumps(payload).encode())
+        if size > MAX_REQUEST_BODY_BYTES:
+            msg = (
+                f"The request is {size / MB:.1f} MB, over LTX's {MAX_REQUEST_BODY_BYTES // MB} MB "
+                "limit. The media could not be uploaded to Griptape Cloud, so it was sent inside the request. "
+                "Check your Griptape Cloud API key, or use smaller images and a shorter video, and try again."
+            )
+            raise core_types.NodeError(msg)
+
     # Image input ------------------------------------------------------------------------------
 
     async def _prepare_image(
@@ -648,21 +663,6 @@ class LTXVideoVfxBase(LtxImageInputMixin, proxy.GriptapeProxyNode):
             await super()._process_generation()
         finally:
             await self._cleanup_video_uploads()
-
-    @staticmethod
-    def _check_request_size(payload: dict[str, Any]) -> None:
-        """Raise a NodeError when the request body would be over LTX's 32 MB limit.
-
-        Only inputs sent as base64 data URIs can push it there: public URLs are a few hundred bytes.
-        """
-        size = len(json.dumps(payload).encode())
-        if size > MAX_REQUEST_BODY_BYTES:
-            msg = (
-                f"The request is {size / MB:.1f} MB, over LTX's {MAX_REQUEST_BODY_BYTES // MB} MB "
-                "limit. The media could not be uploaded to Griptape Cloud, so it was sent inside the request. "
-                "Check your Griptape Cloud API key, or use smaller images and a shorter video, and try again."
-            )
-            raise core_types.NodeError(msg)
 
     # Prompt -----------------------------------------------------------------------------------
 
