@@ -85,6 +85,7 @@ class LTXVideoLayoutToRender(ltx_video_vfx_base.LTXVideoVfxBase):
     OUTPUT_ACTION = "rendered"
     OUTPUT_TOOLTIP = "Saved rendered video, with the layout's camera and motion in the look image's style"
     STATUS_TOPIC = "layout to render"
+    PROMPT_REQUIRED_MESSAGE = "Enter a 'prompt' describing the render, including the action and the look you want."
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -251,11 +252,3 @@ class LTXVideoLayoutToRender(ltx_video_vfx_base.LTXVideoVfxBase):
             ]
         self._check_request_size(payload)
         return payload
-
-    def _required_prompt(self) -> str:
-        """Return the trimmed prompt, or raise a NodeError when it is blank."""
-        prompt = str(self.get_parameter_value("prompt") or "").strip()
-        if not prompt:
-            msg = "Enter a 'prompt' describing the render, including the action and the look you want."
-            raise core_types.NodeError(msg)
-        return prompt

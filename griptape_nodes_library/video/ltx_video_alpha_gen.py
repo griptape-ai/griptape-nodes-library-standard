@@ -51,21 +51,6 @@ MASK_IMAGES_PARAMETER = "subject_masks"
 MASK_TIMES_PARAMETER = "mask_times"
 MASK_IMAGES_LABEL = "subject masks"
 MASK_TIMES_LABEL = "mask times"
-# AlphaGen V2 takes up to this many rough masks, each on a different frame, to choose the subject.
-MAX_MASKS = 5
-
-MASK_SPEC = ltx_video_keyframes.KeyframeSpec(
-    endpoint="Alpha Gen",
-    max_keyframes=MAX_MASKS,
-    # LTX gives no upper limit; a time past the end of the clip counts as the last frame.
-    max_time_seconds=None,
-    images_label=MASK_IMAGES_LABEL,
-    times_label=MASK_TIMES_LABEL,
-    image_noun="mask",
-    stills_noun="masks",
-    item_noun="mask",
-    required=False,
-)
 
 # Input limits per the LTX alpha generation docs.
 # The frame cap falls as resolution rises. Each entry is (largest short side it covers, frame cap),
@@ -79,6 +64,24 @@ MIN_SHORT_SIDE = 480
 # Longest allowed long:short aspect ratio, 32:9.
 MAX_ASPECT_LONG = 32
 MAX_ASPECT_SHORT = 9
+
+# AlphaGen V2 takes up to this many rough masks, each on a different frame, to choose the subject.
+MAX_MASKS = 5
+# No accepted input is longer than the largest frame cap at the lowest frame rate, so a later mask
+# time is refused before it is multiplied by a frame rate (a huge one would overflow).
+MAX_MASK_TIME_SECONDS = FRAME_CAPS_BY_SHORT_SIDE[0][1] / MIN_FPS
+
+MASK_SPEC = ltx_video_keyframes.KeyframeSpec(
+    endpoint="Alpha Gen",
+    max_keyframes=MAX_MASKS,
+    max_time_seconds=MAX_MASK_TIME_SECONDS,
+    images_label=MASK_IMAGES_LABEL,
+    times_label=MASK_TIMES_LABEL,
+    image_noun="mask",
+    stills_noun="masks",
+    item_noun="mask",
+    required=False,
+)
 
 
 def _max_frames_for_short_side(short_side: int) -> int:
@@ -290,6 +293,8 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
         # Probe results cached for the duration of one run, so the size estimate and the input
         # validation share one ffprobe. None outside a run: the cache never outlives it.
         self._probe_cache: dict[str, _ProbeResult | None] | None = None
+        # The non-fatal notices of the current run, shown together in the status.
+        self._run_warnings: list[str] = []
 
         self._update_rgba_visibility()
 
@@ -326,6 +331,7 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
     async def _process_generation(self) -> None:
         self._reset_video_uploads()
         self._probe_cache = {}
+        self._run_warnings = []
         try:
             await super()._process_generation()
         finally:
@@ -571,9 +577,13 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
         return self._probe_video_cached(video_url) if video_url else None
 
     def _warn(self, message: str) -> None:
-        """Log a non-fatal notice and show it as the run's in-progress status."""
+        """Log a non-fatal notice and show it with the run's earlier ones as its in-progress status.
+
+        An in-progress message leaves the success flag that routes the node untouched.
+        """
         logger.warning("%s: %s", self.name, message)
-        self.status_component.clear_execution_status(initial_message=message)
+        self._run_warnings.append(message)
+        self.status_component.clear_execution_status(initial_message="\n\n".join(self._run_warnings))
 
     async def _prepare_mask(self, mask_input: Any, *, label: str, reference_size: tuple[int, int] | None) -> str:
         """Read a mask and return it as an 8-bit greyscale PNG data URI with no alpha channel.
@@ -640,9 +650,7 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
             "length and size before starting, which can take up to about 2.5 minutes for a large file "
             "on a slow server. Connect a local file instead for a faster start."
         )
-        logger.warning("%s: %s", self.name, message)
-        # An in-progress message: leaves the success flag that routes the node untouched.
-        self.status_component.clear_execution_status(initial_message=message)
+        self._warn(message)
 
     def _direct_download_result_urls(self, result_json: dict[str, Any]) -> list[tuple[str, str]]:
         """Map the LTX job result to the hosted-artifact order: the matte MP4 first, then the ProRes."""

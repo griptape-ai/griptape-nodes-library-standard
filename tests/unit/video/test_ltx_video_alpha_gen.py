@@ -693,5 +693,25 @@ async def test_a_negative_mask_time_is_rejected(monkeypatch: pytest.MonkeyPatch)
     node = _mask_node(monkeypatch, ["{outputs}/m0.png"])
     node.set_parameter_value("mask_times", [-1.0])
 
-    with pytest.raises(NodeError, match="must be 0 seconds or more"):
+    with pytest.raises(NodeError, match="between 0 and 3072 seconds"):
         await node._build_payload()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seconds", [3072.01, 1e308])
+async def test_a_mask_time_past_the_longest_input_is_rejected(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png"])
+    node.set_parameter_value("mask_times", [seconds])
+
+    with pytest.raises(NodeError, match="between 0 and 3072 seconds"):
+        await node._build_payload()
+
+
+def test_warnings_in_one_run_are_shown_together() -> None:
+    node = _node()
+    node.status_component = MagicMock()
+
+    node._warn("first")
+    node._warn("second")
+
+    node.status_component.clear_execution_status.assert_called_with(initial_message="first\n\nsecond")

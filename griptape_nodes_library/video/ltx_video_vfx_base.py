@@ -433,6 +433,8 @@ class LTXVideoVfxBase(LtxImageInputMixin, proxy.GriptapeProxyNode):
     # Wording for the output tooltip and the status parameters.
     OUTPUT_TOOLTIP: ClassVar[str]
     STATUS_TOPIC: ClassVar[str]
+    # Shown when a node that requires a prompt runs without one.
+    PROMPT_REQUIRED_MESSAGE: ClassVar[str] = "Enter a 'prompt' describing the change."
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -668,8 +670,7 @@ class LTXVideoVfxBase(LtxImageInputMixin, proxy.GriptapeProxyNode):
         """Return the trimmed prompt, or raise a NodeError when it is blank."""
         prompt = str(self.get_parameter_value("prompt") or "").strip()
         if not prompt:
-            msg = "Enter a 'prompt' describing the change."
-            raise core_types.NodeError(msg)
+            raise core_types.NodeError(self.PROMPT_REQUIRED_MESSAGE)
         return prompt
 
     # Results ----------------------------------------------------------------------------------
