@@ -30,7 +30,7 @@ Which Tripo model to use. The node shows only the options that version supports 
 | --- | --- |
 | P2 | Preview. Low-poly with quad mesh output. |
 | P1 | Premium. Low-poly with stable topology. |
-| H3.5 | Preview. Highest detail with geometry control. |
+| H3.5 | Preview with limited access until Tripo's general release. Highest detail with geometry control. |
 | H3 v3.1 (default) | High detail with geometry control. |
 | H3 v3.0 | High detail with geometry control. |
 | v1.4 | Legacy. Basic parameters only, with no texture options. |

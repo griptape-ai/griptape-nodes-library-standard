@@ -255,8 +255,8 @@ def test_capabilities_need_both_a_model_and_an_endpoint_that_has_them() -> None:
     assert supports(TripoEndpoint.TEXT, "v3.1-20260211", TripoCapability.NEGATIVE_PROMPT)
 
 
-def test_h3_5_sends_neither_quad_nor_face_limit() -> None:
-    """Tripo lists quad mesh as unsupported on H3.5, as it is on the rest of the H3 line."""
+def test_h3_5_supports_neither_quad_nor_face_limit() -> None:
+    """Tripo rejects quad on H3.5 (code 1004); like the rest of the H3 line it takes no face_limit."""
     for endpoint in ENDPOINTS:
         assert not supports(endpoint, "v3.5-20261108", TripoCapability.QUAD)
         assert not supports(endpoint, "v3.5-20261108", TripoCapability.FACE_LIMIT)
@@ -359,6 +359,29 @@ async def test_text_payload_gates_negative_prompt_and_geometry_quality() -> None
     assert "negative_prompt" not in payload
     assert "geometry_quality" not in payload
     assert "texture" not in payload
+
+
+@pytest.mark.asyncio
+async def test_text_payload_drops_p2_quad_and_face_limit_on_switching_to_h3_5() -> None:
+    """Values left over from P2 must not reach Tripo, which rejects quad on H3.5 with code 1004."""
+    node = TripoTextTo3DGeneration(name="TripoText")
+    node.set_parameter_value("prompt", "a small red cube")
+    node.set_parameter_value("negative_prompt", "blurry")
+    node.set_parameter_value("model_version", "P2-20260801")
+    node.set_parameter_value("quad", True)
+    node.set_parameter_value("face_limit", 1000)
+
+    node.set_parameter_value("model_version", "v3.5-20261108")
+    payload = await node._build_payload()
+
+    assert payload["model_version"] == "v3.5-20261108"
+    assert "quad" not in payload
+    assert "face_limit" not in payload
+    assert payload["geometry_quality"] == "standard"
+    assert payload["negative_prompt"] == "blurry"
+    assert _parameter(node, "quad").hide is True
+    assert _parameter(node, "face_limit").hide is True
+    assert _parameter(node, "geometry_quality").hide is False
 
 
 @pytest.mark.asyncio
