@@ -221,3 +221,13 @@ def test_the_frame_cap_is_checked_against_an_exact_count(node: Node) -> None:
     node._check_limits(_probe(frames=385, duration=385 / 24))
     with pytest.raises(core_types.NodeError, match="386 frames.*up to 385"):
         node._check_limits(_probe(frames=386, duration=386 / 24))
+
+
+@pytest.mark.asyncio
+async def test_blank_strength_rows_past_the_keyframes_are_ignored(node: Node) -> None:
+    node.set_parameter_value("keyframe_images", [artifacts.ImageUrlArtifact(IMAGE_0)])
+    node.set_parameter_value("keyframe_strengths", [0.5, []])
+
+    payload = await node._build_payload()
+
+    assert payload["keyframes"] == [{"image_uri": IMAGE_0, "time": 0.0, "strength": 0.5}]

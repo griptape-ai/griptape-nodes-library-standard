@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+import typing
 
 from griptape_nodes.exe_types import core_types
 from griptape_nodes.exe_types.param_types import parameter_image, parameter_string
@@ -87,7 +87,7 @@ class LTXVideoLayoutToRender(ltx_video_vfx_base.LTXVideoVfxBase):
     STATUS_TOPIC = "layout to render"
     PROMPT_REQUIRED_MESSAGE = "Enter a 'prompt' describing the render, including the action and the look you want."
 
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(self, **kwargs: typing.Any) -> None:
         super().__init__(**kwargs)
 
         # INPUTS / PROPERTIES
@@ -204,10 +204,10 @@ class LTXVideoLayoutToRender(ltx_video_vfx_base.LTXVideoVfxBase):
             )
             raise core_types.NodeError(msg)
 
-    def _keyframe_rows(self, name: str) -> list[Any]:
+    def _keyframe_rows(self, name: str) -> list[typing.Any]:
         return ltx_video_keyframes.keyframe_rows(self, name)
 
-    async def _build_payload(self) -> dict[str, Any]:
+    async def _build_payload(self) -> dict[str, typing.Any]:
         video = self.get_parameter_value("video")
         probed = await self._probe_and_check_video(video)
 
@@ -244,7 +244,7 @@ class LTXVideoLayoutToRender(ltx_video_vfx_base.LTXVideoVfxBase):
         )
         video_uri = await self._resolve_video_uri(video)
 
-        payload: dict[str, Any] = {"video_uri": video_uri, "look_uri": look_uri, "prompt": prompt}
+        payload: dict[str, typing.Any] = {"video_uri": video_uri, "look_uri": look_uri, "prompt": prompt}
         if keyframes:
             payload["keyframes"] = [
                 {"image_uri": image_uri, "time": seconds} | ({"strength": strength} if strength is not None else {})

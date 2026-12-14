@@ -668,15 +668,6 @@ async def test_at_most_five_masks(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_two_masks_on_one_frame_are_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    node = _mask_node(monkeypatch, ["{outputs}/m0.png", "{outputs}/m1.png"])
-    node.set_parameter_value("mask_times", [1.0, 1.01])
-
-    with pytest.raises(NodeError, match="Two masks fall on the same frame"):
-        await node._build_payload()
-
-
-@pytest.mark.asyncio
 async def test_consecutive_frame_start_times_at_23_976_fps_are_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
     fps = 24000 / 1001
     node = _mask_node(monkeypatch, ["{outputs}/m0.png", "{outputs}/m1.png"], fps=fps)
@@ -715,3 +706,89 @@ def test_warnings_in_one_run_are_shown_together() -> None:
     node._warn("second")
 
     node.status_component.clear_execution_status.assert_called_with(initial_message="first\n\nsecond")
+
+
+def _encoded(image: Any, **save_kwargs: Any) -> str:
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG", **save_kwargs)
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+def _greyscale(encoded: str) -> list[int]:
+    with Image.open(io.BytesIO(base64.b64decode(LTXVideoAlphaGen._greyscale_png(encoded, "mask")))) as mask:
+        assert mask.mode == "L"
+        return [int(mask.getpixel((x, 0))) for x in range(mask.width)]  # type: ignore[arg-type]
+
+
+def test_a_16_bit_mask_is_scaled_not_clipped() -> None:
+    image = Image.new("I;16", (4, 1))
+    image.putdata([0, 300, 32768, 65535])
+
+    assert _greyscale(_encoded(image)) == [0, 1, 127, 255]
+
+
+@pytest.mark.parametrize(
+    ("mode", "colour", "transparent"),
+    [("RGB", (0, 255, 0), (0, 255, 0)), ("L", 200, 200)],
+)
+def test_a_transparent_colour_becomes_black_in_any_mode(mode: str, colour: Any, transparent: Any) -> None:
+    image = Image.new(mode, (2, 1), colour)
+
+    assert _greyscale(_encoded(image, transparency=transparent)) == [0, 0]
+
+
+@pytest.mark.asyncio
+async def test_a_mask_is_judged_against_the_displayed_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Anamorphic: stored 1440x1080 with 4:3 pixels, displayed 1920x1080.
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png"])
+    _stub_probe(node, monkeypatch, alpha_module._ProbeResult(1440, 1080, 240, 10.0, 24.0, 1920, 1080))
+    _serve_masks(monkeypatch, _mask_uri(1920, 1080))
+
+    payload = await node._build_payload()
+
+    assert len(payload["keyframes"]) == 1
+
+
+def test_the_probe_reads_the_sample_aspect_ratio(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node()
+    stream = {"width": 1440, "height": 1080, "sample_aspect_ratio": "4:3", "avg_frame_rate": "24/1", "nb_frames": "48"}
+    completed = MagicMock(stdout=json.dumps({"streams": [stream], "format": {"duration": "2.0"}}))
+    monkeypatch.setattr(alpha_module.run, "get_or_fetch_platform_executables_else_raise", lambda: ("ffmpeg", "ffprobe"))
+    monkeypatch.setattr(alpha_module.subprocess, "run", MagicMock(return_value=completed))
+
+    probed = node._probe_video(VIDEO_URL)
+
+    assert probed is not None
+    assert probed.displayed_size == (1920, 1080)
+
+
+@pytest.mark.parametrize("error", [OSError(7, "Argument list too long"), RuntimeError("ffmpeg is not installed")])
+def test_a_probe_that_cannot_run_leaves_the_video_to_the_proxy(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    node = _node()
+    monkeypatch.setattr(alpha_module.run, "get_or_fetch_platform_executables_else_raise", lambda: ("ffmpeg", "ffprobe"))
+    monkeypatch.setattr(alpha_module.subprocess, "run", MagicMock(side_effect=error))
+
+    assert node._probe_video(VIDEO_URL) is None
+
+
+@pytest.mark.asyncio
+async def test_close_masks_on_an_uncertain_timing_warn_but_a_repeated_time_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png", "{outputs}/m1.png"])
+    node.status_component = MagicMock()
+    node.set_parameter_value("mask_times", [1.0, 1.01])
+    _serve_masks(monkeypatch, _mask_uri(1920, 1080), _mask_uri(1920, 1080))
+
+    payload = await node._build_payload()
+
+    assert len(payload["keyframes"]) == 2
+    assert (
+        "may fall on the same frame" in node.status_component.clear_execution_status.call_args.kwargs["initial_message"]
+    )
+
+    node.set_parameter_value("mask_times", [2.0, 2.0])
+    with pytest.raises(NodeError, match="same time"):
+        await node._build_payload()

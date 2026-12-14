@@ -7,10 +7,10 @@ are parallel list parameters, paired by position: row N of the images goes with 
 
 from __future__ import annotations
 
+import collections.abc
 import dataclasses
 import math
-from collections.abc import Callable
-from typing import Any
+import typing
 
 from griptape_nodes.exe_types import core_types
 
@@ -47,7 +47,7 @@ class KeyframeSpec:
     missing_message: str = ""
 
 
-def is_blank(value: Any) -> bool:
+def is_blank(value: typing.Any) -> bool:
     """Whether a list row is unset. An unset row of a list reads as an empty list, not None."""
     return value is None or value == [] or (isinstance(value, str) and not value.strip())
 
@@ -70,7 +70,7 @@ def _with_article(noun: str) -> str:
     return f"an {noun}" if noun[:1].lower() in "aeiou" else f"a {noun}"
 
 
-def _keyframe_time(raw_time: Any, index: int, spec: KeyframeSpec) -> float:
+def _keyframe_time(raw_time: typing.Any, index: int, spec: KeyframeSpec) -> float:
     item = spec.item_noun
     if is_blank(raw_time):
         msg = f"{item.capitalize()} {index} has no time. Set a time in seconds on every row of '{spec.times_label}'."
@@ -88,7 +88,7 @@ def _keyframe_time(raw_time: Any, index: int, spec: KeyframeSpec) -> float:
     return seconds
 
 
-def pair_keyframes(images: Any, times: Any, spec: KeyframeSpec) -> list[tuple[Any, float]]:
+def pair_keyframes(images: typing.Any, times: typing.Any, spec: KeyframeSpec) -> list[tuple[typing.Any, float]]:
     """Pair the keyframe images with their times, in the order given.
 
     The two lists must be the same length, so row N of each describes keyframe N. The one exception
@@ -124,7 +124,7 @@ def pair_keyframes(images: Any, times: Any, spec: KeyframeSpec) -> list[tuple[An
         )
         raise core_types.NodeError(msg)
 
-    pairs: list[tuple[Any, float]] = []
+    pairs: list[tuple[typing.Any, float]] = []
     for index, (image, raw_time) in enumerate(zip(image_values, time_values, strict=True), start=1):
         if is_blank(image):
             msg = (
@@ -136,13 +136,16 @@ def pair_keyframes(images: Any, times: Any, spec: KeyframeSpec) -> list[tuple[An
     return pairs
 
 
-def optional_numbers(values: Any, count: int, *, label: str, minimum: float = 0.0) -> list[float | None]:
+def optional_numbers(values: typing.Any, count: int, *, label: str, minimum: float = 0.0) -> list[float | None]:
     """Read an optional list of numbers that parallels `count` keyframes; a blank row is None.
 
     An empty list is `count` Nones. Raises a NodeError when the list has more rows than keyframes, or a
     row is not a finite number at least `minimum`.
     """
     rows = list(values) if isinstance(values, (list, tuple)) else []
+    # Blank rows past the last keyframe are unused, not extra values.
+    while len(rows) > count and is_blank(rows[-1]):
+        rows.pop()
     if len(rows) > count:
         msg = f"'{label}' has {len(rows)} row(s) but there are only {count} keyframe image(s). Remove the extra rows."
         raise core_types.NodeError(msg)
@@ -164,7 +167,7 @@ def optional_numbers(values: Any, count: int, *, label: str, minimum: float = 0.
     return numbers
 
 
-def keyframe_rows(node: Any, name: str) -> list[Any]:
+def keyframe_rows(node: typing.Any, name: str) -> list[typing.Any]:
     """Return a list parameter's rows in order, keeping unset rows as blanks.
 
     `get_parameter_value` on a list drops unset rows, which would shift every later row out of step
@@ -196,7 +199,7 @@ def check_keyframe_times(  # noqa: PLR0913
     frames_exact: bool,
     timing_uncertain: bool,
     spec: KeyframeSpec,
-    warn: Callable[[str], None],
+    warn: collections.abc.Callable[[str], None],
 ) -> None:
     """Check the keyframe times against each other and the clip.
 

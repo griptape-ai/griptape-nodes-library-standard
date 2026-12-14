@@ -32,7 +32,11 @@ from griptape_nodes_library.media import (
 from griptape_nodes_library.proxy import ArtifactKind, GriptapeProxyNode
 from griptape_nodes_library.proxy.hosted_artifacts import HostedArtifactError
 from griptape_nodes_library.proxy.output_size import estimate_prores_4444_bytes
-from griptape_nodes_library.utils.ffmpeg_utils import describe_ffmpeg_failure, is_quarter_turned
+from griptape_nodes_library.utils.ffmpeg_utils import (
+    describe_ffmpeg_failure,
+    is_quarter_turned,
+    parse_sample_aspect_ratio,
+)
 from griptape_nodes_library.video import ltx_video_keyframes, ltx_video_vfx_base
 
 logger = logging.getLogger("griptape_nodes")
@@ -106,6 +110,14 @@ class _ProbeResult(NamedTuple):
     duration_seconds: float
     # 0.0 when ffprobe reports no usable frame rate. The fps minimum is only enforced for a known rate.
     fps: float = 0.0
+    # The size as displayed, with the sample aspect ratio applied (and the same quarter-turn swap), which
+    # LTX judges a mask's aspect ratio against. 0 when unknown: the stored size is used instead.
+    display_width: int = 0
+    display_height: int = 0
+
+    @property
+    def displayed_size(self) -> tuple[int, int]:
+        return (self.display_width or self.width, self.display_height or self.height)
 
 
 def _result_url(result: dict[str, Any], key: str) -> str | None:
@@ -405,10 +417,13 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
             height = int(stream.get("height") or 0)
             if width <= 0 or height <= 0:
                 return None
+            sample_aspect_ratio = parse_sample_aspect_ratio(stream.get("sample_aspect_ratio"))
+            display_width, display_height = round(width * sample_aspect_ratio), height
             # A quarter-turned clip is stored on its side. The swap decides nothing (every check is
             # orientation-agnostic); it only keeps the dimensions in error messages as the viewer sees them.
             if is_quarter_turned(stream):
                 width, height = height, width
+                display_width, display_height = display_height, display_width
 
             fps = self._parse_frame_rate(stream)
             duration = self._positive_float(stream.get("duration")) or self._positive_float(
@@ -421,12 +436,15 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
             if duration <= 0 and frames > 0 and fps > 0:
                 duration = frames / fps
 
-            return _ProbeResult(width, height, frames, duration, fps)
+            return _ProbeResult(width, height, frames, duration, fps, display_width, display_height)
         except (
             subprocess.TimeoutExpired,
             subprocess.CalledProcessError,
             json.JSONDecodeError,
             FileLoadError,
+            # A large data URI is too long for one argument (E2BIG), and ffmpeg may be missing.
+            OSError,
+            RuntimeError,
             ValueError,
             KeyError,
             AttributeError,
@@ -475,7 +493,7 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
         if probed is None:
             return
 
-        width, height, frames, _, fps = probed
+        width, height, frames, fps = probed.width, probed.height, probed.frames, probed.fps
         long_side = max(width, height)
         short_side = min(width, height)
 
@@ -528,9 +546,6 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
         # the ProRes off, no pre-submit estimate has probed yet, so this is the run's first probe.
         await asyncio.to_thread(self._validate_video_input, video)
 
-        # Tier 1: upload to Griptape Cloud and send LTX a public URL it fetches server-side.
-        # Tier 2: base64 data URI with a pre-flight size guard.
-        # The mixin raises its own user-facing messages (unreadable or too large).
         masks = ltx_video_keyframes.pair_keyframes(
             ltx_video_keyframes.keyframe_rows(self, MASK_IMAGES_PARAMETER),
             ltx_video_keyframes.keyframe_rows(self, MASK_TIMES_PARAMETER),
@@ -544,12 +559,14 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
             frames=probed.frames if probed is not None else 0,
             # The probe doesn't say whether the frame count was read or estimated from the duration.
             frames_exact=False,
-            timing_uncertain=False,
+            # LTX keeps a variable-frame-rate input's own timing and documents no rounding rule for masks,
+            # so a collision worked out from the average rate is only a warning; a repeated time still fails.
+            timing_uncertain=True,
             spec=MASK_SPEC,
             warn=self._warn,
         )
         # Every mask is checked before any is uploaded, so a bad one leaves nothing uploaded.
-        reference_size = (probed.width, probed.height) if probed is not None else None
+        reference_size = probed.displayed_size if probed is not None else None
         prepared = await public_urls.gather_limited(
             self._prepare_mask(mask, label=f"subject mask {index}", reference_size=reference_size)
             for index, (mask, _) in enumerate(masks, start=1)
@@ -558,6 +575,9 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
             self._publish_image(mask, label=f"subject mask {index}") for index, mask in enumerate(prepared, start=1)
         )
 
+        # Tier 1: upload to Griptape Cloud and send LTX a public URL it fetches server-side.
+        # Tier 2: base64 data URI with a pre-flight size guard.
+        # The mixin raises its own user-facing messages (unreadable or too large).
         video_uri = await self._resolve_video_uri(video)
         self._warn_if_proxy_downloads_external_url(video, video_uri)
 
@@ -569,6 +589,7 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
                 {"image_uri": mask_uri, "time": seconds}
                 for mask_uri, (_, seconds) in zip(mask_uris, masks, strict=True)
             ]
+        ltx_video_vfx_base.LTXVideoVfxBase._check_request_size(payload)
         return payload
 
     def _probe_cached_input(self, video: Any) -> _ProbeResult | None:
@@ -621,7 +642,10 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
         try:
             with Image.open(io.BytesIO(base64.b64decode(encoded))) as opened:
                 image = ImageOps.exif_transpose(opened)
-                if image.mode in ("RGBA", "LA", "PA") or (image.mode == "P" and "transparency" in image.info):
+                if image.mode in ("I;16", "I;16B", "I;16L", "I"):
+                    # 16-bit greyscale: scale to 8 bits, since convert("L") clips everything above 255 to white.
+                    image = image.convert("I").point(lambda value: value * (1 / 257))
+                if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
                     rgba = image.convert("RGBA")
                     background = Image.new("RGBA", rgba.size, (0, 0, 0, 255))
                     image = Image.alpha_composite(background, rgba)

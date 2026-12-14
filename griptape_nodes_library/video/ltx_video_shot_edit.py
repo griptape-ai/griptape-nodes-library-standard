@@ -17,8 +17,6 @@ KEYFRAME_TIMES_PARAMETER = "keyframe_times"
 MAX_KEYFRAMES = 3
 EFFECT_STRENGTH_PARAMETER = "effect_strength"
 DEFAULT_EFFECT_STRENGTH = 1.0
-# The time of the single keyframe used when only one image is given and no time is set.
-DEFAULT_KEYFRAME_TIME = 0.0
 
 # Input limits per the LTX shot edit docs.
 MIN_FRAME_RATE = 20
