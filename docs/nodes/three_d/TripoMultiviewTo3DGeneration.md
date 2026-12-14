@@ -28,14 +28,14 @@ Optional views. You need at least two in total, counting the front. Connect each
 
 ### model_version
 
-Which Tripo model to use. The node shows only the options that version supports and hides the rest. The multiview node offers P2, P1, H3 v3.1 (default) and H3 v3.0. The legacy v1.4 is not available here.
+Which Tripo model to use. The node shows only the options that version supports and hides the rest. The multiview node offers P2, P1, H3.5, H3 v3.1 (default) and H3 v3.0. The legacy v1.4 is not available here.
 
 Which versions offer each option:
 
 | Option | Versions |
 | --- | --- |
 | `texture`, `pbr`, `texture_quality`, `texture_alignment` | all |
-| `geometry_quality` | H3 v3.0 and v3.1 |
+| `geometry_quality` | H3.5, H3 v3.1 and H3 v3.0 |
 | `face_limit` | P1 and P2 |
 | `quad` | P2 |
 

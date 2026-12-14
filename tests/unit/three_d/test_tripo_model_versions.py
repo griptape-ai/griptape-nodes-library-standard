@@ -47,6 +47,7 @@ LIVE_VERSIONS: dict[TripoEndpoint, list[str]] = {
     TripoEndpoint.TEXT: [
         "P2-20260801",
         "P1-20260311",
+        "v3.5-20261108",
         "v3.1-20260211",
         "v3.0-20250812",
         "v1.4-20240625",
@@ -54,6 +55,7 @@ LIVE_VERSIONS: dict[TripoEndpoint, list[str]] = {
     TripoEndpoint.IMAGE: [
         "P2-20260801",
         "P1-20260311",
+        "v3.5-20261108",
         "v3.1-20260211",
         "v3.0-20250812",
         "v1.4-20240625",
@@ -61,6 +63,7 @@ LIVE_VERSIONS: dict[TripoEndpoint, list[str]] = {
     TripoEndpoint.MULTIVIEW: [
         "P2-20260801",
         "P1-20260311",
+        "v3.5-20261108",
         "v3.1-20260211",
         "v3.0-20250812",
     ],
@@ -180,6 +183,7 @@ def test_labels_separate_the_p1_and_h3_families() -> None:
     labels = {version.value: version.label for version in MODEL_VERSIONS}
 
     assert labels["P1-20260311"] == "P1"
+    assert labels["v3.5-20261108"].startswith("H3")
     assert labels["v3.1-20260211"].startswith("H3")
     assert labels["v3.0-20250812"].startswith("H3")
 
@@ -236,6 +240,7 @@ def test_a_deprecated_key_that_is_still_offered_raises_at_construction(monkeypat
 def test_geometry_quality_is_gated_to_the_h3_line() -> None:
     """P1 rejects geometry_quality (issue 275); v3.x accepts it on all three endpoints."""
     for endpoint in ENDPOINTS:
+        assert supports(endpoint, "v3.5-20261108", TripoCapability.GEOMETRY_QUALITY)
         assert supports(endpoint, "v3.1-20260211", TripoCapability.GEOMETRY_QUALITY)
         assert supports(endpoint, "v3.0-20250812", TripoCapability.GEOMETRY_QUALITY)
         assert not supports(endpoint, "P1-20260311", TripoCapability.GEOMETRY_QUALITY)
@@ -248,6 +253,14 @@ def test_capabilities_need_both_a_model_and_an_endpoint_that_has_them() -> None:
     # No prompt on the image endpoints, so negative_prompt has none either.
     assert not supports(TripoEndpoint.IMAGE, "v3.1-20260211", TripoCapability.NEGATIVE_PROMPT)
     assert supports(TripoEndpoint.TEXT, "v3.1-20260211", TripoCapability.NEGATIVE_PROMPT)
+
+
+def test_h3_5_sends_neither_quad_nor_face_limit() -> None:
+    """Tripo lists quad mesh as unsupported on H3.5, as it is on the rest of the H3 line."""
+    for endpoint in ENDPOINTS:
+        assert not supports(endpoint, "v3.5-20261108", TripoCapability.QUAD)
+        assert not supports(endpoint, "v3.5-20261108", TripoCapability.FACE_LIMIT)
+        assert supports(endpoint, "v3.5-20261108", TripoCapability.TEXTURE)
 
 
 def test_legacy_v1_4_takes_no_optional_fields() -> None:
