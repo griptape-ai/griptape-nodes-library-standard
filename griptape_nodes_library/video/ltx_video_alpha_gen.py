@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import io
 import json
 import logging
+import os
 import subprocess
+import tempfile
 from typing import Any, NamedTuple
 
+import numpy as np
 from griptape.artifacts import VideoUrlArtifact
 from griptape_nodes.exe_types.core_types import NodeError, Parameter, ParameterList, ParameterMode
 from griptape_nodes.exe_types.param_components.model_access_component import ModelAccessComponent
@@ -37,7 +41,7 @@ from griptape_nodes_library.utils.ffmpeg_utils import (
     is_quarter_turned,
     parse_sample_aspect_ratio,
 )
-from griptape_nodes_library.video import ltx_video_keyframes, ltx_video_vfx_base
+from griptape_nodes_library.video import ltx_video_keyframes, ltx_video_vfx_base, public_video_url_mixin
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -68,6 +72,11 @@ MIN_SHORT_SIDE = 480
 # Longest allowed long:short aspect ratio, 32:9.
 MAX_ASPECT_LONG = 32
 MAX_ASPECT_SHORT = 9
+
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_PNG_16_BIT = 16
+# The largest inline (base64) video probed locally, in encoded bytes. A bigger one is left to the proxy.
+MAX_INLINE_PROBE_BYTES = 64 * 1024 * 1024
 
 # AlphaGen V2 takes up to this many rough masks, each on a different frame, to choose the subject.
 MAX_MASKS = 5
@@ -220,8 +229,9 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
                 default_value=[],
                 tooltip=(
                     "The time in seconds, from the start of the video, of the frame each mask in 'subject masks' was "
-                    "drawn on, in the same order. Use the frame's start time (frame number divided by the frame "
-                    "rate). Each mask needs its own frame. With a single mask and no time set, the mask is at time 0."
+                    "drawn on, in the same order. Use the frame's actual start time, from your editor's timecode or "
+                    "ffprobe's pts_time. Frame number divided by frame rate is only right for a constant frame rate. "
+                    "Each mask needs its own frame. With a single mask and no time set, the mask is at time 0."
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 ui_options={"display_name": MASK_TIMES_LABEL, "expander": True},
@@ -380,13 +390,37 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
             return 0.0
         return number if number > 0 else 0.0
 
+    @staticmethod
+    def _write_data_uri_to_temp_file(data_uri: str) -> str:
+        """Decode a base64 video data URI into a temporary file and return its path.
+
+        The caller deletes the file. A payload over `MAX_INLINE_PROBE_BYTES` (encoded) is refused with a
+        ValueError, which leaves the video for the proxy to judge, so decoding can't grow without limit.
+        """
+        header, _, payload = data_uri.partition(",")
+        if ";base64" not in header or not payload:
+            msg = "Not a base64 data URI."
+            raise ValueError(msg)
+        if len(payload) > MAX_INLINE_PROBE_BYTES:
+            msg = "The inline video is too large to probe here."
+            raise ValueError(msg)
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".mp4") as handle:
+            handle.write(base64.b64decode(payload))
+            return handle.name
+
     def _probe_video(self, video_url: str) -> _ProbeResult | None:
         """Probe a video URL/data-URI with one ffprobe. Returns the dimensions, frames and duration, or None."""
+        temp_path: str | None = None
         try:
             _, ffprobe_path = run.get_or_fetch_platform_executables_else_raise()
 
             # Project-saved inputs carry macro paths like {outputs}/clip.mp4 that ffprobe can't open
             location = resolve_media_location(video_url)
+            if location.startswith("data:"):
+                # A data URI passed as an argument hits the OS limit on one argument (about 128 KB on Linux),
+                # so ffprobe reads an inline video from a temporary file instead.
+                temp_path = self._write_data_uri_to_temp_file(location)
+                location = temp_path
 
             cmd = [
                 ffprobe_path,
@@ -452,6 +486,10 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
         ) as e:
             logger.debug("%s ffprobe failed to probe video: %s", self.name, describe_ffmpeg_failure(e))
             return None
+        finally:
+            if temp_path is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(temp_path)
 
     def _probe_video_cached(self, video_url: str) -> _ProbeResult | None:
         """`_probe_video`, memoised for the current run so a run probes each input once."""
@@ -553,15 +591,14 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
         )
         # Cached by the validation above during a run; off the event loop in case it isn't.
         probed = await asyncio.to_thread(self._probe_cached_input, video)
+        # LTX keeps a variable-frame-rate input's own timing and documents no rounding rule for masks, so a
+        # time is never mapped to a frame from the average rate: only a repeated time is certainly a clash.
         ltx_video_keyframes.check_keyframe_times(
             [seconds for _, seconds in masks],
-            frame_rate=probed.fps if probed is not None else 0.0,
-            frames=probed.frames if probed is not None else 0,
-            # The probe doesn't say whether the frame count was read or estimated from the duration.
+            frame_rate=0.0,
+            frames=0,
             frames_exact=False,
-            # LTX keeps a variable-frame-rate input's own timing and documents no rounding rule for masks,
-            # so a collision worked out from the average rate is only a warning; a repeated time still fails.
-            timing_uncertain=True,
+            timing_uncertain=False,
             spec=MASK_SPEC,
             warn=self._warn,
         )
@@ -626,7 +663,7 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
         if reference_size is not None:
             self._check_image_aspect_ratio(encoded, reference_size, label=label)
         data_uri = f"data:image/png;base64,{encoded}"
-        decoded_size = len(base64.b64decode(encoded))
+        decoded_size = public_video_url_mixin.decoded_data_uri_size(data_uri)
         if decoded_size > ltx_video_vfx_base.MAX_IMAGE_FILE_SIZE_BYTES:
             msg = (
                 f"The mask in '{label}' is {decoded_size / ltx_video_vfx_base.MB:.1f} MB as a greyscale PNG, over "
@@ -637,21 +674,65 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
         return data_uri
 
     @staticmethod
-    def _greyscale_png(encoded: str, label: str) -> str:
-        """Re-encode a base64 image as a base64 8-bit greyscale PNG, transparent areas black."""
+    def _png_bit_depth_and_colour_type(raw: bytes) -> tuple[int, int] | None:
+        """The (bit depth, colour type) of a PNG read from its IHDR chunk, or None for anything else."""
+        if len(raw) < 26 or not raw.startswith(_PNG_SIGNATURE) or raw[12:16] != b"IHDR":
+            return None
+        return raw[24], raw[25]
+
+    @staticmethod
+    def _scale_16_bit_greyscale(image: Image.Image, transparent_value: Any) -> Image.Image:
+        """Scale a 16-bit greyscale image to 8 bits, making the pixels of its transparent value black.
+
+        The transparent value is matched at the file's 16-bit precision, before the scaling, so a value that
+        only scales to the same 8-bit level as the transparent one stays opaque. Converting straight to
+        8 bits instead clips every level above 255 to white.
+        """
+        values = np.asarray(image.convert("I"))
+        eight = (values // 257).astype(np.uint8)
+        if isinstance(transparent_value, int):
+            eight[values == transparent_value] = 0
+        return Image.fromarray(eight)
+
+    @classmethod
+    def _to_greyscale(
+        cls, image: Image.Image, transparency: Any, header: tuple[int, int] | None, label: str
+    ) -> Image.Image:
+        """Return the image as 8-bit greyscale with its transparent areas black (see `_greyscale_png`)."""
+        if image.mode in ("I;16", "I;16B", "I;16L", "I"):
+            return cls._scale_16_bit_greyscale(image, transparency)
+        if transparency is not None and header is not None and header[0] == _PNG_16_BIT:
+            msg = (
+                f"The mask in '{label}' is a 16-bit PNG with a transparent colour, which can't be read exactly. "
+                "Save it as 8-bit, as greyscale, or with an alpha channel, and try again."
+            )
+            raise NodeError(msg)
+        if image.mode in ("RGBA", "LA", "PA") or transparency is not None:
+            rgba = image.convert("RGBA")
+            image = Image.alpha_composite(Image.new("RGBA", rgba.size, (0, 0, 0, 255)), rgba)
+        return image.convert("L")
+
+    @classmethod
+    def _greyscale_png(cls, encoded: str, label: str) -> str:
+        """Re-encode a base64 image as a base64 8-bit greyscale PNG, transparent areas black.
+
+        An 8-bit image has its transparency resolved on the way to greyscale. A 16-bit greyscale PNG is scaled
+        to 8 bits with its transparent value matched first. A 16-bit RGB PNG with a transparent colour is
+        refused, because Pillow reads it at 8 bits and can no longer tell the transparent colour from a
+        near-by opaque one. No colour profile is written: one for the source's colour model doesn't describe
+        a greyscale file.
+        """
         try:
-            with Image.open(io.BytesIO(base64.b64decode(encoded))) as opened:
+            raw = base64.b64decode(encoded)
+            header = cls._png_bit_depth_and_colour_type(raw)
+            with Image.open(io.BytesIO(raw)) as opened:
+                transparency = opened.info.get("transparency")
                 image = ImageOps.exif_transpose(opened)
-                if image.mode in ("I;16", "I;16B", "I;16L", "I"):
-                    # 16-bit greyscale: scale to 8 bits, since convert("L") clips everything above 255 to white.
-                    image = image.convert("I").point(lambda value: value * (1 / 257))
-                if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
-                    rgba = image.convert("RGBA")
-                    background = Image.new("RGBA", rgba.size, (0, 0, 0, 255))
-                    image = Image.alpha_composite(background, rgba)
-                greyscale = image.convert("L")
+                if transparency is not None:
+                    image.info["transparency"] = transparency
+                greyscale = cls._to_greyscale(image, transparency, header, label)
                 buffer = io.BytesIO()
-                greyscale.save(buffer, format="PNG", optimize=True)
+                greyscale.save(buffer, format="PNG", optimize=True, icc_profile=None)
         except (OSError, ValueError) as e:
             msg = f"Could not read the image in '{label}' as a mask. Check that it is a PNG, JPEG or WEBP file."
             raise NodeError(msg) from e

@@ -6,15 +6,18 @@ import base64
 import dataclasses
 import io
 import json
+import os
+import struct
 import subprocess
 import threading
+import zlib
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from griptape.artifacts import VideoUrlArtifact
 from griptape_nodes.exe_types.core_types import NodeError, Parameter
-from PIL import Image
+from PIL import Image, ImageCms
 
 from griptape_nodes_library.proxy.griptape_proxy_node import DIRECT_DOWNLOAD_PARAMETER
 from griptape_nodes_library.proxy.hosted_artifacts import ArtifactKind, HostedArtifact, HostedArtifactError
@@ -774,9 +777,9 @@ def test_a_probe_that_cannot_run_leaves_the_video_to_the_proxy(
 
 
 @pytest.mark.asyncio
-async def test_close_masks_on_an_uncertain_timing_warn_but_a_repeated_time_fails(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_close_masks_are_not_mapped_to_frames_but_a_repeated_time_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    # On a variable-frame-rate clip two times 0.01 s apart can be distinct frames, and the average rate
+    # can't say, so they are sent as given.
     node = _mask_node(monkeypatch, ["{outputs}/m0.png", "{outputs}/m1.png"])
     node.status_component = MagicMock()
     node.set_parameter_value("mask_times", [1.0, 1.01])
@@ -784,11 +787,91 @@ async def test_close_masks_on_an_uncertain_timing_warn_but_a_repeated_time_fails
 
     payload = await node._build_payload()
 
-    assert len(payload["keyframes"]) == 2
-    assert (
-        "may fall on the same frame" in node.status_component.clear_execution_status.call_args.kwargs["initial_message"]
-    )
+    assert [keyframe["time"] for keyframe in payload["keyframes"]] == [1.0, 1.01]
+    node.status_component.clear_execution_status.assert_not_called()
 
     node.set_parameter_value("mask_times", [2.0, 2.0])
     with pytest.raises(NodeError, match="same time"):
         await node._build_payload()
+
+
+# --- transparency, colour profiles and the inline video probe -----------------------------------------
+
+
+def _png_with_16_bit_rgb_colour_key(width: int, height: int, key: tuple[int, int, int]) -> str:
+    """A 16-bit RGB PNG with a transparent colour, built by hand: Pillow can't write one."""
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    row = b"\x00" + b"\xff\xff\xff\xfe\xff\xff" * width
+    return base64.b64encode(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 16, 2, 0, 0, 0))
+        + chunk(b"tRNS", struct.pack(">HHH", *key))
+        + chunk(b"IDAT", zlib.compress(row * height))
+        + chunk(b"IEND", b"")
+    ).decode()
+
+
+def test_a_16_bit_greyscale_transparent_value_becomes_black_at_source_precision() -> None:
+    image = Image.new("I;16", (4, 1))
+    image.putdata([0, 300, 301, 65535])
+
+    # 300 is the transparent value: it is black, and 301 (the same level as 300 once scaled to 8 bits) is not.
+    assert _greyscale(_encoded(image, transparency=300)) == [0, 0, 1, 255]
+
+
+def test_a_16_bit_rgb_png_with_a_transparent_colour_is_refused() -> None:
+    # Pillow reads it at 8 bits, where the transparent white and an opaque near-white are the same pixel.
+    with pytest.raises(NodeError, match="16-bit PNG with a transparent colour"):
+        LTXVideoAlphaGen._greyscale_png(_png_with_16_bit_rgb_colour_key(2, 1, (65535, 65535, 65535)), "mask")
+
+
+def test_a_colour_profile_is_not_carried_into_the_greyscale_mask() -> None:
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    source = _encoded(Image.new("RGB", (2, 2), "white"), icc_profile=profile)
+    assert Image.open(io.BytesIO(base64.b64decode(source))).info.get("icc_profile")
+
+    result = LTXVideoAlphaGen._greyscale_png(source, "mask")
+
+    with Image.open(io.BytesIO(base64.b64decode(result))) as mask:
+        assert mask.mode == "L"
+        assert "icc_profile" not in mask.info
+
+
+def test_an_inline_video_is_probed_from_a_temporary_file_that_is_removed(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node()
+    seen: dict[str, Any] = {}
+    stream = {"width": 1280, "height": 720, "avg_frame_rate": "24/1", "nb_frames": "48"}
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> MagicMock:
+        location = cmd[-1]
+        seen["location"] = location
+        seen["existed"] = os.path.exists(location)
+        seen["content"] = open(location, "rb").read() if seen["existed"] else b""  # noqa: SIM115, PTH123
+        return MagicMock(stdout=json.dumps({"streams": [stream], "format": {"duration": "2.0"}}))
+
+    monkeypatch.setattr(alpha_module.run, "get_or_fetch_platform_executables_else_raise", lambda: ("ffmpeg", "ffprobe"))
+    monkeypatch.setattr(alpha_module.subprocess, "run", fake_run)
+    # Far over the 128 KB a single argument can hold on Linux.
+    data_uri = "data:video/mp4;base64," + base64.b64encode(b"v" * 400_000).decode()
+
+    probed = node._probe_video(data_uri)
+
+    assert probed is not None
+    assert not seen["location"].startswith("data:")
+    assert seen["existed"]
+    assert seen["content"] == b"v" * 400_000
+    assert not os.path.exists(seen["location"])
+
+
+def test_an_inline_video_too_large_to_probe_is_left_to_the_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node()
+    monkeypatch.setattr(alpha_module.run, "get_or_fetch_platform_executables_else_raise", lambda: ("ffmpeg", "ffprobe"))
+    runner = MagicMock()
+    monkeypatch.setattr(alpha_module.subprocess, "run", runner)
+    monkeypatch.setattr(alpha_module, "MAX_INLINE_PROBE_BYTES", 10)
+
+    assert node._probe_video("data:video/mp4;base64," + "A" * 11) is None
+    runner.assert_not_called()

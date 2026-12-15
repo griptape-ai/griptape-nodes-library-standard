@@ -69,7 +69,7 @@ FRAME_TIMING_TOLERANCE = 0.001
 # `nb_frames` and a duration times the frame rate agree when they are within this many frames.
 FRAME_COUNT_AGREEMENT = 1
 # A keyframe image's displayed aspect ratio must be within this share of the source video's.
-KEYFRAME_ASPECT_RATIO_TOLERANCE = 0.01
+KEYFRAME_ASPECT_RATIO_TOLERANCE_PERCENT = 1
 # The EXIF orientation values that turn an image a quarter turn (transposed or rotated), swapping its sides.
 EXIF_ORIENTATION_TAG = 0x0112
 EXIF_QUARTER_TURN_ORIENTATIONS = frozenset({5, 6, 7, 8})
@@ -375,7 +375,9 @@ class LtxImageInputMixin(public_video_url_mixin.PublicVideoUrlMixin):
             return
         ratio = width / height
         reference_ratio = reference_width / reference_height
-        if abs(ratio - reference_ratio) / reference_ratio > KEYFRAME_ASPECT_RATIO_TOLERANCE:
+        # |w/h - rw/rh| / (rw/rh) > 1% as integers, so an image exactly 1% off is inside the limit.
+        difference = abs(width * reference_height - reference_width * height)
+        if difference * 100 > KEYFRAME_ASPECT_RATIO_TOLERANCE_PERCENT * reference_width * height:
             msg = (
                 f"The image in '{label}' is {width}x{height} (aspect ratio {ratio:.3f}), but the source video is "
                 f"{reference_width}x{reference_height} ({reference_ratio:.3f}). LTX needs an image within 1% of the "
@@ -450,6 +452,8 @@ class LTXVideoVfxBase(LtxImageInputMixin, proxy.GriptapeProxyNode):
     STATUS_TOPIC: ClassVar[str]
     # Shown when a node that requires a prompt runs without one.
     PROMPT_REQUIRED_MESSAGE: ClassVar[str] = "Enter a 'prompt' describing the change."
+    # The longest prompt the endpoint accepts, in characters, or None when none is documented.
+    PROMPT_MAX_CHARACTERS: ClassVar[int | None] = None
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -671,6 +675,10 @@ class LTXVideoVfxBase(LtxImageInputMixin, proxy.GriptapeProxyNode):
         prompt = str(self.get_parameter_value("prompt") or "").strip()
         if not prompt:
             raise core_types.NodeError(self.PROMPT_REQUIRED_MESSAGE)
+        limit = self.PROMPT_MAX_CHARACTERS
+        if limit is not None and len(prompt) > limit:
+            msg = f"The 'prompt' is {len(prompt):,} characters, over LTX's {limit:,} limit. Shorten it and try again."
+            raise core_types.NodeError(msg)
         return prompt
 
     # Results ----------------------------------------------------------------------------------

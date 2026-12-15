@@ -136,11 +136,13 @@ def pair_keyframes(images: typing.Any, times: typing.Any, spec: KeyframeSpec) ->
     return pairs
 
 
-def optional_numbers(values: typing.Any, count: int, *, label: str, minimum: float = 0.0) -> list[float | None]:
+def optional_numbers(
+    values: typing.Any, count: int, *, label: str, minimum: float = 0.0, maximum: float | None = None
+) -> list[float | None]:
     """Read an optional list of numbers that parallels `count` keyframes; a blank row is None.
 
     An empty list is `count` Nones. Raises a NodeError when the list has more rows than keyframes, or a
-    row is not a finite number at least `minimum`.
+    row is not a finite number from `minimum` to `maximum` (no upper limit when None).
     """
     rows = list(values) if isinstance(values, (list, tuple)) else []
     # Blank rows past the last keyframe are unused, not extra values.
@@ -159,20 +161,23 @@ def optional_numbers(values: typing.Any, count: int, *, label: str, minimum: flo
         except (TypeError, ValueError) as e:
             msg = f"Row {index} of '{label}' must be a number. It's set to {raw!r}."
             raise core_types.NodeError(msg) from e
-        if not math.isfinite(number) or number < minimum:
-            msg = f"Row {index} of '{label}' must be {minimum:g} or more. It's set to {raw!r}."
+        if not math.isfinite(number) or number < minimum or (maximum is not None and number > maximum):
+            bounds = f"{minimum:g} or more" if maximum is None else f"between {minimum:g} and {maximum:g}"
+            msg = f"Row {index} of '{label}' must be {bounds}. It's set to {raw!r}."
             raise core_types.NodeError(msg)
         numbers.append(number)
     numbers.extend([None] * (count - len(numbers)))
     return numbers
 
 
-def keyframe_rows(node: typing.Any, name: str) -> list[typing.Any]:
+def keyframe_rows(node: typing.Any, name: str, *, label: str | None = None) -> list[typing.Any]:
     """Return a list parameter's rows in order, keeping unset rows as blanks.
 
     `get_parameter_value` on a list drops unset rows, which would shift every later row out of step
     with the other list. Reading each row by position keeps the pairing, so a blank row is reported.
-    A list fed whole by a connection has no rows to read by position, so it is read as one value.
+    A list fed whole by a connection has no rows to read by position, so it is read as one value. The engine
+    appends the list's own rows to that value and drops blank ones, which would shift every later row out of
+    step with the other list, so a connected list that also has rows set by hand is refused.
     """
     parameter = node.get_parameter_by_name(name)
     if not isinstance(parameter, core_types.ParameterList):
@@ -180,6 +185,14 @@ def keyframe_rows(node: typing.Any, name: str) -> list[typing.Any]:
     # An engine helper with no public equivalent. Called directly so that a rename fails loudly here,
     # instead of quietly pairing keyframes wrongly.
     if node._has_connected_whole_list_value(parameter):  # noqa: SLF001
+        own_rows = [node.get_parameter_value(child.name) for child in parameter.get_child_parameters()]
+        if any(not is_blank(row) for row in own_rows):
+            shown = label or name.replace("_", " ")
+            msg = (
+                f"'{shown}' has a list connected to it and rows set by hand. The rows can't be told apart from "
+                "the connected list, so each item may end up with the wrong partner. Use one or the other."
+            )
+            raise core_types.NodeError(msg)
         return list(node.get_parameter_value(name) or [])
     return [node.get_parameter_value(child.name) for child in parameter.get_child_parameters()]
 

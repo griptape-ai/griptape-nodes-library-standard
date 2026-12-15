@@ -27,7 +27,7 @@ The look reference: an image showing the lighting, materials and visual style yo
 
 ### prompt
 
-The intended render, including the action and any important visual details. For example, `A bicycle rolls down a cobblestone street in warm evening light.`
+The intended render, including the action and any important visual details, up to 5,000 characters. For example, `A bicycle rolls down a cobblestone street in warm evening light.`
 
 ### keyframe images, keyframe times and keyframe strengths
 
@@ -36,7 +36,8 @@ Optional stills that show the desired render at specific moments, for more contr
 - Add a row to `keyframe images` for each still, and a row to `keyframe times` with its time in seconds from the start of the layout.
 - With a single image and no time, the keyframe is at 0 seconds, the first frame.
 - Times run from 0 to 19.25 seconds and are rounded to the nearest frame. A time past the end of the clip counts as the last frame. Two keyframes can't land on the same frame.
-- `keyframe strengths` sets how strongly each still guides its frame. Leave a row, or the whole list, empty for LTX's default of 1.
+- `keyframe strengths` sets how strongly each still guides its frame, from 0 to 1. Leave a row, or the whole list, empty for LTX's default of 1.
+- Each of the three lists is either connected as a whole or filled in row by row, not both. A connected list with rows set by hand is refused, because the rows can't be paired reliably with the connected items.
 - Each still must have the same framing and aspect ratio as the layout, within 1%, and be PNG, JPEG or WebP.
 
 ### video_url
@@ -47,3 +48,4 @@ The rendered video, saved at `output_file`.
 
 - Export the layout with the final camera move and timing. The render follows them closely.
 - Keyframes guide single frames; the look image guides the whole shot. Add a keyframe where the look must be exact, such as a hero moment or a new area revealed by the camera.
+- If a layout you trimmed without re-encoding it (for example with `ffmpeg -c copy`) is refused for having too many frames, even though it is shorter than 385 frames, re-encode it and try again, for example `ffmpeg -i in.mp4 -c:v libx264 -crf 18 out.mp4`. The container of a trimmed copy can report a different frame count from the frames it holds, and the check by Griptape Cloud follows the container.

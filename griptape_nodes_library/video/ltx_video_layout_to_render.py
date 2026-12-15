@@ -25,6 +25,8 @@ MAX_LONG_SIDE = 1920
 MIN_SHORT_SIDE = 512
 MAX_VIDEO_MEGABYTES = 200
 MAX_KEYFRAMES = 3
+MAX_PROMPT_CHARACTERS = 5000
+MAX_KEYFRAME_STRENGTH = 1.0
 # The proxy refuses a keyframe time above the longest clip: the frame cap at the lowest accepted frame rate.
 MAX_KEYFRAME_TIME_SECONDS = MAX_FRAMES / MIN_FRAME_RATE
 
@@ -85,6 +87,7 @@ class LTXVideoLayoutToRender(ltx_video_vfx_base.LTXVideoVfxBase):
     OUTPUT_ACTION = "rendered"
     OUTPUT_TOOLTIP = "Saved rendered video, with the layout's camera and motion in the look image's style"
     STATUS_TOPIC = "layout to render"
+    PROMPT_MAX_CHARACTERS = MAX_PROMPT_CHARACTERS
     PROMPT_REQUIRED_MESSAGE = "Enter a 'prompt' describing the render, including the action and the look you want."
 
     def __init__(self, **kwargs: typing.Any) -> None:
@@ -111,7 +114,10 @@ class LTXVideoLayoutToRender(ltx_video_vfx_base.LTXVideoVfxBase):
         self.add_parameter(
             parameter_string.ParameterString(
                 name="prompt",
-                tooltip="Describe the intended render, including the action and any important visual details.",
+                tooltip=(
+                    "Describe the intended render, including the action and any important visual details. "
+                    f"Up to {MAX_PROMPT_CHARACTERS:,} characters."
+                ),
                 allowed_modes={core_types.ParameterMode.INPUT, core_types.ParameterMode.PROPERTY},
                 ui_options={
                     "multiline": True,
@@ -161,8 +167,8 @@ class LTXVideoLayoutToRender(ltx_video_vfx_base.LTXVideoVfxBase):
                 input_types=["float", "int", "str"],
                 default_value=[],
                 tooltip=(
-                    "Optional: how strongly each image in 'keyframe images' guides the render at its frame, in the "
-                    "same order. Leave a row, or the whole list, empty for LTX's default of 1."
+                    "Optional: how strongly each image in 'keyframe images' guides the render at its frame, from 0 "
+                    "to 1, in the same order. Leave a row, or the whole list, empty for LTX's default of 1."
                 ),
                 allowed_modes={core_types.ParameterMode.INPUT, core_types.ParameterMode.PROPERTY},
                 ui_options={"display_name": KEYFRAME_STRENGTHS_LABEL, "expander": True},
@@ -217,7 +223,10 @@ class LTXVideoLayoutToRender(ltx_video_vfx_base.LTXVideoVfxBase):
             KEYFRAME_SPEC,
         )
         strengths = ltx_video_keyframes.optional_numbers(
-            self._keyframe_rows(KEYFRAME_STRENGTHS_PARAMETER), len(keyframes), label=KEYFRAME_STRENGTHS_LABEL
+            self._keyframe_rows(KEYFRAME_STRENGTHS_PARAMETER),
+            len(keyframes),
+            label=KEYFRAME_STRENGTHS_LABEL,
+            maximum=MAX_KEYFRAME_STRENGTH,
         )
         ltx_video_keyframes.check_keyframe_times(
             [seconds for _, seconds in keyframes],

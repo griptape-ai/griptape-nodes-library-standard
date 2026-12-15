@@ -231,3 +231,95 @@ async def test_blank_strength_rows_past_the_keyframes_are_ignored(node: Node) ->
     payload = await node._build_payload()
 
     assert payload["keyframes"] == [{"image_uri": IMAGE_0, "time": 0.0, "strength": 0.5}]
+
+
+# --- LTX's limits on the strength and the prompt --------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strength", [0, 0.5, 1, 1.0])
+async def test_a_strength_from_zero_to_one_is_sent(node: Node, strength: float) -> None:
+    node.set_parameter_value("keyframe_images", [artifacts.ImageUrlArtifact(IMAGE_0)])
+    node.set_parameter_value("keyframe_strengths", [strength])
+
+    payload = await node._build_payload()
+
+    assert payload["keyframes"][0]["strength"] == strength
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strength", [1.01, 2, -0.01])
+async def test_a_strength_outside_zero_to_one_is_rejected_before_uploading(
+    node: Node, monkeypatch: pytest.MonkeyPatch, strength: float
+) -> None:
+    upload = mock.AsyncMock(return_value=PUBLIC_VIDEO)
+    monkeypatch.setattr(node, "_upload_video_to_public_url", upload)
+    node.set_parameter_value("keyframe_images", [artifacts.ImageUrlArtifact(IMAGE_0)])
+    node.set_parameter_value("keyframe_strengths", [strength])
+
+    with pytest.raises(core_types.NodeError, match="Row 1 of 'keyframe strengths' must be between 0 and 1"):
+        await node._build_payload()
+    upload.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_of_5000_characters_is_sent_and_5001_is_rejected(node: Node) -> None:
+    node.set_parameter_value("prompt", "a" * 5000)
+    assert (await node._build_payload())["prompt"] == "a" * 5000
+
+    node.set_parameter_value("prompt", "a" * 5001)
+    with pytest.raises(core_types.NodeError, match="5,001 characters, over LTX's 5,000 limit"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_surrounding_whitespace_does_not_count_towards_the_prompt_limit(node: Node) -> None:
+    node.set_parameter_value("prompt", "  " + "a" * 5000 + "\n")
+
+    assert len((await node._build_payload())["prompt"]) == 5000
+
+
+# --- a list fed by a connection and also set row by row -------------------------------------------
+
+
+def _add_row(node: Node, list_name: str, value: object) -> None:
+    container = node.get_parameter_by_name(list_name)
+    assert isinstance(container, core_types.ParameterList)
+    row = container.add_child_parameter()
+    if value is not None:
+        node.set_parameter_value(row.name, value)
+
+
+@pytest.mark.asyncio
+async def test_a_connected_list_with_rows_set_by_hand_is_refused(node: Node, monkeypatch: pytest.MonkeyPatch) -> None:
+    node.set_parameter_value(
+        "keyframe_images", [artifacts.ImageUrlArtifact(IMAGE_0), artifacts.ImageUrlArtifact(IMAGE_1)]
+    )
+    node.set_parameter_value("keyframe_times", [0.0, 1.0])
+    # The engine appends the rows to the connected list and drops blank ones: [0.6] + [blank, 0.2] would
+    # pair the second image with 0.2 instead of leaving it on the default.
+    _add_row(node, "keyframe_strengths", None)
+    _add_row(node, "keyframe_strengths", 0.2)
+    monkeypatch.setattr(
+        node, "_has_connected_whole_list_value", lambda parameter: parameter.name == "keyframe_strengths"
+    )
+    node.parameter_values["keyframe_strengths"] = [0.6]
+
+    with pytest.raises(
+        core_types.NodeError, match="'keyframe strengths' has a list connected to it and rows set by hand"
+    ):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_a_connected_list_with_only_blank_rows_is_read_whole(node: Node, monkeypatch: pytest.MonkeyPatch) -> None:
+    node.set_parameter_value("keyframe_images", [artifacts.ImageUrlArtifact(IMAGE_0)])
+    _add_row(node, "keyframe_strengths", None)
+    monkeypatch.setattr(
+        node, "_has_connected_whole_list_value", lambda parameter: parameter.name == "keyframe_strengths"
+    )
+    node.parameter_values["keyframe_strengths"] = [0.6]
+
+    payload = await node._build_payload()
+
+    assert payload["keyframes"] == [{"image_uri": IMAGE_0, "time": 0.0, "strength": 0.6}]
