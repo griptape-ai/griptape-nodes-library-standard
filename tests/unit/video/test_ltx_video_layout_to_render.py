@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import pathlib
 from unittest import mock
 
 import pytest
@@ -323,3 +324,59 @@ async def test_a_connected_list_with_only_blank_rows_is_read_whole(node: Node, m
     payload = await node._build_payload()
 
     assert payload["keyframes"] == [{"image_uri": IMAGE_0, "time": 0.0, "strength": 0.6}]
+
+
+# --- the same clip as a file and as a data URI ----------------------------------------------------------------
+
+
+def _fake_ffprobe(monkeypatch: pytest.MonkeyPatch, clip: bytes) -> None:
+    """Stand in for ffprobe's argument handling: a path that exists is read, a very long argument can't be."""
+
+    def extract(location: str) -> object:
+        if len(location) > 131_072:
+            raise OSError(7, "Argument list too long")
+        if not pathlib.Path(location).is_file() or pathlib.Path(location).read_bytes() != clip:
+            msg = f"ffprobe failed for {location[:40]!r}"
+            raise ValueError(msg)
+        stream = {
+            "codec_type": "video",
+            "codec_name": "h264",
+            "r_frame_rate": "24/1",
+            "avg_frame_rate": "24/1",
+            "time_base": "1/1000",
+            "width": 1024,
+            "height": 576,
+            "nb_frames": "48",
+            "duration": "2.0",
+        }
+        return ltx_video_vfx_base.ffmpeg_utils.parse_video_metadata(
+            {"streams": [stream], "format": {"nb_streams": "1"}}
+        )
+
+    monkeypatch.setattr(ltx_video_vfx_base.ffmpeg_utils, "extract_video_metadata_structured", extract)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("form", ["file", "data_uri"])
+async def test_a_square_keyframe_is_refused_for_the_same_clip_as_a_file_or_inline(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    # 400 KB of base64 is over what one command-line argument can hold on Linux.
+    clip = b"v" * 400_000
+    _fake_ffprobe(monkeypatch, clip)
+    path = tmp_path / "layout.mp4"
+    path.write_bytes(clip)
+    source = str(path) if form == "file" else "data:video/mp4;base64," + base64.b64encode(clip).decode()
+    layout = ltx_video_layout_to_render.LTXVideoLayoutToRender(name="LayoutToRender")
+    layout.set_parameter_value("video", video_url_artifact.VideoUrlArtifact(source))
+    layout.set_parameter_value("look_image", artifacts.ImageUrlArtifact(LOOK))
+    layout.set_parameter_value("prompt", PROMPT)
+    layout.set_parameter_value("keyframe_images", ["{outputs}/frame.png"])
+    monkeypatch.setattr(layout, "_upload_video_to_public_url", mock.AsyncMock(return_value=PUBLIC_VIDEO))
+    monkeypatch.setattr(layout, "_upload_image_to_public_url", mock.AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        ltx_video_vfx_base.media, "prepare_media_data_uri", mock.AsyncMock(return_value=_real_png_uri(576, 576))
+    )
+
+    with pytest.raises(core_types.NodeError, match="keyframe image 1' is 576x576.*source video is 1024x576"):
+        await layout._build_payload()

@@ -27,7 +27,7 @@ from griptape_nodes_library import media, proxy
 # A name import, because tests/unit/proxy/test_migrated_node_wiring.py only recognises `kind=ArtifactKind.<MEMBER>`.
 from griptape_nodes_library.proxy import ArtifactKind
 from griptape_nodes_library.utils import ffmpeg_utils
-from griptape_nodes_library.video import public_video_url_mixin
+from griptape_nodes_library.video import inline_video_probe, public_video_url_mixin
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -536,7 +536,9 @@ class LTXVideoVfxBase(LtxImageInputMixin, proxy.GriptapeProxyNode):
         try:
             # Project-saved inputs carry macro paths like {outputs}/clip.mp4 that ffprobe can't open
             location = media.resolve_media_location(video_url)
-            metadata = ffmpeg_utils.extract_video_metadata_structured(location)
+            # An inline (data URI) video is read from a temporary file: it is too long for one argument.
+            with inline_video_probe.probe_source(location) as source:
+                metadata = ffmpeg_utils.extract_video_metadata_structured(source)
         except (
             file_module.FileLoadError,
             # ffprobe failed, timed out or printed nothing usable.

@@ -170,31 +170,69 @@ def optional_numbers(
     return numbers
 
 
-def keyframe_rows(node: typing.Any, name: str, *, label: str | None = None) -> list[typing.Any]:
-    """Return a list parameter's rows in order, keeping unset rows as blanks.
+def _flatten(value: typing.Any) -> collections.abc.Iterator[typing.Any]:
+    for item in value:
+        if isinstance(item, (list, tuple)):
+            yield from _flatten(item)
+        else:
+            yield item
 
-    `get_parameter_value` on a list drops unset rows, which would shift every later row out of step
-    with the other list. Reading each row by position keeps the pairing, so a blank row is reported.
-    A list fed whole by a connection has no rows to read by position, so it is read as one value. The engine
-    appends the list's own rows to that value and drops blank ones, which would shift every later row out of
-    step with the other list, so a connected list that also has rows set by hand is refused.
+
+def _row_items(value: typing.Any) -> list[typing.Any]:
+    """The entries one row contributes to its list.
+
+    A row wired to a list contributes each of that list's items, in place. An unset row (None, or an empty
+    list) stays one blank entry, so every later row keeps its position.
+    """
+    if isinstance(value, (list, tuple)):
+        items = list(_flatten(value))
+        if items:
+            return items
+    return [value]
+
+
+def keyframe_rows(node: typing.Any, name: str, *, label: str | None = None) -> list[typing.Any]:
+    """Return a list parameter's entries in order, keeping unset rows as blanks.
+
+    `get_parameter_value` on a list drops unset rows, which would shift every later row out of step with the
+    other list. Reading each row by position keeps the pairing, so a blank row is reported, and a row wired to
+    a list is expanded in place.
+
+    A list fed whole by a connection is read from its own value, not through `get_parameter_value`, which
+    appends the list's rows to it and keeps a whitespace-only row as an item. Its rows may only be blank: a
+    connected list that also has rows set by hand is refused, because each item could end up with the wrong
+    partner. A single value on the list itself, where a list belongs, is refused too, rather than read as
+    no entries.
     """
     parameter = node.get_parameter_by_name(name)
     if not isinstance(parameter, core_types.ParameterList):
         return []
+    shown = label or name.replace("_", " ")
+
+    # What a connection, or a saved workflow, put on the list itself.
+    header = node.parameter_values.get(name)
+    if header is not None and not isinstance(header, list) and not is_blank(header):
+        msg = (
+            f"'{shown}' holds a single value ({header!r}), but it takes a list. Connect a list to it, or add a row "
+            "for each item."
+        )
+        raise core_types.NodeError(msg)
+
+    rows = [
+        item for child in parameter.get_child_parameters() for item in _row_items(node.get_parameter_value(child.name))
+    ]
     # An engine helper with no public equivalent. Called directly so that a rename fails loudly here,
     # instead of quietly pairing keyframes wrongly.
-    if node._has_connected_whole_list_value(parameter):  # noqa: SLF001
-        own_rows = [node.get_parameter_value(child.name) for child in parameter.get_child_parameters()]
-        if any(not is_blank(row) for row in own_rows):
-            shown = label or name.replace("_", " ")
-            msg = (
-                f"'{shown}' has a list connected to it and rows set by hand. The rows can't be told apart from "
-                "the connected list, so each item may end up with the wrong partner. Use one or the other."
-            )
-            raise core_types.NodeError(msg)
-        return list(node.get_parameter_value(name) or [])
-    return [node.get_parameter_value(child.name) for child in parameter.get_child_parameters()]
+    if not node._has_connected_whole_list_value(parameter):  # noqa: SLF001
+        return rows
+    if any(not is_blank(row) for row in rows):
+        msg = (
+            f"'{shown}' has a list connected to it and rows set by hand. The rows can't be told apart from "
+            "the connected list, so each item may end up with the wrong partner. Use one or the other."
+        )
+        raise core_types.NodeError(msg)
+    # Resolved the way `get_parameter_value` does, so an object held in the engine's cache comes back as itself.
+    return list(node.local_objects.resolve_if_held(header, parameter_name=name, node_name=node.name))
 
 
 _PAST_THE_END_WARNING = (

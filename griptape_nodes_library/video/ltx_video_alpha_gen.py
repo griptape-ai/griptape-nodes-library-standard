@@ -2,13 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import contextlib
 import io
 import json
 import logging
-import os
 import subprocess
-import tempfile
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -41,7 +38,12 @@ from griptape_nodes_library.utils.ffmpeg_utils import (
     is_quarter_turned,
     parse_sample_aspect_ratio,
 )
-from griptape_nodes_library.video import ltx_video_keyframes, ltx_video_vfx_base, public_video_url_mixin
+from griptape_nodes_library.video import (
+    inline_video_probe,
+    ltx_video_keyframes,
+    ltx_video_vfx_base,
+    public_video_url_mixin,
+)
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -75,8 +77,8 @@ MAX_ASPECT_SHORT = 9
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _PNG_16_BIT = 16
-# The largest inline (base64) video probed locally, in encoded bytes. A bigger one is left to the proxy.
-MAX_INLINE_PROBE_BYTES = 64 * 1024 * 1024
+_PNG_UNSCALED_KEY_DEPTHS = (2, 4)
+_PNG_GREYSCALE = 0
 
 # AlphaGen V2 takes up to this many rough masks, each on a different frame, to choose the subject.
 MAX_MASKS = 5
@@ -230,7 +232,8 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
                 tooltip=(
                     "The time in seconds, from the start of the video, of the frame each mask in 'subject masks' was "
                     "drawn on, in the same order. Use the frame's actual start time, from your editor's timecode or "
-                    "ffprobe's pts_time. Frame number divided by frame rate is only right for a constant frame rate. "
+                    "ffprobe's pts_time, minus the clip's start offset (a clip may not start at 0). Frame number "
+                    "divided by frame rate is only right for a constant frame rate. "
                     "Each mask needs its own frame. With a single mask and no time set, the mask is at time 0."
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
@@ -390,56 +393,33 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
             return 0.0
         return number if number > 0 else 0.0
 
-    @staticmethod
-    def _write_data_uri_to_temp_file(data_uri: str) -> str:
-        """Decode a base64 video data URI into a temporary file and return its path.
-
-        The caller deletes the file. A payload over `MAX_INLINE_PROBE_BYTES` (encoded) is refused with a
-        ValueError, which leaves the video for the proxy to judge, so decoding can't grow without limit.
-        """
-        header, _, payload = data_uri.partition(",")
-        if ";base64" not in header or not payload:
-            msg = "Not a base64 data URI."
-            raise ValueError(msg)
-        if len(payload) > MAX_INLINE_PROBE_BYTES:
-            msg = "The inline video is too large to probe here."
-            raise ValueError(msg)
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".mp4") as handle:
-            handle.write(base64.b64decode(payload))
-            return handle.name
-
     def _probe_video(self, video_url: str) -> _ProbeResult | None:
         """Probe a video URL/data-URI with one ffprobe. Returns the dimensions, frames and duration, or None."""
-        temp_path: str | None = None
         try:
             _, ffprobe_path = run.get_or_fetch_platform_executables_else_raise()
 
             # Project-saved inputs carry macro paths like {outputs}/clip.mp4 that ffprobe can't open
             location = resolve_media_location(video_url)
-            if location.startswith("data:"):
-                # A data URI passed as an argument hits the OS limit on one argument (about 128 KB on Linux),
-                # so ffprobe reads an inline video from a temporary file instead.
-                temp_path = self._write_data_uri_to_temp_file(location)
-                location = temp_path
 
-            cmd = [
-                ffprobe_path,
-                # "error" rather than "quiet" so the log below can report why the probe
-                # failed; the JSON stays on stdout, diagnostics go to stderr.
-                "-v",
-                "error",
-                "-print_format",
-                "json",
-                "-show_streams",
-                "-show_format",
-                "-select_streams",
-                "v:0",
-                location,
-            ]
-
-            result = subprocess.run(  # noqa: S603
-                cmd, capture_output=True, text=True, check=True, timeout=60
-            )
+            # An inline (data URI) video is read from a temporary file: it is too long for one argument.
+            with inline_video_probe.probe_source(location) as source:
+                cmd = [
+                    ffprobe_path,
+                    # "error" rather than "quiet" so the log below can report why the probe
+                    # failed; the JSON stays on stdout, diagnostics go to stderr.
+                    "-v",
+                    "error",
+                    "-print_format",
+                    "json",
+                    "-show_streams",
+                    "-show_format",
+                    "-select_streams",
+                    "v:0",
+                    source,
+                ]
+                result = subprocess.run(  # noqa: S603
+                    cmd, capture_output=True, text=True, check=True, timeout=60
+                )
 
             data = json.loads(result.stdout)
             streams = data.get("streams", [])
@@ -486,10 +466,6 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
         ) as e:
             logger.debug("%s ffprobe failed to probe video: %s", self.name, describe_ffmpeg_failure(e))
             return None
-        finally:
-            if temp_path is not None:
-                with contextlib.suppress(OSError):
-                    os.unlink(temp_path)
 
     def _probe_video_cached(self, video_url: str) -> _ProbeResult | None:
         """`_probe_video`, memoised for the current run so a run probes each input once."""
@@ -707,6 +683,16 @@ class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode)
                 "Save it as 8-bit, as greyscale, or with an alpha channel, and try again."
             )
             raise NodeError(msg)
+        if (
+            isinstance(transparency, int)
+            and header is not None
+            and header[1] == _PNG_GREYSCALE
+            and header[0] in _PNG_UNSCALED_KEY_DEPTHS
+        ):
+            # Pillow expands 2- and 4-bit samples to 8 bits but leaves the transparent value as the file stores
+            # it, so it never matches a pixel. (It scales a 1-bit one itself.) Scale it the way the samples were.
+            transparency = transparency * 255 // (2 ** header[0] - 1)
+            image.info["transparency"] = transparency
         if image.mode in ("RGBA", "LA", "PA") or transparency is not None:
             rgba = image.convert("RGBA")
             image = Image.alpha_composite(Image.new("RGBA", rgba.size, (0, 0, 0, 255)), rgba)

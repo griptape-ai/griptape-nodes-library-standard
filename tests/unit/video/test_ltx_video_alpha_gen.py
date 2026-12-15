@@ -22,6 +22,7 @@ from PIL import Image, ImageCms
 from griptape_nodes_library.proxy.griptape_proxy_node import DIRECT_DOWNLOAD_PARAMETER
 from griptape_nodes_library.proxy.hosted_artifacts import ArtifactKind, HostedArtifact, HostedArtifactError
 from griptape_nodes_library.proxy.output_size import estimate_prores_4444_bytes
+from griptape_nodes_library.video import inline_video_probe
 from griptape_nodes_library.video import ltx_video_alpha_gen as alpha_module
 from griptape_nodes_library.video.ltx_video_alpha_gen import LTXVideoAlphaGen
 
@@ -871,7 +872,44 @@ def test_an_inline_video_too_large_to_probe_is_left_to_the_proxy(monkeypatch: py
     monkeypatch.setattr(alpha_module.run, "get_or_fetch_platform_executables_else_raise", lambda: ("ffmpeg", "ffprobe"))
     runner = MagicMock()
     monkeypatch.setattr(alpha_module.subprocess, "run", runner)
-    monkeypatch.setattr(alpha_module, "MAX_INLINE_PROBE_BYTES", 10)
+    monkeypatch.setattr(inline_video_probe, "MAX_INLINE_PROBE_BYTES", 10)
 
     assert node._probe_video("data:video/mp4;base64," + "A" * 11) is None
     runner.assert_not_called()
+
+
+def _hand_built_greyscale_png(depth: int, pixels: list[int], key: int) -> str:
+    """A greyscale PNG with a transparent value, built by hand to get a bit depth Pillow won't write."""
+    width = len(pixels)
+    bits = "".join(f"{pixel:0{depth}b}" for pixel in pixels).ljust(-(-width * depth // 8) * 8, "0")
+    row = b"\x00" + int(bits, 2).to_bytes(len(bits) // 8, "big")
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    return base64.b64encode(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, 1, depth, 0, 0, 0, 0))
+        + chunk(b"tRNS", struct.pack(">H", key))
+        + chunk(b"IDAT", zlib.compress(row))
+        + chunk(b"IEND", b"")
+    ).decode()
+
+
+def test_a_2_bit_greyscale_transparent_value_becomes_black() -> None:
+    # Pillow reads 2-bit samples as 0, 85, 170 and 255 but keeps the transparent value as 2, so 170 stayed grey.
+    encoded = _hand_built_greyscale_png(2, [0, 1, 2, 3], key=2)
+
+    assert _greyscale(encoded) == [0, 85, 0, 255]
+
+
+def test_a_4_bit_greyscale_transparent_value_becomes_black() -> None:
+    encoded = _hand_built_greyscale_png(4, [0, 5, 15, 7], key=5)
+
+    assert _greyscale(encoded) == [0, 0, 255, 119]
+
+
+def test_a_1_bit_greyscale_transparent_value_becomes_black() -> None:
+    encoded = _hand_built_greyscale_png(1, [0, 1, 1, 0], key=1)
+
+    assert _greyscale(encoded) == [0, 0, 0, 0]
