@@ -111,7 +111,7 @@ ASSET_MODERATION = {"Strategy": "Skip"}
 # BytePlus moderation still rejects some inputs at registration, with a code like
 # `InputImageSensitiveContentDetected.PolicyViolation`. The middle word names the media kind.
 _MODERATION_CODE = re.compile(r"^Input(Image|Video|Audio)SensitiveContentDetected\b")
-_PROVIDER_REQUEST_ID = re.compile(r"\s*Request ID:\s*(\S+?)\.?\s*$")
+_PROVIDER_REQUEST_ID = re.compile(r"\s*Request ID:\s*(\S+?)\.?\s*$", re.IGNORECASE)
 
 # BYOK-only: whether to register a not-yet-registered reference automatically at generation time.
 # Hidden and ignored on the Griptape account, where registration always happens per run.
@@ -320,6 +320,15 @@ def seedance_error_message(response_json: dict[str, Any]) -> str:
             return str(provider_error)
 
     return extract_proxy_error_message(response_json)
+
+
+def next_reference_number(content_list: list[dict[str, Any]], role: str) -> int:
+    """The N that `@Image N` / `@Video N` / `@Audio N` in the prompt resolves to for the next `role` entry.
+
+    Counts the entries already in the payload, not the input list position: an empty or
+    unconvertible input adds no entry, so it does not take a number.
+    """
+    return 1 + sum(1 for entry in content_list if entry.get("role") == role)
 
 
 def summarize_media_input(val: Any) -> str:

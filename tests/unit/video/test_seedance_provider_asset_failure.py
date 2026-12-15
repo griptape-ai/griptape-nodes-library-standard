@@ -38,6 +38,16 @@ def test_a_moderation_rejection_says_to_use_a_different_input() -> None:
     }
 
 
+@pytest.mark.parametrize("spelling", ["Request ID", "Request id", "request id"])
+def test_the_request_id_is_read_in_any_case(spelling: str) -> None:
+    detail = {"details": {"Code": "InvalidParameter", "Message": f"Image is too small. {spelling}: 2025abc"}}
+
+    msg, fields = provider_asset_failure(ASSET_ID, "FAILED", detail, label=LABEL)
+
+    assert msg == f"The provider could not register {LABEL} (private asset {ASSET_ID}): Image is too small."
+    assert fields["request_id"] == "2025abc"
+
+
 def test_a_moderation_rejection_names_the_media_kind() -> None:
     detail = {"error": "invalid input", "details": {"Code": "InputVideoSensitiveContentDetected"}}
 

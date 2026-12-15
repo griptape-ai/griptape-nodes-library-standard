@@ -1202,3 +1202,45 @@ async def test_scratch_upload_parameters_are_removed_even_when_cleanup_is_cancel
 
     assert all(node.get_parameter_by_name(name) is None for name in scratch_names)
     assert all(name not in node.parameter_values for name in scratch_names)
+
+
+@pytest.mark.asyncio
+async def test_a_private_asset_is_labeled_by_its_prompt_number_after_a_skipped_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An empty entry adds nothing to the payload, so the asset after it is @Image 1, not list item 2.
+    node = Seedance20VideoGeneration(name="Seedance20")
+    node.set_parameter_value("model_id", "Seedance 2.0")
+    node.set_parameter_value("input_mode", "Multimodal References")
+    node.set_parameter_value("prompt", "Animate @Image 1")
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            None,
+            create_provider_asset_reference(value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE),
+        ],
+    )
+    labels: list[str] = []
+
+    async def fake_create_provider_asset(self, ref, public_url: str, asset_kind: str, headers: dict[str, str]) -> str:  # noqa: ANN001, ARG001
+        return "provider-asset-id"
+
+    async def fake_poll_provider_asset(
+        self,  # noqa: ANN001
+        provider_asset_id: str,  # noqa: ARG001
+        headers: dict[str, str],  # noqa: ARG001
+        *,
+        label: str,
+    ) -> ActiveProviderAsset:
+        labels.append(label)
+        return ActiveProviderAsset(asset_id="generated-asset-id", group_id=None)
+
+    monkeypatch.setattr(Seedance20VideoGeneration, "_create_provider_asset", fake_create_provider_asset)
+    monkeypatch.setattr(Seedance20VideoGeneration, "_poll_provider_asset", fake_poll_provider_asset)
+    monkeypatch.setattr(seedance_common, "require_proxy_credential", lambda _name, *, attempted: "test-key")
+
+    payload = await node._build_payload()
+
+    assert labels == ["reference image 1"]
+    assert payload["content"][1]["image_url"] == {"url": "asset://generated-asset-id"}

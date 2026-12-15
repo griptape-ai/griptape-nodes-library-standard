@@ -1566,3 +1566,44 @@ async def test_draft_deletes_uploads_made_only_for_private_asset_registration(
     assert len(run.deleted) == 1
     assert run.deleted[0] is run.registration_helpers[0]
     assert run.node._registration_only_uploads == []
+
+
+@pytest.mark.asyncio
+async def test_a_private_asset_is_labeled_by_its_prompt_number_after_a_skipped_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An empty entry adds nothing to the payload, so the asset after it is @Image 1, not list item 2.
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("task", SeedanceTask.REFERENCE_TO_VIDEO)
+    node.set_parameter_value("prompt", "Animate @Image 1")
+    _set_parameter_list_values(
+        node,
+        "reference_images",
+        [
+            None,
+            create_provider_asset_reference(value="https://public.example/portrait.png", asset_kind=ASSET_KIND_IMAGE),
+        ],
+    )
+    labels: list[str] = []
+
+    async def fake_create_provider_asset(self, ref, public_url: str, asset_kind: str, headers: dict[str, str]) -> str:  # noqa: ANN001, ARG001
+        return "provider-asset-id"
+
+    async def fake_poll_provider_asset(
+        self,  # noqa: ANN001
+        provider_asset_id: str,  # noqa: ARG001
+        headers: dict[str, str],  # noqa: ARG001
+        *,
+        label: str,
+    ) -> seedance_common.ActiveProviderAsset:
+        labels.append(label)
+        return seedance_common.ActiveProviderAsset(asset_id="generated-asset-id", group_id=None)
+
+    monkeypatch.setattr(Seedance25VideoGeneration, "_create_provider_asset", fake_create_provider_asset)
+    monkeypatch.setattr(Seedance25VideoGeneration, "_poll_provider_asset", fake_poll_provider_asset)
+    monkeypatch.setattr(seedance_common, "require_proxy_credential", lambda _name, *, attempted: "test-key")
+
+    payload = await node._build_payload()
+
+    assert labels == ["reference image 1"]
+    assert payload["content"][1]["image_url"] == {"url": "asset://generated-asset-id"}
