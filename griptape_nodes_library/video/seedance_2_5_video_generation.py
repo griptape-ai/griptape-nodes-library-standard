@@ -35,6 +35,7 @@ from griptape_nodes_library.video.seedance_common import (
     AUTO_REGISTER_TOOLTIP,
     SeedanceProxyNode,
     coerce_video_url,
+    next_reference_number,
 )
 
 logger = logging.getLogger("griptape_nodes")
@@ -1093,7 +1094,8 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         supports_assets = self._private_assets_active()
         order_log: list[str] = []
 
-        for idx, ref_image in enumerate(params[REFERENCE_IMAGES_PARAMETER], start=1):
+        for ref_image in params[REFERENCE_IMAGES_PARAMETER]:
+            idx = next_reference_number(content_list, "reference_image")
             if supports_assets and is_provider_asset_reference(ref_image):
                 asset_url = await self._append_private_asset(
                     ref_image, expected_kind=ASSET_KIND_IMAGE, label=f"reference image {idx}"
@@ -1106,7 +1108,8 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                     content_list.append({"type": "image_url", "image_url": {"url": ref_url}, "role": "reference_image"})
                     order_log.append(f"Image {idx}: reference")
 
-        for idx, ref_video in enumerate(params[REFERENCE_VIDEOS_PARAMETER], start=1):
+        for ref_video in params[REFERENCE_VIDEOS_PARAMETER]:
+            idx = next_reference_number(content_list, "reference_video")
             if supports_assets and is_provider_asset_reference(ref_video):
                 asset_url = await self._append_private_asset(
                     ref_video, expected_kind=ASSET_KIND_VIDEO, label=f"reference video {idx}"
@@ -1118,7 +1121,8 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                 content_list.append({"type": "video_url", "video_url": {"url": video_url}, "role": "reference_video"})
                 order_log.append(f"Video {idx}: reference")
 
-        for idx, ref_audio in enumerate(params[REFERENCE_AUDIO_PARAMETER], start=1):
+        for ref_audio in params[REFERENCE_AUDIO_PARAMETER]:
+            idx = next_reference_number(content_list, "reference_audio")
             if supports_assets and is_provider_asset_reference(ref_audio):
                 asset_url = await self._append_private_asset(
                     ref_audio, expected_kind=ASSET_KIND_AUDIO, label=f"reference audio {idx}"
