@@ -10,6 +10,63 @@ the `library_version` in `griptape_nodes_library.json`.
 
 <!-- Entries go in changelog.d/, one file each. See changelog.d/README.md. -->
 
+## [0.94.0] - 2026-12-15
+
+### Added
+
+- LTX Alpha Gen takes up to five rough subject masks, with their frame times, to choose which subject
+  to matte (AlphaGen V2). Masks are sent as greyscale PNG, with transparent areas as black.
+  [#1190](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1190)
+- LTX Layout to Render can use your own LTX Studio key through **API Key Provider**, like the other LTX
+  nodes. It checks the prompt (5,000 characters) and each keyframe strength (0 to 1) before uploading.
+  [#1190](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1190)
+- LTX Layout to Render renders a 3D layout, such as a clay render or viewport playblast, in the look
+  of a reference image, keeping the layout's camera, motion and framing. Up to three keyframe images
+  guide specific moments.
+  [#1190](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1190)
+- `Tripo Text to 3D`, `Tripo Image to 3D` and `Tripo Multiview to 3D` offer Tripo's H3.5 model
+  in `Model Version`, with texture and `Geometry Quality` controls. H3.5 is a preview with
+  limited access until Tripo's general release; without access, a run fails with an error saying
+  it isn't available yet.
+
+### Changed
+
+- **Breaking:** `LTX Shot Edit` refuses a keyframe list that is connected as a whole and also has rows
+  set by hand, or that holds a single value where a list belongs, and the run stops with a message. The
+  rows were appended to the connected list with blank ones dropped, which could pair an image with
+  another one's time or strength. Use a connected list or rows, not both. A row wired to a list now
+  fills that row and the next ones in place. `LTX Layout to Render` and `LTX Alpha Gen` follow the same
+  rule.
+  [#1190](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1190)
+- "Publish to Folder" now remembers the output directory on a hidden `Folder Configuration` node
+  that it adds to the workflow on the first publish, and saves the workflow so the directory is
+  kept. Workflows published before this still open the dialog on their old directory. Needs engine
+  0.116.0 or later.
+  [#5179](https://github.com/griptape-ai/griptape-nodes-engine/issues/5179)
+- `Topaz Video Upscale` no longer has the `realism` input. Topaz removed it from Astra 2, so the
+  slider did nothing. A saved workflow that sets or connects `realism` logs a failed request for it
+  when it loads and otherwise loads and runs as before. A connection to `realism` is dropped, so
+  remove the node that fed it.
+  [#805](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/805)
+
+### Fixed
+
+- LTX Alpha Gen rejects a video with a short side under 480 pixels before submitting it, since LTX
+  refuses it.
+  [#1190](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1190)
+- LTX Layout to Render, Shot Edit and Compositing check a video that arrives inline (as a data URI)
+  against LTX's limits, as they do a video from a file. The inline video was too long for ffprobe's
+  command line, so the checks were skipped without a message. It is now read from a temporary file that
+  is removed afterwards.
+  [#1190](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1190)
+- The LTX nodes that take keyframe images accept an image exactly 1% wider or narrower than the video,
+  such as 1616x900 against 1600x900, which a rounding error in the check used to reject.
+  [#1190](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1190)
+- Seedance Video Generation explains a private-asset registration that the provider's content
+  moderation rejected, naming which reference (e.g. reference image 2) to replace, with the
+  provider's error code and request ID as fields.
+  [#1186](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1186)
+
 ## [0.93.0] - 2026-12-10
 
 ### Added
@@ -659,7 +716,8 @@ the `library_version` in `griptape_nodes_library.json`.
   old look.
   [#888](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/888)
 
-[Unreleased]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.93.0...HEAD
+[Unreleased]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.94.0...HEAD
+[0.94.0]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.93.0...v0.94.0
 [0.93.0]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.92.1...v0.93.0
 [0.92.1]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.92.0...v0.92.1
 [0.92.0]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.91.1...v0.92.0
