@@ -51,7 +51,7 @@ class TripoTextTo3DGeneration(GriptapeProxyNode):
         - texture (bool): Whether to generate textures (default True)
         - pbr (bool): Whether to produce a PBR material (default True)
         - texture_quality (str): "standard" or "detailed" (HD)
-        - geometry_quality (str): "standard" or "detailed" (v3.0/v3.1 only)
+        - geometry_quality (str): "standard" or "detailed" (H3 line only: H3.5, v3.1, v3.0)
         - quad (bool): Output a quad mesh instead of triangles (P2 only)
         - face_limit (int): Maximum polycount, 0 for adaptive (P1 and P2)
 
@@ -125,7 +125,7 @@ class TripoTextTo3DGeneration(GriptapeProxyNode):
             ParameterString(
                 name="geometry_quality",
                 default_value=DEFAULT_GEOMETRY_QUALITY,
-                tooltip="Geometry quality (v3.0 and v3.1 only). 'detailed' costs more.",
+                tooltip="Geometry quality (H3 line only: H3.5, v3.1 and v3.0). 'detailed' costs more.",
                 allow_output=False,
                 traits={Options(choices=GEOMETRY_QUALITY_OPTIONS)},
                 ui_options={"display_name": "Geometry Quality"},
