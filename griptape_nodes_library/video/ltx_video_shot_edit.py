@@ -7,7 +7,7 @@ from griptape_nodes.exe_types import core_types
 from griptape_nodes.exe_types.param_types import parameter_float, parameter_string
 
 from griptape_nodes_library.media import public_urls
-from griptape_nodes_library.video import ltx_video_vfx_base
+from griptape_nodes_library.video import ltx_video_keyframes, ltx_video_vfx_base
 
 __all__ = ["LTXVideoShotEdit", "pair_keyframes"]
 
@@ -17,8 +17,6 @@ KEYFRAME_TIMES_PARAMETER = "keyframe_times"
 MAX_KEYFRAMES = 3
 EFFECT_STRENGTH_PARAMETER = "effect_strength"
 DEFAULT_EFFECT_STRENGTH = 1.0
-# The time of the single keyframe used when only one image is given and no time is set.
-DEFAULT_KEYFRAME_TIME = 0.0
 
 # Input limits per the LTX shot edit docs.
 MIN_FRAME_RATE = 20
@@ -31,84 +29,32 @@ MAX_VIDEO_MEGABYTES = 200
 MAX_KEYFRAME_TIME_SECONDS = MAX_FRAMES / MIN_FRAME_RATE
 
 
-def pair_keyframes(images: Any, times: Any) -> list[tuple[Any, float]]:
-    """Pair the keyframe images with their times, in the order given.
+KEYFRAME_SPEC = ltx_video_keyframes.KeyframeSpec(
+    endpoint="Shot Edit",
+    max_keyframes=MAX_KEYFRAMES,
+    max_time_seconds=MAX_KEYFRAME_TIME_SECONDS,
+    images_label="keyframe images",
+    times_label="keyframe times",
+    image_noun="edited image",
+    stills_noun="edited stills",
+    missing_message=(
+        "Add at least one edited image to 'keyframe images'. It is a still from the source video, edited."
+    ),
+)
 
-    The two lists must be the same length, so row N of each describes keyframe N. The one exception
-    is the common case: a single image with no time set (or one empty time row) is a keyframe at time 0.
+
+def pair_keyframes(images: Any, times: Any) -> list[tuple[Any, float]]:
+    """Pair the keyframe images with their times, in the order given (see `ltx_video_keyframes.pair_keyframes`).
 
     Raises a NodeError naming the problem when there are no images or more than 3, an image or time is
     missing, the lists differ in length, or a time is not a finite number of seconds from 0 to 12.05 (the proxy's limit).
     """
-    image_values = list(images) if isinstance(images, (list, tuple)) else []
-    time_values = list(times) if isinstance(times, (list, tuple)) else []
-
-    if not image_values:
-        msg = "Add at least one edited image to 'keyframe images'. It is a still from the source video, edited."
-        raise core_types.NodeError(msg)
-    if len(image_values) > MAX_KEYFRAMES:
-        msg = f"Shot Edit takes up to {MAX_KEYFRAMES} edited stills; you connected {len(image_values)}."
-        raise core_types.NodeError(msg)
-    # A single image with no time set, or one empty time row, is a keyframe at time 0.
-    if len(image_values) == 1 and (not time_values or (len(time_values) == 1 and _is_blank(time_values[0]))):
-        time_values = [DEFAULT_KEYFRAME_TIME]
-    if len(image_values) != len(time_values):
-        msg = (
-            f"'keyframe images' has {len(image_values)} image(s) but 'keyframe times' has {len(time_values)} "
-            "time(s). Give each edited image its own time in seconds, in the same order."
-        )
-        raise core_types.NodeError(msg)
-
-    pairs: list[tuple[Any, float]] = []
-    for index, (image, raw_time) in enumerate(zip(image_values, time_values, strict=True), start=1):
-        if _is_blank(image):
-            msg = f"Keyframe {index} has no image. Connect an edited image to every row of 'keyframe images'."
-            raise core_types.NodeError(msg)
-        pairs.append((image, _keyframe_time(raw_time, index)))
-    return pairs
-
-
-_PAST_THE_END_WARNING = (
-    "A keyframe is past the end of the clip, as far as the node can tell, because the clip's length is only "
-    "estimated. LTX counts a time past the end as the last frame, and rejects two keyframes on one frame. "
-    "The run goes ahead."
-)
+    return ltx_video_keyframes.pair_keyframes(images, times, KEYFRAME_SPEC)
 
 
 def _nearest_frame(seconds: float, frame_rate: float, frames: int) -> int:
-    """Return the index of the source frame a keyframe time maps to.
-
-    This is the nearest frame, with halves rounding up (not Python's `round`, which rounds halves to
-    even). A time after the last frame maps to the last frame. The clamp is skipped when the frame count
-    is unknown.
-    """
-    # A huge time would overflow the product, and anything past the longest allowed clip is the last frame anyway.
-    seconds = min(seconds, MAX_KEYFRAME_TIME_SECONDS)
-    frame = math.floor(seconds * frame_rate + 0.5)
-    return min(frame, max(frames - 1, 0)) if frames > 0 else frame
-
-
-def _is_blank(value: Any) -> bool:
-    """Whether a list row is unset. An unset row of a list reads as an empty list, not None."""
-    return value is None or value == [] or (isinstance(value, str) and not value.strip())
-
-
-def _keyframe_time(raw_time: Any, index: int) -> float:
-    if _is_blank(raw_time):
-        msg = f"Keyframe {index} has no time. Set a time in seconds on every row of 'keyframe times'."
-        raise core_types.NodeError(msg)
-    try:
-        seconds = float(raw_time)
-    except (TypeError, ValueError) as e:
-        msg = f"The time for keyframe {index} must be a number of seconds. It's set to {raw_time!r}."
-        raise core_types.NodeError(msg) from e
-    if not math.isfinite(seconds) or seconds < 0 or seconds > MAX_KEYFRAME_TIME_SECONDS:
-        msg = (
-            f"The time for keyframe {index} must be between 0 and {MAX_KEYFRAME_TIME_SECONDS:g} seconds. "
-            f"It's set to {raw_time!r}."
-        )
-        raise core_types.NodeError(msg)
-    return seconds
+    """Return the index of the source frame a keyframe time maps to (see `ltx_video_keyframes.nearest_frame`)."""
+    return ltx_video_keyframes.nearest_frame(seconds, frame_rate, frames, max_seconds=MAX_KEYFRAME_TIME_SECONDS)
 
 
 class LTXVideoShotEdit(ltx_video_vfx_base.LTXVideoVfxBase):
@@ -253,77 +199,20 @@ class LTXVideoShotEdit(ltx_video_vfx_base.LTXVideoVfxBase):
             raise core_types.NodeError(msg)
 
     def _check_keyframe_times(self, times: list[float], probed: ltx_video_vfx_base.VideoProbe | None) -> None:
-        """Check the keyframe times against each other and the clip.
-
-        Two keyframes at the very same time are always an error. Two that fall on the same frame are an
-        error when the answer is certain: the frame timing is constant, and either they share a frame
-        before clamping or the frame count is exact. When the timing is uncertain (a dropped frame, a
-        variable frame rate), or the collision only comes from clamping a time past an estimated end, it is
-        a warning.
-
-        A time after the last frame is not an error: the API maps it to the last frame, so two such times
-        share a frame, and so does one time at the last frame and another after it. Times are clamped
-        to the last frame whether the count is exact or estimated. A time past the end of an estimated
-        count is a warning, because the clip may be longer than the node thinks.
-        """
-        if len(set(times)) != len(times):
-            msg = "Two keyframes have the same time. Each keyframe must be at a different time."
-            raise core_types.NodeError(msg)
-        if probed is None or probed.frame_rate <= 0:
-            return
-
-        # The API maps each time to the nearest source frame (halves round up), and a time after the
-        # last frame to the last frame. It rejects two keyframes on one frame.
-        frames = [_nearest_frame(seconds, probed.frame_rate, probed.frames) for seconds in times]
-        timing_uncertain = probed.frame_timing_uncertain or probed.variable_frame_rate
-        if len(set(frames)) == len(frames):
-            if not probed.frames_exact and any(self._is_past_the_end(seconds, probed) for seconds in times):
-                self._warn(_PAST_THE_END_WARNING)
-            return
-        # Times that share a frame before any clamping collide whatever the clip's length, so with steady
-        # timing that is certain even on an estimated count. Only a collision that comes from clamping a
-        # time past an estimated end depends on the count.
-        unclamped = [_nearest_frame(seconds, probed.frame_rate, 0) for seconds in times]
-        collides_unclamped = len(set(unclamped)) != len(unclamped)
-        if not timing_uncertain and (probed.frames_exact or collides_unclamped):
-            msg = (
-                f"Two keyframes fall on the same frame of the source clip ({probed.frame_rate:.2f} fps). "
-                "Space the keyframe times at least one frame apart."
-            )
-            raise core_types.NodeError(msg)
-        reason = (
-            "frame timing is not constant"
-            if timing_uncertain
-            else "length is only estimated, so a time past its end counts as the last frame"
+        """Check the keyframe times against each other and the clip (see `ltx_video_keyframes.check_keyframe_times`)."""
+        ltx_video_keyframes.check_keyframe_times(
+            times,
+            frame_rate=probed.frame_rate if probed is not None else 0.0,
+            frames=probed.frames if probed is not None else 0,
+            frames_exact=probed.frames_exact if probed is not None else False,
+            timing_uncertain=probed is not None and (probed.frame_timing_uncertain or probed.variable_frame_rate),
+            spec=KEYFRAME_SPEC,
+            warn=self._warn,
         )
-        self._warn(
-            "Two keyframes may fall on the same frame of the source clip, and LTX rejects that. The node can't "
-            f"tell for sure, because the clip's {reason}. The run goes ahead. Space the keyframe times "
-            "further apart if LTX rejects it."
-        )
-
-    @staticmethod
-    def _is_past_the_end(seconds: float, probed: ltx_video_vfx_base.VideoProbe) -> bool:
-        """Whether a keyframe time falls after the last frame, by the probe's (estimated) frame count."""
-        if probed.frames <= 0:
-            return False
-        return _nearest_frame(seconds, probed.frame_rate, 0) > probed.frames - 1
 
     def _keyframe_rows(self, name: str) -> list[Any]:
-        """Return a list parameter's rows in order, keeping unset rows as blanks.
-
-        `get_parameter_value` on a list drops unset rows, which would shift every later row out of step
-        with the other list. Reading each row by position keeps the pairing, so a blank row is reported.
-        A list fed whole by a connection has no rows to read by position, so it is read as one value.
-        """
-        parameter = self.get_parameter_by_name(name)
-        if not isinstance(parameter, core_types.ParameterList):
-            return []
-        # An engine helper with no public equivalent. Called directly so that a rename fails loudly here,
-        # instead of quietly pairing keyframes wrongly.
-        if self._has_connected_whole_list_value(parameter):
-            return list(self.get_parameter_value(name) or [])
-        return [self.get_parameter_value(child.name) for child in parameter.get_child_parameters()]
+        """Return a list parameter's rows in order, keeping unset rows as blanks."""
+        return ltx_video_keyframes.keyframe_rows(self, name)
 
     def _effect_strength(self) -> float:
         raw = self.get_parameter_value(EFFECT_STRENGTH_PARAMETER)

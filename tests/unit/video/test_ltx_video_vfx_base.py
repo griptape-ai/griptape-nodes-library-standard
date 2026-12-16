@@ -1530,3 +1530,32 @@ def test_the_average_in_range_rescues_a_slightly_high_real_rate() -> None:
     _, edit = _limit_nodes()
 
     edit._check_limits(_probe_of({"nb_frames": "100", "avg_frame_rate": "299/10", "r_frame_rate": "304/10"}))
+
+
+def _png_encoded(width: int, height: int) -> str:
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), "white").save(buffer, format="PNG")
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+@pytest.mark.parametrize(
+    ("size", "accepted"),
+    [
+        ((1600, 900), True),
+        # Exactly 1% wider or narrower is inside the limit; a float comparison rejected the wider one.
+        ((1616, 900), True),
+        ((1584, 900), True),
+        ((1617, 900), False),
+        ((1583, 900), False),
+        ((900, 1600), False),
+    ],
+)
+def test_the_aspect_ratio_limit_is_exactly_one_percent(size: tuple[int, int], accepted: bool) -> None:
+    check = ltx_video_vfx_base.LTXVideoVfxBase._check_image_aspect_ratio
+    encoded = _png_encoded(*size)
+
+    if accepted:
+        check(encoded, (1600, 900), label="keyframe image 1")
+    else:
+        with pytest.raises(core_types.NodeError, match="within 1%"):
+            check(encoded, (1600, 900), label="keyframe image 1")

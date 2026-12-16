@@ -38,7 +38,7 @@
   "metadata": {
     "author": "Griptape, Inc",
     "description": "Default nodes for Griptape Nodes",
-    "library_version": "0.93.0",
+    "library_version": "0.94.0",
     "engine_version": "0.116.0",
     "tags": [
       "Griptape",
@@ -1018,6 +1018,12 @@
               },
               "gtc_ltx_shot_edit": {
                 "display_name": "LTX Shot Edit",
+                "family": "LTX",
+                "provider_model_id": "ltx",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_ltx_layout_to_render": {
+                "display_name": "LTX Layout to Render",
                 "family": "LTX",
                 "provider_model_id": "ltx",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
@@ -3300,6 +3306,36 @@
             "type": "model_usage",
             "model_ids": [
               "gtc_ltx_shot_edit"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "class_name": "LTXVideoLayoutToRender",
+      "file_path": "griptape_nodes_library/video/ltx_video_layout_to_render.py",
+      "metadata": {
+        "category": "video",
+        "description": "Render a 3D layout, such as a clay render or viewport playblast, in the look of a reference image using LTX AI via Griptape Cloud model proxy.",
+        "display_name": "LTX Layout to Render",
+        "icon": "Sparkles",
+        "group": "edit",
+        "tags": [
+          "video",
+          "layout to render",
+          "3d",
+          "previs",
+          "vfx",
+          "keyframe",
+          "ai",
+          "api",
+          "ltx"
+        ],
+        "declarations": [
+          {
+            "type": "model_usage",
+            "model_ids": [
+              "gtc_ltx_layout_to_render"
             ]
           }
         ]

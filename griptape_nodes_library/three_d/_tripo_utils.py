@@ -103,6 +103,7 @@ _DOCS_URLS: dict[TripoEndpoint, str] = {
 }
 
 P2_MODEL_VERSION = "P2-20260801"
+H3_5_MODEL_VERSION = "v3.5-20261108"
 
 # P2 face_limit ranges (Tripo v3 docs, P Series). Checked client-side so a bad value
 # fails with a clear message rather than an opaque 400 from the provider.
@@ -110,9 +111,10 @@ P2_FACE_LIMIT_MIN = 48
 P2_FACE_LIMIT_MAX_TRIANGLE = 50000
 P2_FACE_LIMIT_MAX_QUAD = 25000
 
-# The versions Tripo currently generates on, newest family first. `label` stays short
-# because it is what the collapsed dropdown shows; the build date and the tradeoff go
-# in `subtitle`, which the UI renders as a secondary line on the open row. P1 and the
+# The versions Tripo currently generates on: the P series, then the H3 line, each newest
+# first. `label` stays short because it is what the collapsed dropdown shows; the build
+# date and the tradeoff go in `subtitle`, which the UI renders as a secondary line on the
+# open row. P1 and the
 # H3 (v3.x) line are separate model families rather than successive versions, so the
 # labels name the family instead of leaving the dates to imply an ordering.
 MODEL_VERSIONS: tuple[TripoModelVersion, ...] = (
@@ -142,6 +144,22 @@ MODEL_VERSIONS: tuple[TripoModelVersion, ...] = (
                 TripoCapability.TEXTURE_ALIGNMENT,
                 TripoCapability.NEGATIVE_PROMPT,
                 TripoCapability.FACE_LIMIT,
+            }
+        ),
+    ),
+    TripoModelVersion(
+        value=H3_5_MODEL_VERSION,
+        label="H3.5",
+        subtitle="Preview, limited access; highest detail, geometry control (2026-11-08)",
+        endpoints=_EVERY_ENDPOINT,
+        # Tripo rejects quad=true on H3.5 (code 1004, "quad is not supported by model
+        # v3.5-20261108"), and lists smart low-poly as unsupported too.
+        capabilities=frozenset(
+            {
+                TripoCapability.TEXTURE,
+                TripoCapability.GEOMETRY_QUALITY,
+                TripoCapability.TEXTURE_ALIGNMENT,
+                TripoCapability.NEGATIVE_PROMPT,
             }
         ),
     ),
@@ -234,7 +252,7 @@ def version_choices(endpoint: TripoEndpoint) -> list[str]:
 
 
 def dropdown_row_data(endpoint: TripoEndpoint) -> list[dict[str, str]]:
-    """Rich dropdown rows for the live versions, newest family first."""
+    """Rich dropdown rows for the live versions: the P series, then the H3 line, each newest first."""
     return [
         {"name": version.value, "label": version.label, "subtitle": version.subtitle}
         for version in versions_for(endpoint)
