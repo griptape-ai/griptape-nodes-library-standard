@@ -58,7 +58,8 @@ EXTENDED_ASPECT_RATIOS = [
 ]
 
 NANO_BANANA_3 = "gemini-nano-banana-3"
-THINKING_LEVELS = ["minimal", "low", "medium", "high", "xhigh"]
+# The only levels Google documents for Nano Banana 3. It refuses "low".
+THINKING_LEVELS = ["minimal", "medium", "high"]
 
 
 class ImageTask(StrEnum):
@@ -299,7 +300,7 @@ class GoogleImageGeneration(GriptapeProxyNode):
 
             ParameterString(
                 name="thinking_level",
-                default_value="high",
+                default_value="medium",
                 tooltip="How much the model reasons before generating. Higher levels take longer.",
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 traits={Options(choices=THINKING_LEVELS)},
@@ -408,6 +409,11 @@ class GoogleImageGeneration(GriptapeProxyNode):
                 self.show_parameter_by_name(interactions_parameters)
             else:
                 self.hide_parameter_by_name(interactions_parameters)
+
+        # Layers and objects come back as several images, so show where they land. It isn't
+        # hidden again on Generate, so a connected 'All Images' doesn't vanish.
+        if parameter.name in ("model", "task") and self._selected_task() != ImageTask.GENERATE:
+            self.show_parameter_by_name("all_images")
 
     def validate_before_node_run(self) -> list[Exception] | None:
         exceptions = super().validate_before_node_run() or []

@@ -82,11 +82,48 @@ def test_only_nano_banana_3_shows_its_own_settings(node: GoogleImageGeneration) 
     assert all(_is_hidden(node, name) for name in INTERACTIONS_PARAMETERS)
 
 
+def test_nano_banana_3_offers_only_the_thinking_levels_google_accepts(node: GoogleImageGeneration) -> None:
+    node.set_parameter_value("model", NANO_BANANA_3)
+
+    assert _choices(node, "thinking_level") == ["minimal", "medium", "high"]
+    assert node.get_parameter_value("thinking_level") == "medium"
+
+
+@pytest.mark.parametrize("task", [ImageTask.LAYERS, ImageTask.SEGMENT])
+def test_a_multi_image_task_shows_all_images(node: GoogleImageGeneration, task: ImageTask) -> None:
+    node.set_parameter_value("model", NANO_BANANA_3)
+    assert _is_hidden(node, "all_images")
+
+    node.set_parameter_value("task", task)
+
+    assert not _is_hidden(node, "all_images")
+
+
+def test_all_images_shows_when_nano_banana_3_is_chosen_after_a_multi_image_task(
+    node: GoogleImageGeneration,
+) -> None:
+    node.set_parameter_value("task", ImageTask.LAYERS)
+    assert _is_hidden(node, "all_images")
+
+    node.set_parameter_value("model", NANO_BANANA_3)
+
+    assert not _is_hidden(node, "all_images")
+
+
+def test_all_images_stays_shown_when_the_task_returns_to_generate(node: GoogleImageGeneration) -> None:
+    node.set_parameter_value("model", NANO_BANANA_3)
+    node.set_parameter_value("task", ImageTask.LAYERS)
+
+    node.set_parameter_value("task", ImageTask.GENERATE)
+
+    assert not _is_hidden(node, "all_images")
+
+
 @pytest.mark.asyncio
 async def test_generate_sends_an_interactions_request(nb3: GoogleImageGeneration) -> None:
     nb3.set_parameter_value("aspect_ratio", "1:8")
     nb3.set_parameter_value("image_size", "8K")
-    nb3.set_parameter_value("thinking_level", "low")
+    nb3.set_parameter_value("thinking_level", "minimal")
     nb3.set_parameter_value("use_google_search", True)
     nb3.set_parameter_value("input_images", ["/tmp/reference.png"])
 
@@ -101,7 +138,7 @@ async def test_generate_sends_an_interactions_request(nb3: GoogleImageGeneration
         {"type": "text"},
         {"type": "image", "aspect_ratio": "1:8", "image_size": "8K"},
     ]
-    assert payload["generation_config"]["thinking_level"] == "low"
+    assert payload["generation_config"]["thinking_level"] == "minimal"
     assert payload["tools"] == [{"type": "google_search"}]
     assert "contents" not in payload
     assert "generationConfig" not in payload
