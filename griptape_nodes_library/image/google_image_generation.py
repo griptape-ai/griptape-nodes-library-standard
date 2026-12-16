@@ -73,12 +73,16 @@ class ImageTask(StrEnum):
 
 TASK_INSTRUCTIONS: dict[ImageTask, str] = {
     ImageTask.LAYERS: (
-        "Decompose the input image into separate layers, one image per layer, ordered from "
-        "back to front. Name each layer in text, in the same order."
+        "Decompose each input image into separate layers, one image per layer, ordered from "
+        "back to front. With several input images, take them in the order given and finish one "
+        "before starting the next. Name each layer in text, in the same order, and with several "
+        "input images say which one it came from."
     ),
     ImageTask.SEGMENT: (
-        "Segment the objects in the input image, returning each object as its own image. "
-        "Name each object in text, in the same order."
+        "Segment the objects in each input image, returning each object as its own image. "
+        "With several input images, take them in the order given and finish one before starting "
+        "the next. Name each object in text, in the same order, and with several input images "
+        "say which one it came from."
     ),
 }
 
@@ -177,9 +181,9 @@ class GoogleImageGeneration(GriptapeProxyNode):
                 name="task",
                 default_value=ImageTask.GENERATE,
                 tooltip=(
-                    "Generate or edit an image, split the input image into layers, "
+                    "Generate or edit an image, split each input image into layers, "
                     "or return each of its objects as a separate image. Layers and objects "
-                    "come back on a transparent background, in 'All Images'."
+                    "come back on a transparent background, in 'All Images', named in 'Text'."
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 traits={Options(choices=list(ImageTask))},
@@ -390,7 +394,10 @@ class GoogleImageGeneration(GriptapeProxyNode):
             # Update image_size choices for the selected model
             new_sizes = self.IMAGE_SIZE_OPTIONS[value]
             current_size = self.get_parameter_value("image_size")
-            default_size = current_size if current_size in new_sizes else new_sizes[0]
+            # A size the new model lacks moves to 1K, not the list's first entry, which is 512
+            # on Nano Banana 2 and would turn an 8K request into the smallest one.
+            fallback_size = "1K" if "1K" in new_sizes else new_sizes[0]
+            default_size = current_size if current_size in new_sizes else fallback_size
             self._update_option_choices("image_size", new_sizes, default_size)
 
             # Update aspect_ratio choices for the selected model
@@ -509,8 +516,9 @@ class GoogleImageGeneration(GriptapeProxyNode):
             },
         }
 
-        # Add Google Search / Google Image Search tools if enabled
-        if use_google_image_search:
+        # Add Google Search / Google Image Search tools if enabled. Image search is hidden, not
+        # cleared, on a model without it, so a value left on from another model is ignored.
+        if use_google_image_search and self._get_selected_model_id() in self.IMAGE_SEARCH_MODELS:
             search_types: dict[str, Any] = {"imageSearch": {}}
             if use_google_search:
                 search_types["webSearch"] = {}
@@ -586,10 +594,12 @@ class GoogleImageGeneration(GriptapeProxyNode):
 
         candidates = response_json.get("candidates", [])
         if not candidates:
+            # An Interactions response with no steps lands here too, so name what it lacked.
+            expected = "steps" if self._get_selected_model_id() in self.INTERACTIONS_MODELS else "candidates"
             self._set_safe_defaults()
             self._set_status_results(
                 was_successful=False,
-                result_details="The provider's response contained no candidates.",
+                result_details=f"The provider's response contained no {expected}.",
             )
             return
 

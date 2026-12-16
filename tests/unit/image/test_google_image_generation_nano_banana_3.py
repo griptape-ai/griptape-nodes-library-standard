@@ -64,11 +64,12 @@ def test_nano_banana_3_offers_8k(node: GoogleImageGeneration) -> None:
     assert _choices(node, "image_size") == ["1K", "2K", "4K", "8K"]
 
 
-def test_switching_off_nano_banana_3_moves_an_8k_size_to_1k(node: GoogleImageGeneration) -> None:
+@pytest.mark.parametrize("model", ["gemini-3-pro-image", "gemini-nano-banana-2.1", "gemini-3.1-flash-image"])
+def test_switching_off_nano_banana_3_moves_an_8k_size_to_1k(node: GoogleImageGeneration, model: str) -> None:
     node.set_parameter_value("model", NANO_BANANA_3)
     node.set_parameter_value("image_size", "8K")
 
-    node.set_parameter_value("model", "gemini-3-pro-image")
+    node.set_parameter_value("model", model)
 
     assert node.get_parameter_value("image_size") == "1K"
 
