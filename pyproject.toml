@@ -6,7 +6,7 @@ authors = [{ name = "Griptape, Inc" }]
 requires-python = ">=3.12,<3.13"
 dependencies = [
   # Artifacts, loaders, and chunkers only. LLM work goes through pydantic-ai.
-  "griptape[loaders-image,loaders-pdf]>=1.11.0",
+  "griptape[loaders-image,loaders-pdf]>=1.14.1",
   "pydantic-ai-slim[anthropic,bedrock,cohere,mcp,openai]>=2.77.0",
   "ddgs>=9.0.0",
   "exa-py>=2.0.0",
