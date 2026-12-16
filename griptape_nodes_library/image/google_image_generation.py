@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 from dataclasses import dataclass, field
+from enum import StrEnum
 from functools import partial
 from typing import Any, ClassVar
 
@@ -56,6 +57,35 @@ EXTENDED_ASPECT_RATIOS = [
     "21:9",
 ]
 
+NANO_BANANA_3 = "gemini-nano-banana-3"
+# The only levels Google documents for Nano Banana 3. It refuses "low".
+THINKING_LEVELS = ["minimal", "medium", "high"]
+
+
+class ImageTask(StrEnum):
+    """What a Nano Banana 3 request asks for. Google takes layer decomposition and
+    segmentation as prompts, not request fields."""
+
+    GENERATE = "Generate"
+    LAYERS = "Decompose into Layers"
+    SEGMENT = "Segment Objects"
+
+
+TASK_INSTRUCTIONS: dict[ImageTask, str] = {
+    ImageTask.LAYERS: (
+        "Decompose each input image into separate layers, one image per layer, ordered from "
+        "back to front. With several input images, take them in the order given and finish one "
+        "before starting the next. Name each layer in text, in the same order, and with several "
+        "input images say which one it came from."
+    ),
+    ImageTask.SEGMENT: (
+        "Segment the objects in each input image, returning each object as its own image. "
+        "With several input images, take them in the order given and finish one before starting "
+        "the next. Name each object in text, in the same order, and with several input images "
+        "say which one it came from."
+    ),
+}
+
 
 @dataclass
 class _SavedImages:
@@ -74,7 +104,15 @@ class GoogleImageGeneration(GriptapeProxyNode):
     SERVICE_NAME = "Griptape"
     API_KEY_NAME = "GT_CLOUD_API_KEY"
     DEFAULT_MODEL: ClassVar[str] = "gemini-3-pro-image"
-    MODEL_OPTIONS: ClassVar[list[str]] = ["gemini-3-pro-image", "gemini-nano-banana-2.1", "gemini-3.1-flash-image"]
+    MODEL_OPTIONS: ClassVar[list[str]] = [
+        NANO_BANANA_3,
+        "gemini-3-pro-image",
+        "gemini-nano-banana-2.1",
+        "gemini-3.1-flash-image",
+    ]
+    # Models served by Google's Interactions API rather than generateContent, which
+    # also take a task, a transparent background and a thinking level.
+    INTERACTIONS_MODELS: ClassVar[frozenset[str]] = frozenset({NANO_BANANA_3})
     # Models that can ground on Google Image Search as well as web search.
     IMAGE_SEARCH_MODELS: ClassVar[frozenset[str]] = frozenset({"gemini-nano-banana-2.1", "gemini-3.1-flash-image"})
     # Migrates values saved before this dropdown stored the provider's own model id
@@ -88,11 +126,13 @@ class GoogleImageGeneration(GriptapeProxyNode):
         "nano-banana-3-pro": "gemini-3-pro-image",
     }
     IMAGE_SIZE_OPTIONS: ClassVar[dict[str, list[str]]] = {
+        NANO_BANANA_3: ["1K", "2K", "4K", "8K"],
         "gemini-3-pro-image": ["1K", "2K", "4K"],
         "gemini-nano-banana-2.1": ["1K", "2K", "4K"],
         "gemini-3.1-flash-image": ["512", "1K", "2K", "4K"],
     }
     ASPECT_RATIO_OPTIONS: ClassVar[dict[str, list[str]]] = {
+        NANO_BANANA_3: EXTENDED_ASPECT_RATIOS,
         "gemini-3-pro-image": ["1:1", "3:2", "2:3", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"],
         "gemini-nano-banana-2.1": EXTENDED_ASPECT_RATIOS,
         "gemini-3.1-flash-image": EXTENDED_ASPECT_RATIOS,
@@ -133,6 +173,21 @@ class GoogleImageGeneration(GriptapeProxyNode):
                 multiline=True,
                 placeholder_text="Enter prompt...",
                 allow_output=False,
+            )
+        )
+
+        self.add_parameter(
+            ParameterString(
+                name="task",
+                default_value=ImageTask.GENERATE,
+                tooltip=(
+                    "Generate or edit an image, split each input image into layers, "
+                    "or return each of its objects as a separate image. Layers and objects "
+                    "come back on a transparent background, in 'All Images', named in 'Text'."
+                ),
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                traits={Options(choices=list(ImageTask))},
+                hide=True,
             )
         )
 
@@ -207,6 +262,15 @@ class GoogleImageGeneration(GriptapeProxyNode):
                 traits={Options(choices=self.IMAGE_SIZE_OPTIONS[self.DEFAULT_MODEL])},
             )
         )
+        self.add_parameter(
+            ParameterBool(
+                name="transparent_background",
+                default_value=False,
+                tooltip="Generate PNG images with a transparent background",
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                hide=True,
+            )
+        )
 
         with ParameterGroup(name="Generation Settings", ui_options={"collapsed": True}) as generation_settings_group:
             ParameterBool(
@@ -236,6 +300,15 @@ class GoogleImageGeneration(GriptapeProxyNode):
                 max_val=1.0,
                 step=0.05,
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+            )
+
+            ParameterString(
+                name="thinking_level",
+                default_value="medium",
+                tooltip="How much the model reasons before generating. Higher levels take longer.",
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                traits={Options(choices=THINKING_LEVELS)},
+                hide=True,
             )
 
             ParameterBool(
@@ -321,7 +394,10 @@ class GoogleImageGeneration(GriptapeProxyNode):
             # Update image_size choices for the selected model
             new_sizes = self.IMAGE_SIZE_OPTIONS[value]
             current_size = self.get_parameter_value("image_size")
-            default_size = current_size if current_size in new_sizes else new_sizes[0]
+            # A size the new model lacks moves to 1K, not the list's first entry, which is 512
+            # on Nano Banana 2 and would turn an 8K request into the smallest one.
+            fallback_size = "1K" if "1K" in new_sizes else new_sizes[0]
+            default_size = current_size if current_size in new_sizes else fallback_size
             self._update_option_choices("image_size", new_sizes, default_size)
 
             # Update aspect_ratio choices for the selected model
@@ -335,10 +411,22 @@ class GoogleImageGeneration(GriptapeProxyNode):
             else:
                 self.hide_parameter_by_name("use_google_image_search")
 
+            interactions_parameters = ["task", "transparent_background", "thinking_level"]
+            if value in self.INTERACTIONS_MODELS:
+                self.show_parameter_by_name(interactions_parameters)
+            else:
+                self.hide_parameter_by_name(interactions_parameters)
+
+        # Layers and objects come back as several images, so show 'all_images'. It isn't hidden
+        # again on Generate, so a connected output doesn't vanish.
+        if parameter.name in ("model", "task") and self._selected_task() != ImageTask.GENERATE:
+            self.show_parameter_by_name("all_images")
+
     def validate_before_node_run(self) -> list[Exception] | None:
         exceptions = super().validate_before_node_run() or []
+        task = self._selected_task()
         prompt = self.get_parameter_value("prompt")
-        if not prompt:
+        if not prompt and task == ImageTask.GENERATE:
             exceptions.append(ValueError("'Prompt' is empty. Describe the image you want."))
 
         # Get all image lists
@@ -348,6 +436,8 @@ class GoogleImageGeneration(GriptapeProxyNode):
 
         # Validate combined image count does not exceed maximum
         total_images = len(input_images) + len(object_images) + len(human_images)
+        if not total_images and task != ImageTask.GENERATE:
+            exceptions.append(ValueError(f"'{task}' needs an image. Connect one to 'Input Images'."))
         if total_images > MAX_INPUT_IMAGES:
             msg = (
                 f"{total_images} input images are connected and the limit is {MAX_INPUT_IMAGES}. "
@@ -359,6 +449,12 @@ class GoogleImageGeneration(GriptapeProxyNode):
 
     async def _process_generation(self) -> None:
         await super()._process_generation()
+
+    def _selected_task(self) -> ImageTask:
+        """The task to run: always Generate on a model that takes no task."""
+        if self._get_selected_model_id() not in self.INTERACTIONS_MODELS:
+            return ImageTask.GENERATE
+        return ImageTask(self.get_parameter_value("task") or ImageTask.GENERATE)
 
     async def _get_parameters(self) -> dict[str, Any]:
         """Build the request payload matching Gemini API structure."""
@@ -384,15 +480,7 @@ class GoogleImageGeneration(GriptapeProxyNode):
 
         all_images = input_images + object_images + human_images
 
-        # Build contents array with prompt and optional images
-        parts = []
-
-        # Add prompt first
-        if prompt:
-            # Explicitly instruct the model to return generated images.
-            parts.append({"text": f"Generate the following image(s): {prompt}"})
-
-        # Add all input images
+        encoded_images = []
         for img in all_images:
             try:
                 result = await self._process_input_image(img, auto_image_resize=auto_image_resize)
@@ -401,8 +489,21 @@ class GoogleImageGeneration(GriptapeProxyNode):
                 self._set_status_results(was_successful=False, result_details=str(e))
                 raise
             if result:
-                mime_type, image_data = result
-                parts.append({"inlineData": {"mimeType": mime_type, "data": image_data}})
+                encoded_images.append(result)
+
+        if self._get_selected_model_id() in self.INTERACTIONS_MODELS:
+            return self._interactions_payload(prompt, encoded_images)
+
+        # Build contents array with prompt and optional images
+        parts = []
+
+        # Add prompt first
+        if prompt:
+            # Explicitly instruct the model to return generated images.
+            parts.append({"text": f"Generate the following image(s): {prompt}"})
+
+        for mime_type, image_data in encoded_images:
+            parts.append({"inlineData": {"mimeType": mime_type, "data": image_data}})
 
         payload = {
             "model": self._get_selected_model_id(),
@@ -415,8 +516,9 @@ class GoogleImageGeneration(GriptapeProxyNode):
             },
         }
 
-        # Add Google Search / Google Image Search tools if enabled
-        if use_google_image_search:
+        # Add Google Search / Google Image Search tools if enabled. Image search is hidden, not
+        # cleared, on a model without it, so a value left on from another model is ignored.
+        if use_google_image_search and self._get_selected_model_id() in self.IMAGE_SEARCH_MODELS:
             search_types: dict[str, Any] = {"imageSearch": {}}
             if use_google_search:
                 search_types["webSearch"] = {}
@@ -424,6 +526,48 @@ class GoogleImageGeneration(GriptapeProxyNode):
         elif use_google_search:
             payload["tools"] = [{"google_search": {}}]
 
+        return payload
+
+    def _interactions_payload(self, prompt: str, encoded_images: list[tuple[str, str]]) -> dict[str, Any]:
+        """Build the request for a model served by Google's Interactions API."""
+        task = self._selected_task()
+        match task:
+            case ImageTask.GENERATE:
+                instruction = f"Generate the following image(s): {prompt}"
+            case ImageTask.LAYERS | ImageTask.SEGMENT:
+                instruction = TASK_INSTRUCTIONS[task]
+                if prompt:
+                    instruction += f" {prompt}"
+            case _:
+                msg = f"Unknown task: {task!r}"
+                raise ValueError(msg)
+
+        model_input: list[dict[str, Any]] = [{"type": "text", "text": instruction}]
+        model_input.extend(
+            {"type": "image", "mime_type": mime_type, "data": image_data} for mime_type, image_data in encoded_images
+        )
+
+        image_format: dict[str, Any] = {"type": "image", "image_size": self.get_parameter_value("image_size")}
+        # Layers and objects keep the input image's aspect ratio so they stack back over it.
+        if task == ImageTask.GENERATE:
+            image_format["aspect_ratio"] = self.get_parameter_value("aspect_ratio")
+        if self.get_parameter_value("transparent_background") or task != ImageTask.GENERATE:
+            image_format["mime_type"] = "image/png"
+            image_format["background"] = "transparent"
+
+        payload: dict[str, Any] = {
+            "model": self._get_selected_model_id(),
+            "input": model_input,
+            # Text alongside the images carries the model's commentary, and the layer or object names.
+            "response_format": [{"type": "text"}, image_format],
+            "generation_config": {
+                "temperature": self.get_parameter_value("temperature"),
+                "top_p": self.get_parameter_value("top_p"),
+                "thinking_level": self.get_parameter_value("thinking_level"),
+            },
+        }
+        if self.get_parameter_value("use_google_search"):
+            payload["tools"] = [{"type": "google_search"}]
         return payload
 
     async def _build_payload(self) -> dict[str, Any]:
@@ -442,12 +586,20 @@ class GoogleImageGeneration(GriptapeProxyNode):
             )
             return
 
+        if "steps" in response_json:
+            text_outputs = self._interaction_text(response_json)
+            saved = await self._save_images(generation_id)
+            self._store_results(saved, text_outputs)
+            return
+
         candidates = response_json.get("candidates", [])
         if not candidates:
+            # An Interactions response with no steps lands here too, so name what it lacked.
+            expected = "steps" if self._get_selected_model_id() in self.INTERACTIONS_MODELS else "candidates"
             self._set_safe_defaults()
             self._set_status_results(
                 was_successful=False,
-                result_details="The provider's response contained no candidates.",
+                result_details=f"The provider's response contained no {expected}.",
             )
             return
 
@@ -457,6 +609,17 @@ class GoogleImageGeneration(GriptapeProxyNode):
 
         saved = await self._save_images(generation_id)
         self._store_results(saved, text_outputs)
+
+    def _interaction_text(self, response_json: dict[str, Any]) -> list[str]:
+        """Collect the text in an Interactions response's model output. Thought steps are skipped."""
+        text_outputs = []
+        for step in response_json.get("steps") or []:
+            if not isinstance(step, dict) or step.get("type") != "model_output":
+                continue
+            for item in step.get("content") or []:
+                if isinstance(item, dict) and item.get("type") == "text" and item.get("text"):
+                    text_outputs.append(item["text"])
+        return text_outputs
 
     def _process_candidate(self, candidate: dict[str, Any], text_outputs: list[str]) -> None:
         """Collect a candidate's text parts. Image parts are read from hosted artifacts."""
