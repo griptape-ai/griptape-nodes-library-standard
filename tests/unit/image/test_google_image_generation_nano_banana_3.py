@@ -17,6 +17,8 @@ from griptape_nodes_library.proxy.hosted_artifacts import ArtifactKind, HostedAr
 LIBRARY_NAME = "Griptape Nodes Library"
 NANO_BANANA_3 = "gemini-nano-banana-3"
 INTERACTIONS_PARAMETERS = ("task", "transparent_background", "thinking_level")
+# The outputs a layers or segmentation task fills: the images, and their names.
+MULTI_IMAGE_OUTPUTS = ("all_images", "text")
 
 
 @pytest.fixture
@@ -90,33 +92,33 @@ def test_nano_banana_3_offers_only_the_thinking_levels_google_accepts(node: Goog
 
 
 @pytest.mark.parametrize("task", [ImageTask.LAYERS, ImageTask.SEGMENT])
-def test_a_multi_image_task_shows_all_images(node: GoogleImageGeneration, task: ImageTask) -> None:
+def test_a_multi_image_task_shows_all_images_and_text(node: GoogleImageGeneration, task: ImageTask) -> None:
     node.set_parameter_value("model", NANO_BANANA_3)
-    assert _is_hidden(node, "all_images")
+    assert all(_is_hidden(node, name) for name in MULTI_IMAGE_OUTPUTS)
 
     node.set_parameter_value("task", task)
 
-    assert not _is_hidden(node, "all_images")
+    assert not any(_is_hidden(node, name) for name in MULTI_IMAGE_OUTPUTS)
 
 
-def test_all_images_shows_when_nano_banana_3_is_chosen_after_a_multi_image_task(
+def test_all_images_and_text_show_when_nano_banana_3_is_chosen_after_a_multi_image_task(
     node: GoogleImageGeneration,
 ) -> None:
     node.set_parameter_value("task", ImageTask.LAYERS)
-    assert _is_hidden(node, "all_images")
+    assert all(_is_hidden(node, name) for name in MULTI_IMAGE_OUTPUTS)
 
     node.set_parameter_value("model", NANO_BANANA_3)
 
-    assert not _is_hidden(node, "all_images")
+    assert not any(_is_hidden(node, name) for name in MULTI_IMAGE_OUTPUTS)
 
 
-def test_all_images_stays_shown_when_the_task_returns_to_generate(node: GoogleImageGeneration) -> None:
+def test_all_images_and_text_stay_shown_when_the_task_returns_to_generate(node: GoogleImageGeneration) -> None:
     node.set_parameter_value("model", NANO_BANANA_3)
     node.set_parameter_value("task", ImageTask.LAYERS)
 
     node.set_parameter_value("task", ImageTask.GENERATE)
 
-    assert not _is_hidden(node, "all_images")
+    assert not any(_is_hidden(node, name) for name in MULTI_IMAGE_OUTPUTS)
 
 
 @pytest.mark.asyncio

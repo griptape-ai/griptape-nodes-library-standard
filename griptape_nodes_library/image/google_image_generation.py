@@ -410,10 +410,10 @@ class GoogleImageGeneration(GriptapeProxyNode):
             else:
                 self.hide_parameter_by_name(interactions_parameters)
 
-        # Layers and objects come back as several images, so show where they land. It isn't
-        # hidden again on Generate, so a connected 'All Images' doesn't vanish.
+        # Layers and objects come back as several images, named in 'text', so show both. They
+        # aren't hidden again on Generate, so a connected output doesn't vanish.
         if parameter.name in ("model", "task") and self._selected_task() != ImageTask.GENERATE:
-            self.show_parameter_by_name("all_images")
+            self.show_parameter_by_name(["all_images", "text"])
 
     def validate_before_node_run(self) -> list[Exception] | None:
         exceptions = super().validate_before_node_run() or []
