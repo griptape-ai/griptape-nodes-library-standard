@@ -147,7 +147,7 @@ class GoogleImageGeneration(GriptapeProxyNode):
         model_param = ParameterString(
             name="model",
             default_value=self.DEFAULT_MODEL,
-            tooltip="Model id to call via proxy",
+            tooltip="Model id to call via proxy. Nano Banana 3 adds 8K, transparent backgrounds, and tasks that split an image into layers or objects.",
             allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
             ui_options={
                 "display_name": "Model",
@@ -181,9 +181,10 @@ class GoogleImageGeneration(GriptapeProxyNode):
                 name="task",
                 default_value=ImageTask.GENERATE,
                 tooltip=(
-                    "Generate or edit an image, split each input image into layers, "
-                    "or return each of its objects as a separate image. Layers and objects "
-                    "come back on a transparent background, in 'All Images', named in 'Text'."
+                    "Nano Banana 3 only. Generate or edit an image, split each input image into "
+                    "layers, or return each of its objects as a separate image. Layers and objects "
+                    "need an image in 'Input Images' and come back on a transparent background, "
+                    "in 'All Images', named in 'Result Details'."
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 traits={Options(choices=list(ImageTask))},
@@ -207,7 +208,7 @@ class GoogleImageGeneration(GriptapeProxyNode):
                     "list[ImageUrlArtifact]",
                 ],
                 default_value=[],
-                tooltip="Optional reference images for the generation",
+                tooltip="Reference images to edit or combine. Required for 'Decompose into Layers' and 'Segment Objects'.",
                 allowed_modes={ParameterMode.INPUT},
                 ui_options={"display_name": "Input Images", "expander": True, "hide_property": True},
                 max_items=MAX_INPUT_IMAGES,
@@ -266,7 +267,7 @@ class GoogleImageGeneration(GriptapeProxyNode):
             ParameterBool(
                 name="transparent_background",
                 default_value=False,
-                tooltip="Generate PNG images with a transparent background",
+                tooltip="Generate PNG images with a transparent background (Nano Banana 3 only)",
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 hide=True,
             )
@@ -305,7 +306,7 @@ class GoogleImageGeneration(GriptapeProxyNode):
             ParameterString(
                 name="thinking_level",
                 default_value="medium",
-                tooltip="How much the model reasons before generating. Higher levels take longer.",
+                tooltip="How much the model reasons before generating. Higher levels take longer (Nano Banana 3 only).",
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 traits={Options(choices=THINKING_LEVELS)},
                 hide=True,
