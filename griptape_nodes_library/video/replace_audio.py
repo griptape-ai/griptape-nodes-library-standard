@@ -1,3 +1,4 @@
+import subprocess
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,34 @@ from griptape_nodes_library.video.base_video_processor import BaseVideoProcessor
 AUDIO_LIST = "audio"
 OFFSET_LIST = "audio_offset"
 MILLISECONDS_PER_SECOND = 1000
+PROBE_TIMEOUT_SECONDS = 60
+
+
+def probe_audio_track_duration(ffprobe_path: str, audio_url: str) -> float | None:
+    """Return the length in seconds of the first audio track, or None when ffprobe cannot tell.
+
+    A video's container can outlast its audio, so the track's own length comes first. The container's
+    length stands in only where the track reports none, as webm does.
+    """
+    cmd = [
+        ffprobe_path,
+        *("-v", "error", "-select_streams", "a:0"),
+        *("-show_entries", "stream=duration:format=duration", "-of", "csv=p=0"),
+        audio_url,
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=PROBE_TIMEOUT_SECONDS)  # noqa: S603
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # The stream's line comes first, then the container's. A missing value reads "N/A".
+    for line in result.stdout.split():
+        try:
+            seconds = float(line)
+        except ValueError:
+            continue
+        if seconds > 0:
+            return seconds
+    return None
 
 
 class ReplaceAudio(BaseVideoProcessor):
@@ -158,7 +187,7 @@ class ReplaceAudio(BaseVideoProcessor):
             filters: list[str] = []
             if kwargs.get("stretch_audio"):
                 room = video_duration - start_seconds
-                audio_duration = probe_audio_duration(ffprobe_path, audio_url)
+                audio_duration = probe_audio_track_duration(ffprobe_path, audio_url)
                 if room <= 0 or not audio_duration:
                     msg = f"Cannot stretch audio {number}: it starts at or after the end of the video, or its length is unreadable."
                     raise ValueError(msg)

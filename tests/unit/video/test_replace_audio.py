@@ -239,6 +239,25 @@ def test_stretching_fits_each_item_from_its_start_to_the_end_of_the_video(
     assert "atempo=2.0,atempo=2.0,atempo=1.25,adelay=1000:all=1" in cmd[cmd.index("-filter_complex") + 1]
 
 
+def test_stretching_a_video_source_uses_its_audio_not_its_picture(
+    node: ReplaceAudio, ffmpeg: str, tmp_path: Path, video_with_audio: Path
+) -> None:
+    """A 3 s video holding 1.5 s of audio, stretched onto 2 s, needs 0.75x. The container's 3 s would give 1.5x."""
+    source = _make(
+        ffmpeg,
+        tmp_path / "source.mp4",
+        "testsrc=size=32x32:rate=24:duration=3",
+        "sine=frequency=440:duration=1.5",
+        extra=("-c:v", "libx264", "-pix_fmt", "yuv420p"),
+    )
+
+    cmd = _command(
+        node, video_with_audio, [(VideoUrlArtifact(str(source)), 0)], tmp_path / "out.mp4", stretch_audio=True
+    )
+
+    assert "atempo=0.75[" in cmd[cmd.index("-filter_complex") + 1]
+
+
 def test_stretching_an_item_that_starts_after_the_video_is_refused(
     node: ReplaceAudio, ffmpeg: str, tmp_path: Path, video_with_audio: Path
 ) -> None:
@@ -310,7 +329,7 @@ def test_stretching_needs_the_audio_length(
     node: ReplaceAudio, monkeypatch: pytest.MonkeyPatch, ffmpeg: str, tmp_path: Path, video_with_audio: Path
 ) -> None:
     audio = _sine(ffmpeg, tmp_path / "new.wav", 1.0)
-    monkeypatch.setattr("griptape_nodes_library.video.replace_audio.probe_audio_duration", lambda *_a, **_k: None)
+    monkeypatch.setattr("griptape_nodes_library.video.replace_audio.probe_audio_track_duration", lambda *_a: None)
     monkeypatch.setattr(node, "_detect_video_properties", lambda *_a: (24.0, (64, 64), VIDEO_SECONDS))
 
     with pytest.raises(ValueError, match="Cannot stretch audio 1"):
