@@ -183,7 +183,8 @@ class GoogleImageGeneration(GriptapeProxyNode):
                 tooltip=(
                     "Generate or edit an image, split each input image into layers, "
                     "or return each of its objects as a separate image. Layers and objects "
-                    "come back on a transparent background, in 'All Images', named in 'Text'."
+                    "need an image in 'Input Images' and come back on a transparent background, "
+                    "in 'All Images', named in 'Result Details'."
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 traits={Options(choices=list(ImageTask))},
