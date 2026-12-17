@@ -5,6 +5,7 @@ from griptape_nodes.exe_types.param_types.parameter_bool import ParameterBool
 from griptape_nodes.exe_types.param_types.parameter_float import ParameterFloat
 from griptape_nodes.traits.slider import Slider
 
+from griptape_nodes_library.utils.ffmpeg_utils import build_atempo_filter
 from griptape_nodes_library.video.base_video_processor import BaseVideoProcessor
 
 
@@ -15,10 +16,6 @@ class ChangeSpeed(BaseVideoProcessor):
     MIN_SPEED = 0.1
     MAX_SPEED = 10.0
     DEFAULT_SPEED = 1.0
-
-    # Audio filter constants
-    ATEMPO_MIN_SPEED = 0.5
-    ATEMPO_MAX_SPEED = 2.0
 
     def _setup_custom_parameters(self) -> None:
         """Setup speed change parameters."""
@@ -60,7 +57,7 @@ class ChangeSpeed(BaseVideoProcessor):
         ffmpeg_path, _ = self._get_ffmpeg_paths()
 
         if include_audio:
-            audio_filter = self._build_atempo_filter(speed)
+            audio_filter = build_atempo_filter(speed)
 
             # Get processing speed settings
             preset, pix_fmt, crf = self._get_processing_speed_settings()
@@ -115,19 +112,6 @@ class ChangeSpeed(BaseVideoProcessor):
             "-y",
             output_path,
         ]
-
-    def _build_atempo_filter(self, speed: float) -> str:
-        """Chain atempo filters, each within 0.5 to 2.0, whose product is the requested speed."""
-        factors = []
-        remaining = speed
-        while remaining > self.ATEMPO_MAX_SPEED:
-            factors.append(self.ATEMPO_MAX_SPEED)
-            remaining /= self.ATEMPO_MAX_SPEED
-        while remaining < self.ATEMPO_MIN_SPEED:
-            factors.append(self.ATEMPO_MIN_SPEED)
-            remaining /= self.ATEMPO_MIN_SPEED
-        factors.append(remaining)
-        return ",".join(f"atempo={factor}" for factor in factors)
 
     def _validate_custom_parameters(self) -> list[Exception] | None:
         """Validate speed parameters."""

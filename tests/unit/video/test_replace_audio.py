@@ -1,0 +1,390 @@
+"""Tests for ReplaceAudio, run against real FFmpeg output."""
+
+from __future__ import annotations
+
+import array
+import json
+import shutil
+import subprocess
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from griptape.artifacts.audio_url_artifact import AudioUrlArtifact
+from griptape.artifacts.video_url_artifact import VideoUrlArtifact
+
+from griptape_nodes_library.video.replace_audio import ReplaceAudio
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+VIDEO_SECONDS = 2.0
+FRAME_RATE = 24.0
+DURATION_TOLERANCE = 0.15
+AUDIBLE = 1000
+SILENT = 100
+
+
+@pytest.fixture
+def ffmpeg() -> str:
+    path = shutil.which("ffmpeg")
+    if path is None:
+        pytest.skip("ffmpeg is not on PATH")
+    return path
+
+
+@pytest.fixture
+def ffprobe() -> str:
+    path = shutil.which("ffprobe")
+    if path is None:
+        pytest.skip("ffprobe is not on PATH")
+    return path
+
+
+@pytest.fixture
+def node(monkeypatch: pytest.MonkeyPatch, ffmpeg: str, ffprobe: str) -> ReplaceAudio:
+    replace_audio = ReplaceAudio(name="Replace Audio")
+    monkeypatch.setattr(replace_audio, "_get_ffmpeg_paths", lambda: (ffmpeg, ffprobe))
+    return replace_audio
+
+
+def _make(ffmpeg: str, path: Path, *inputs: str, extra: tuple[str, ...] = ()) -> Path:
+    cmd = [ffmpeg, "-v", "error", *[arg for source in inputs for arg in ("-f", "lavfi", "-i", source)], *extra]
+    subprocess.run([*cmd, "-y", str(path)], check=True)  # noqa: S603
+    return path
+
+
+def _sine(ffmpeg: str, path: Path, seconds: float) -> AudioUrlArtifact:
+    _make(ffmpeg, path, f"sine=frequency=440:duration={seconds}")
+    return AudioUrlArtifact(str(path))
+
+
+@pytest.fixture
+def video_with_audio(tmp_path: Path, ffmpeg: str) -> Path:
+    """A two-second video carrying a 220 Hz tone that the tests expect to be replaced."""
+    return _make(
+        ffmpeg,
+        tmp_path / "target.mp4",
+        f"testsrc=size=64x64:rate=24:duration={VIDEO_SECONDS}",
+        f"sine=frequency=220:duration={VIDEO_SECONDS}",
+        extra=("-c:v", "libx264", "-pix_fmt", "yuv420p"),
+    )
+
+
+def _probe(ffprobe: str, path: Path) -> dict[str, Any]:
+    result = subprocess.run(  # noqa: S603
+        [ffprobe, "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def _peak(ffmpeg: str, path: Path, start: float, seconds: float) -> int:
+    """The loudest sample of a stretch of a file's audio, so a test can tell sound from silence."""
+    cmd = [ffmpeg, "-v", "error", "-ss", str(start), "-t", str(seconds), "-i", str(path)]
+    raw = subprocess.run(  # noqa: S603
+        [*cmd, "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"], capture_output=True, check=True
+    ).stdout
+    return max(abs(sample) for sample in array.array("h", raw))
+
+
+def _command(
+    node: ReplaceAudio, video: Path, tracks: list[tuple[Any, int]], output: Path, *, stretch_audio: bool = False
+) -> list[str]:
+    return node._build_ffmpeg_command(
+        str(video), str(output), FRAME_RATE, audio_tracks=tracks, stretch_audio=stretch_audio
+    )
+
+
+def _run(
+    node: ReplaceAudio, video: Path, tracks: list[tuple[Any, int]], output: Path, *, stretch_audio: bool = False
+) -> None:
+    cmd = _command(node, video, tracks, output, stretch_audio=stretch_audio)
+    subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=60)  # noqa: S603
+
+
+@pytest.mark.parametrize("audio_seconds", [0.5, 5.0], ids=["shorter_audio", "longer_audio"])
+@pytest.mark.parametrize("stretch_audio", [False, True], ids=["trim", "stretch"])
+def test_the_result_is_as_long_as_the_video(
+    node: ReplaceAudio,
+    ffmpeg: str,
+    ffprobe: str,
+    tmp_path: Path,
+    video_with_audio: Path,
+    audio_seconds: float,
+    *,
+    stretch_audio: bool,
+) -> None:
+    audio = _sine(ffmpeg, tmp_path / "new.wav", audio_seconds)
+    output = tmp_path / "out.mp4"
+
+    _run(node, video_with_audio, [(audio, 0)], output, stretch_audio=stretch_audio)
+
+    probed = _probe(ffprobe, output)
+    assert abs(float(probed["format"]["duration"]) - VIDEO_SECONDS) < DURATION_TOLERANCE
+    assert [stream["codec_type"] for stream in probed["streams"]] == ["video", "audio"]
+
+
+def test_the_picture_is_copied_not_re_encoded(
+    node: ReplaceAudio, ffmpeg: str, ffprobe: str, tmp_path: Path, video_with_audio: Path
+) -> None:
+    audio = _sine(ffmpeg, tmp_path / "new.wav", 1.0)
+    output = tmp_path / "out.mp4"
+
+    _run(node, video_with_audio, [(audio, 0)], output)
+
+    before = _probe(ffprobe, video_with_audio)["streams"][0]
+    after = _probe(ffprobe, output)["streams"][0]
+    assert after["codec_name"] == before["codec_name"]
+    assert after["nb_frames"] == before["nb_frames"]
+
+
+def test_the_old_audio_is_gone(node: ReplaceAudio, ffmpeg: str, tmp_path: Path, video_with_audio: Path) -> None:
+    """The target carries a tone the whole way through, so any of it left over would sound in the silent gap."""
+    audio = _sine(ffmpeg, tmp_path / "new.wav", 0.5)
+    output = tmp_path / "out.mp4"
+
+    _run(node, video_with_audio, [(audio, 0)], output)
+
+    assert _peak(ffmpeg, output, 0.0, 0.4) > AUDIBLE
+    assert _peak(ffmpeg, output, 1.0, 0.8) < SILENT
+
+
+def test_a_video_can_be_the_audio_source(node: ReplaceAudio, ffmpeg: str, ffprobe: str, tmp_path: Path) -> None:
+    target = _make(
+        ffmpeg,
+        tmp_path / "target.mp4",
+        f"testsrc=size=64x64:rate=24:duration={VIDEO_SECONDS}",
+        extra=("-c:v", "libx264", "-pix_fmt", "yuv420p"),
+    )
+    source = _make(
+        ffmpeg,
+        tmp_path / "source.mp4",
+        "testsrc=size=32x32:rate=24:duration=3",
+        "sine=frequency=440:duration=3",
+        extra=("-c:v", "libx264", "-pix_fmt", "yuv420p"),
+    )
+    output = tmp_path / "out.mp4"
+
+    _run(node, target, [(VideoUrlArtifact(str(source)), 0)], output)
+
+    streams = _probe(ffprobe, output)["streams"]
+    assert [stream["codec_type"] for stream in streams] == ["video", "audio"]
+    assert streams[0]["width"] == 64
+
+
+def test_a_serialized_audio_artifact_is_accepted(
+    node: ReplaceAudio, ffmpeg: str, tmp_path: Path, video_with_audio: Path
+) -> None:
+    audio = {"type": "AudioUrlArtifact", "value": _sine(ffmpeg, tmp_path / "new.wav", 1.0).value}
+    output = tmp_path / "out.mp4"
+
+    _run(node, video_with_audio, [(audio, 0)], output)
+
+    assert output.stat().st_size > 0
+
+
+def test_a_start_frame_delays_its_audio(
+    node: ReplaceAudio, ffmpeg: str, tmp_path: Path, video_with_audio: Path
+) -> None:
+    audio = _sine(ffmpeg, tmp_path / "new.wav", 0.5)
+    output = tmp_path / "out.mp4"
+
+    _run(node, video_with_audio, [(audio, 36)], output)  # frame 36 at 24 fps is 1.5 s
+
+    assert _peak(ffmpeg, output, 0.0, 1.3) < SILENT
+    assert _peak(ffmpeg, output, 1.55, 0.3) > AUDIBLE
+
+
+def test_audio_items_are_layered(
+    node: ReplaceAudio, ffmpeg: str, ffprobe: str, tmp_path: Path, video_with_audio: Path
+) -> None:
+    first = _sine(ffmpeg, tmp_path / "first.wav", 0.5)
+    second = _sine(ffmpeg, tmp_path / "second.wav", 0.5)
+    output = tmp_path / "out.mp4"
+
+    _run(node, video_with_audio, [(first, 0), (second, 36)], output)
+
+    probed = _probe(ffprobe, output)
+    assert abs(float(probed["format"]["duration"]) - VIDEO_SECONDS) < DURATION_TOLERANCE
+    assert _peak(ffmpeg, output, 0.0, 0.4) > AUDIBLE
+    assert _peak(ffmpeg, output, 0.7, 0.6) < SILENT
+    assert _peak(ffmpeg, output, 1.55, 0.3) > AUDIBLE
+
+
+def test_overlapping_audio_items_keep_their_own_level(
+    node: ReplaceAudio, ffmpeg: str, tmp_path: Path, video_with_audio: Path
+) -> None:
+    alone = tmp_path / "alone.mp4"
+    both = tmp_path / "both.mp4"
+    one = _sine(ffmpeg, tmp_path / "one.wav", 1.0)
+    two = _sine(ffmpeg, tmp_path / "two.wav", 1.0)
+
+    _run(node, video_with_audio, [(one, 0)], alone)
+    _run(node, video_with_audio, [(one, 0), (two, 0)], both)
+
+    # Two identical tones add up, where an averaging mix would leave the level as it was.
+    assert _peak(ffmpeg, both, 0.1, 0.5) > _peak(ffmpeg, alone, 0.1, 0.5) * 1.5
+
+
+def test_stretching_fits_each_item_from_its_start_to_the_end_of_the_video(
+    node: ReplaceAudio, ffmpeg: str, tmp_path: Path, video_with_audio: Path
+) -> None:
+    audio = _sine(ffmpeg, tmp_path / "new.wav", 5.0)
+
+    # 5 s of audio into the 1 s left after frame 24 is 5x faster: 2.0, 2.0, then 1.25, and a 1000 ms delay.
+    cmd = _command(node, video_with_audio, [(audio, 24)], tmp_path / "out.mp4", stretch_audio=True)
+
+    assert "atempo=2.0,atempo=2.0,atempo=1.25,adelay=1000:all=1" in cmd[cmd.index("-filter_complex") + 1]
+
+
+def test_stretching_an_item_that_starts_after_the_video_is_refused(
+    node: ReplaceAudio, ffmpeg: str, tmp_path: Path, video_with_audio: Path
+) -> None:
+    audio = _sine(ffmpeg, tmp_path / "new.wav", 1.0)
+
+    with pytest.raises(ValueError, match="Cannot stretch audio 1"):
+        _command(node, video_with_audio, [(audio, 48)], tmp_path / "out.mp4", stretch_audio=True)
+
+
+def test_trimming_mixes_one_input_per_item(
+    node: ReplaceAudio, ffmpeg: str, tmp_path: Path, video_with_audio: Path
+) -> None:
+    audio = _sine(ffmpeg, tmp_path / "new.wav", 5.0)
+
+    cmd = _command(node, video_with_audio, [(audio, 0)], tmp_path / "out.mp4")
+
+    graph = cmd[cmd.index("-filter_complex") + 1]
+    assert "amix=inputs=1:duration=longest:normalize=0,apad" in graph
+    assert "atempo" not in graph
+    assert float(cmd[cmd.index("-t") + 1]) == pytest.approx(VIDEO_SECONDS, abs=DURATION_TOLERANCE)
+
+
+def test_a_webm_video_runs_to_the_end_of_the_video(
+    node: ReplaceAudio, ffmpeg: str, ffprobe: str, tmp_path: Path
+) -> None:
+    """With -shortest, FFmpeg 7.0 never finished on webm input while the padded audio went on forever."""
+    video = tmp_path / "target.webm"
+    try:
+        _make(ffmpeg, video, f"testsrc=size=64x64:rate=24:duration={VIDEO_SECONDS}", extra=("-c:v", "libvpx-vp9"))
+    except subprocess.CalledProcessError:
+        pytest.skip("ffmpeg has no VP9 encoder")
+    audio = _sine(ffmpeg, tmp_path / "new.wav", 0.5)
+    output = tmp_path / "out.webm"
+
+    _run(node, video, [(audio, 0)], output)
+
+    probed = _probe(ffprobe, output)
+    assert abs(float(probed["format"]["duration"]) - VIDEO_SECONDS) < DURATION_TOLERANCE
+    assert probed["streams"][1]["codec_name"] == "opus"
+
+
+def test_audio_without_an_audio_track_is_refused(
+    node: ReplaceAudio, ffmpeg: str, tmp_path: Path, video_with_audio: Path
+) -> None:
+    silent = _make(
+        ffmpeg,
+        tmp_path / "silent.mp4",
+        "testsrc=size=32x32:rate=24:duration=1",
+        extra=("-c:v", "libx264", "-pix_fmt", "yuv420p"),
+    )
+    audio = _sine(ffmpeg, tmp_path / "new.wav", 1.0)
+
+    with pytest.raises(ValueError, match="Audio 2 has no audio track"):
+        _command(node, video_with_audio, [(audio, 0), (VideoUrlArtifact(str(silent)), 0)], tmp_path / "out.mp4")
+
+
+def test_the_result_needs_the_video_length(
+    node: ReplaceAudio, monkeypatch: pytest.MonkeyPatch, ffmpeg: str, tmp_path: Path, video_with_audio: Path
+) -> None:
+    audio = _sine(ffmpeg, tmp_path / "new.wav", 1.0)
+    monkeypatch.setattr("griptape_nodes_library.video.replace_audio.probe_audio_duration", lambda *_a, **_k: None)
+    monkeypatch.setattr(node, "_detect_video_properties", lambda *_a: (24.0, (64, 64), 0.0))
+
+    with pytest.raises(ValueError, match="Could not read the video's length"):
+        _command(node, video_with_audio, [(audio, 0)], tmp_path / "out.mp4")
+
+
+def test_stretching_needs_the_audio_length(
+    node: ReplaceAudio, monkeypatch: pytest.MonkeyPatch, ffmpeg: str, tmp_path: Path, video_with_audio: Path
+) -> None:
+    audio = _sine(ffmpeg, tmp_path / "new.wav", 1.0)
+    monkeypatch.setattr("griptape_nodes_library.video.replace_audio.probe_audio_duration", lambda *_a, **_k: None)
+    monkeypatch.setattr(node, "_detect_video_properties", lambda *_a: (24.0, (64, 64), VIDEO_SECONDS))
+
+    with pytest.raises(ValueError, match="Cannot stretch audio 1"):
+        _command(node, video_with_audio, [(audio, 0)], tmp_path / "out.mp4", stretch_audio=True)
+
+
+# ---------------------------------------------------------------------------
+# The audio list and the start frames that follow it
+# ---------------------------------------------------------------------------
+
+
+def _set_start_frames(node: ReplaceAudio, frames: list[Any]) -> None:
+    """Set each start frame row on its own, as the editor does. A whole list written to a driven list replaces its rows."""
+    rows = node.get_parameter_by_name("audio_offset").get_child_parameters()  # type: ignore[union-attr]
+    for row, value in zip(rows, frames, strict=True):
+        node.set_parameter_value(row.name, value)
+
+
+def test_each_audio_item_gets_a_start_frame_row() -> None:
+    node = ReplaceAudio(name="Replace Audio")
+
+    node.set_parameter_value("audio", [AudioUrlArtifact("/a.wav"), AudioUrlArtifact("/b.wav")])
+
+    audio_rows = node.get_parameter_by_name("audio").get_child_parameters()  # type: ignore[union-attr]
+    offset_rows = node.get_parameter_by_name("audio_offset").get_child_parameters()  # type: ignore[union-attr]
+    assert len(audio_rows) == len(offset_rows) == 2
+
+
+def test_start_frames_pair_with_their_audio_items() -> None:
+    node = ReplaceAudio(name="Replace Audio")
+    node.set_parameter_value("audio", [AudioUrlArtifact("/a.wav"), AudioUrlArtifact("/b.wav")])
+    _set_start_frames(node, [0, 24])
+
+    tracks = node._audio_tracks()
+
+    assert [(audio.value, offset) for audio, offset in tracks] == [("/a.wav", 0), ("/b.wav", 24)]
+
+
+def test_an_empty_audio_row_does_not_shift_the_start_frames() -> None:
+    node = ReplaceAudio(name="Replace Audio")
+    node.set_parameter_value("audio", [AudioUrlArtifact("/a.wav"), AudioUrlArtifact("/b.wav")])
+    _set_start_frames(node, [10, 24])
+    first_row = node.get_parameter_by_name("audio").get_child_parameters()[0]  # type: ignore[union-attr]
+    node.set_parameter_value(first_row.name, None)
+
+    tracks = node._audio_tracks()
+
+    assert [(audio.value, offset) for audio, offset in tracks] == [("/b.wav", 24)]
+
+
+def test_no_audio_item_fails_validation() -> None:
+    errors = ReplaceAudio(name="Replace Audio")._validate_custom_parameters()
+
+    assert errors is not None
+    assert "audio source is required" in str(errors[0])
+
+
+@pytest.mark.parametrize(
+    ("offset", "message"),
+    [(-1, "must be 0 or more"), ("soon", "must be a number of frames")],
+    ids=["negative", "not_a_number"],
+)
+def test_a_bad_start_frame_fails_validation(offset: Any, message: str) -> None:
+    node = ReplaceAudio(name="Replace Audio")
+    node.set_parameter_value("audio", [AudioUrlArtifact("/a.wav")])
+    _set_start_frames(node, [offset])
+
+    errors = node._validate_custom_parameters()
+
+    assert errors is not None
+    assert message in str(errors[0])
+
+
+@pytest.mark.parametrize("audio", [None, {"type": "AudioUrlArtifact", "value": ""}], ids=["none", "empty_value"])
+def test_an_audio_input_without_a_location_raises(audio: Any) -> None:
+    with pytest.raises(ValueError, match="must reference a file or URL"):
+        ReplaceAudio._resolve_audio_location(audio)

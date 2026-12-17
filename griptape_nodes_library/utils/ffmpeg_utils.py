@@ -656,3 +656,22 @@ def is_quarter_turned(video_stream: dict[str, Any]) -> bool:
     way round. Only quarter turns swap the two; 180 leaves the orientation alone.
     """
     return display_rotation(video_stream) in _SIDEWAYS_ROTATIONS
+
+
+# One atempo filter only accepts factors in this range, so larger changes are chained.
+ATEMPO_MIN_SPEED = 0.5
+ATEMPO_MAX_SPEED = 2.0
+
+
+def build_atempo_filter(speed: float) -> str:
+    """Chain atempo filters, each within 0.5 to 2.0, whose product is the requested speed."""
+    factors = []
+    remaining = speed
+    while remaining > ATEMPO_MAX_SPEED:
+        factors.append(ATEMPO_MAX_SPEED)
+        remaining /= ATEMPO_MAX_SPEED
+    while remaining < ATEMPO_MIN_SPEED:
+        factors.append(ATEMPO_MIN_SPEED)
+        remaining /= ATEMPO_MIN_SPEED
+    factors.append(remaining)
+    return ",".join(f"atempo={factor}" for factor in factors)
