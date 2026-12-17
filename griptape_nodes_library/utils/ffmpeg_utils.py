@@ -327,8 +327,8 @@ def _duration_tag_seconds(tags: dict) -> float | None:
     return None
 
 
-def _parse_stream_duration(video_stream: dict) -> tuple[float | None, bool]:
-    """Return the video stream's own positive duration in seconds (or None), and whether it came from a tag.
+def parse_stream_duration(video_stream: dict) -> tuple[float | None, bool]:
+    """Return a stream's own positive duration in seconds (or None), and whether it came from a tag.
 
     Read from the stream's `duration`, else from a `DURATION` tag, which is where Matroska keeps it. Some
     muxers write the stream's end timestamp there, so the stream's start time is taken off it.
@@ -374,7 +374,7 @@ def _calculate_aspect_ratio_string(width: int, height: int) -> str:
 def _parse_file_details(video_stream: dict, fmt: dict) -> FileDetails:
     stream_duration = _safe_float(video_stream.get("duration"))
     format_duration = _safe_float(fmt.get("duration"))
-    own_duration, duration_from_tag = _parse_stream_duration(video_stream)
+    own_duration, duration_from_tag = parse_stream_duration(video_stream)
     return FileDetails(
         codec_name=video_stream["codec_name"],
         codec_type=video_stream["codec_type"],

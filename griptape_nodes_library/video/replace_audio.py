@@ -1,3 +1,4 @@
+import json
 import subprocess
 from functools import partial
 from pathlib import Path
@@ -11,7 +12,7 @@ from griptape_nodes.utils.artifact_normalization import normalize_artifact_input
 from griptape_nodes_library.audio.trim_audio import probe_audio_duration
 from griptape_nodes_library.media import resolve_media_location, validate_url
 from griptape_nodes_library.utils.ffmpeg_filter_graph import FilterGraph, Stream
-from griptape_nodes_library.utils.ffmpeg_utils import build_atempo_filter
+from griptape_nodes_library.utils.ffmpeg_utils import build_atempo_filter, parse_stream_duration
 from griptape_nodes_library.utils.video_utils import has_media_value
 from griptape_nodes_library.video.base_video_processor import BaseVideoProcessor
 
@@ -24,28 +25,24 @@ PROBE_TIMEOUT_SECONDS = 60
 def probe_audio_track_duration(ffprobe_path: str, audio_url: str) -> float | None:
     """Return the length in seconds of the first audio track, or None when ffprobe cannot tell.
 
-    A video's container can outlast its audio, so the track's own length comes first. The container's
-    length stands in only where the track reports none, as webm does.
+    A video's container can outlast its audio, so the track's own length comes first: its duration, else
+    the `DURATION` tag that webm and mkv keep it in. The container's length stands in only when the
+    track gives neither.
     """
     cmd = [
         ffprobe_path,
         *("-v", "error", "-select_streams", "a:0"),
-        *("-show_entries", "stream=duration:format=duration", "-of", "csv=p=0"),
+        *("-show_entries", "stream=duration,start_time:stream_tags=DURATION:format=duration"),
+        *("-of", "json"),
         audio_url,
     ]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=PROBE_TIMEOUT_SECONDS)  # noqa: S603
-    except (OSError, subprocess.SubprocessError):
+        probed = json.loads(result.stdout)
+        track_seconds, _ = parse_stream_duration((probed.get("streams") or [{}])[0])
+        return track_seconds or float(probed["format"]["duration"])
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
         return None
-    # The stream's line comes first, then the container's. A missing value reads "N/A".
-    for line in result.stdout.split():
-        try:
-            seconds = float(line)
-        except ValueError:
-            continue
-        if seconds > 0:
-            return seconds
-    return None
 
 
 class ReplaceAudio(BaseVideoProcessor):

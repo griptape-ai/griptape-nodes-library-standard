@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import array
 import json
+import re
 import shutil
 import subprocess
 from typing import TYPE_CHECKING, Any
@@ -239,23 +240,44 @@ def test_stretching_fits_each_item_from_its_start_to_the_end_of_the_video(
     assert "atempo=2.0,atempo=2.0,atempo=1.25,adelay=1000:all=1" in cmd[cmd.index("-filter_complex") + 1]
 
 
+@pytest.mark.parametrize(
+    ("container", "codecs"),
+    [
+        ("mp4", ("-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac")),
+        ("mkv", ("-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac")),
+        ("webm", ("-c:v", "libvpx-vp9", "-c:a", "libopus")),
+    ],
+)
 def test_stretching_a_video_source_uses_its_audio_not_its_picture(
-    node: ReplaceAudio, ffmpeg: str, tmp_path: Path, video_with_audio: Path
+    node: ReplaceAudio,
+    ffmpeg: str,
+    tmp_path: Path,
+    video_with_audio: Path,
+    container: str,
+    codecs: tuple[str, ...],
 ) -> None:
-    """A 3 s video holding 1.5 s of audio, stretched onto 2 s, needs 0.75x. The container's 3 s would give 1.5x."""
-    source = _make(
-        ffmpeg,
-        tmp_path / "source.mp4",
-        "testsrc=size=32x32:rate=24:duration=3",
-        "sine=frequency=440:duration=1.5",
-        extra=("-c:v", "libx264", "-pix_fmt", "yuv420p"),
-    )
+    """A 3 s video holding 1.5 s of audio, stretched onto 2 s, needs 0.75x. The picture's 3 s would give 1.5x.
+
+    webm and mkv report no duration for the audio stream and keep its length in a tag, so each container is tried.
+    """
+    try:
+        source = _make(
+            ffmpeg,
+            tmp_path / f"source.{container}",
+            "testsrc=size=32x32:rate=24:duration=3",
+            "sine=frequency=440:duration=1.5",
+            extra=codecs,
+        )
+    except subprocess.CalledProcessError:
+        pytest.skip(f"ffmpeg cannot encode {container} here")
 
     cmd = _command(
         node, video_with_audio, [(VideoUrlArtifact(str(source)), 0)], tmp_path / "out.mp4", stretch_audio=True
     )
 
-    assert "atempo=0.75[" in cmd[cmd.index("-filter_complex") + 1]
+    match = re.search(r"atempo=([\d.]+)\[", cmd[cmd.index("-filter_complex") + 1])
+    assert match is not None
+    assert float(match.group(1)) == pytest.approx(0.75, abs=0.02)
 
 
 def test_stretching_an_item_that_starts_after_the_video_is_refused(
