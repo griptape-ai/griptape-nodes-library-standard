@@ -45,18 +45,22 @@ __all__ = ["Seedance25VideoGeneration"]
 
 SEEDANCE_2_5_MODEL_ID = "dreamina-seedance-2-5-260628"
 SEEDANCE_2_5_FLASH_MODEL_ID = "dreamina-seedance-2-5-flash-261115"
-MODEL_DISPLAY_NAMES = {
-    SEEDANCE_2_5_MODEL_ID: "Seedance 2.5",
-    SEEDANCE_2_5_FLASH_MODEL_ID: "Seedance 2.5 Flash",
-}
 
-# Reference asset limits for Seedance 2.5, per the BytePlus docs. Each kind has its own cap and the
-# combined count across all three kinds is capped separately. The list inputs are sized to these;
-# a model with lower caps is held to them at validation.
+# Reference asset limits per model, per the BytePlus docs. Each kind has its own cap and the combined
+# count across all three kinds is capped separately. The list inputs are sized to the Seedance 2.5
+# caps; Flash has lower caps and is held to them at validation.
 MAX_REFERENCE_IMAGES = 30
 MAX_REFERENCE_VIDEOS = 10
 MAX_REFERENCE_AUDIO = 10
 MAX_TOTAL_REFERENCE_ASSETS = 50
+
+FLASH_MAX_REFERENCE_IMAGES = 10
+FLASH_MAX_REFERENCE_VIDEOS = 5
+FLASH_MAX_REFERENCE_AUDIO = 5
+# BytePlus documents only the per-kind Flash caps and states no separate combined total, so this is
+# their sum. If BytePlus publishes a different total, change it here and the sum test will flag it.
+FLASH_MAX_TOTAL_REFERENCE_ASSETS = 20
+FLASH_RESOLUTION_CHOICES = ("480p", "720p")
 
 MIN_DURATION = 4
 MAX_DURATION = 30
@@ -103,17 +107,21 @@ class SeedanceModelCapabilities:
     """What one Seedance 2.5 series model accepts, per the BytePlus model docs.
 
     Args:
+        display_name: The model's name in error messages and tooltips.
         resolutions: The ``resolution`` values the model accepts in Normal mode.
         max_reference_images: Cap on the reference image list.
         max_reference_videos: Cap on the reference video list.
         max_reference_audio: Cap on the reference audio list.
+        max_total_references: Cap on the combined count across all three reference kinds.
         supports_draft: Whether the model offers the Draft and Final modes.
     """
 
+    display_name: str
     resolutions: tuple[str, ...]
     max_reference_images: int
     max_reference_videos: int
     max_reference_audio: int
+    max_total_references: int
     supports_draft: bool
 
 
@@ -121,20 +129,25 @@ class SeedanceModelCapabilities:
 # one row here. Task types, ratios, durations, and audio generation are shared across the series.
 SEEDANCE_MODEL_CAPABILITIES: dict[str, SeedanceModelCapabilities] = {
     SEEDANCE_2_5_MODEL_ID: SeedanceModelCapabilities(
+        display_name="Seedance 2.5",
         resolutions=tuple(RESOLUTION_CHOICES),
         max_reference_images=MAX_REFERENCE_IMAGES,
         max_reference_videos=MAX_REFERENCE_VIDEOS,
         max_reference_audio=MAX_REFERENCE_AUDIO,
+        max_total_references=MAX_TOTAL_REFERENCE_ASSETS,
         supports_draft=True,
     ),
     SEEDANCE_2_5_FLASH_MODEL_ID: SeedanceModelCapabilities(
-        resolutions=("480p", "720p"),
-        max_reference_images=10,
-        max_reference_videos=5,
-        max_reference_audio=5,
+        display_name="Seedance 2.5 Flash",
+        resolutions=FLASH_RESOLUTION_CHOICES,
+        max_reference_images=FLASH_MAX_REFERENCE_IMAGES,
+        max_reference_videos=FLASH_MAX_REFERENCE_VIDEOS,
+        max_reference_audio=FLASH_MAX_REFERENCE_AUDIO,
+        max_total_references=FLASH_MAX_TOTAL_REFERENCE_ASSETS,
         supports_draft=False,
     ),
 }
+FLASH_CAPABILITIES = SEEDANCE_MODEL_CAPABILITIES[SEEDANCE_2_5_FLASH_MODEL_ID]
 
 
 def _get_model_capabilities(model_id: str) -> SeedanceModelCapabilities:
@@ -147,7 +160,16 @@ def _get_model_capabilities(model_id: str) -> SeedanceModelCapabilities:
 
 
 def _model_display_name(model_id: str) -> str:
-    return MODEL_DISPLAY_NAMES.get(model_id, model_id)
+    """Return the model's display name, or the raw id for a model this node does not know."""
+    capabilities = SEEDANCE_MODEL_CAPABILITIES.get(model_id)
+    return capabilities.display_name if capabilities else model_id
+
+
+def _join_choices(choices: tuple[str, ...]) -> str:
+    """Join choices for a tooltip: ``480p and 720p``, ``a, b and c``."""
+    if len(choices) < 2:  # noqa: PLR2004
+        return "".join(choices)
+    return f"{', '.join(choices[:-1])} and {choices[-1]}"
 
 
 class SeedanceTask(StrEnum):
@@ -357,8 +379,9 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
             name="model_id",
             default_value=SEEDANCE_2_5_MODEL_ID,
             tooltip=(
-                "Model to use. Seedance 2.5 Flash is faster and cheaper, supports 480p and 720p only, takes "
-                "fewer references, and has no Draft or Final mode."
+                f"Model to use. {FLASH_CAPABILITIES.display_name} is faster and cheaper, supports "
+                f"{_join_choices(FLASH_CAPABILITIES.resolutions)} only, takes fewer references, and has no "
+                "Draft or Final mode."
             ),
             allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
             ui_options={"display_name": "Model"},
@@ -381,7 +404,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                     "Normal generates a video in one step. Draft generates a 480p preview. "
                     "Final generates a 1080p or 4k video from a completed Draft task ID using the same "
                     "organisation and compatible credentials. Each step is billed separately; Draft IDs expire after 14 days. "
-                    "Seedance 2.5 Flash supports Normal only."
+                    f"{FLASH_CAPABILITIES.display_name} supports Normal only."
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 ui_options={"display_name": "Mode"},
@@ -462,7 +485,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                 default_value=[],
                 tooltip=(
                     f"Optional reference images (up to {MAX_REFERENCE_IMAGES}, or "
-                    f"{SEEDANCE_MODEL_CAPABILITIES[SEEDANCE_2_5_FLASH_MODEL_ID].max_reference_images} for Flash). "
+                    f"{FLASH_CAPABILITIES.max_reference_images} for Flash). "
                     "Connect a Seedance Human Reference Asset to register an image as a private asset."
                 ),
                 allowed_modes={ParameterMode.INPUT},
@@ -479,7 +502,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
             default_value=[],
             tooltip=(
                 f"Optional reference videos (up to {MAX_REFERENCE_VIDEOS}, or "
-                f"{SEEDANCE_MODEL_CAPABILITIES[SEEDANCE_2_5_FLASH_MODEL_ID].max_reference_videos} for Flash; 2-30s "
+                f"{FLASH_CAPABILITIES.max_reference_videos} for Flash; 2-30s "
                 "each and no more than 30s combined). Seedance only accepts public URLs or uploaded asset URLs for videos. Connect a "
                 "Seedance Human Reference Asset to register a video as a private asset."
             ),
@@ -506,7 +529,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                 default_value=[],
                 tooltip=(
                     f"Optional reference audio (up to {MAX_REFERENCE_AUDIO} clips, or "
-                    f"{SEEDANCE_MODEL_CAPABILITIES[SEEDANCE_2_5_FLASH_MODEL_ID].max_reference_audio} for Flash; "
+                    f"{FLASH_CAPABILITIES.max_reference_audio} for Flash; "
                     "2-30s each and no more than 30s combined). URLs, asset:// IDs, or base64/data URIs are supported. Seedance 2.5 accepts "
                     "audio without any image or video."
                 ),
@@ -523,8 +546,8 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                 name="resolution",
                 default_value=DEFAULT_RESOLUTION,
                 tooltip=(
-                    f"Output resolution: 480p, 720p, 1080p, or 4k. Seedance 2.5 Flash supports 480p and 720p only. "
-                    f"{HEVC_TOOLTIP_NOTE}"
+                    f"Output resolution: {_join_choices(tuple(RESOLUTION_CHOICES))}. {FLASH_CAPABILITIES.display_name} "
+                    f"supports {_join_choices(FLASH_CAPABILITIES.resolutions)} only. {HEVC_TOOLTIP_NOTE}"
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 traits={Options(choices=list(RESOLUTION_CHOICES))},
@@ -684,7 +707,36 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
     def _default_output_filename(output_format: str) -> str:
         return f"{OUTPUT_FILENAME_BASE}.{output_format}"
 
+    def _warn_if_value_will_be_replaced(self, param_name: str, value: Any) -> None:
+        """Log a warning when a dropdown is about to swap ``value`` for its first choice.
+
+        The ``Options`` trait replaces any value outside its choices with the first choice, with no
+        message. That includes a value arriving over a connection, such as a ``4k`` resolution sent
+        to Flash, so say what happened instead of letting the run quietly use something else.
+        """
+        if value is None:
+            return
+        parameter = self.get_parameter_by_name(param_name)
+        if parameter is None:
+            return
+        options_traits = parameter.find_elements_by_type(Options)
+        if not options_traits:
+            return
+        options = options_traits[0]
+        if options.allow_custom or options.keep_unlisted or value in options.choices:
+            return
+        shown_value = str(value) if isinstance(value, str) else value  # a StrEnum member would repr as <Enum: 'x'>
+        logger.warning(
+            "%s: %r is not an available choice for %s, so %r was used instead. Choose one of: %s.",
+            self.name,
+            shown_value,
+            param_name,
+            options.choices[0],
+            ", ".join(str(choice) for choice in options.choices),
+        )
+
     def set_parameter_value(self, param_name: str, value: Any, **kwargs: Any) -> None:
+        self._warn_if_value_will_be_replaced(param_name, value)
         super().set_parameter_value(param_name, value, **kwargs)
         if not kwargs.get("initial_setup", False):
             return
@@ -795,7 +847,15 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         # dropdown stuck at the save-time choices after a reload.
         parameter.update_ui_options_key("simple_dropdown", choices)
 
-        if self.get_parameter_value(parameter_name) not in choices:
+        current_value = self.get_parameter_value(parameter_name)
+        if current_value not in choices:
+            logger.warning(
+                "%s: %r is not available with the current settings, so %s was reset to %r.",
+                self.name,
+                current_value,
+                parameter_name,
+                fallback,
+            )
             self.set_parameter_value(parameter_name, fallback)
 
     async def _submit_generation(
@@ -1015,8 +1075,8 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
     def _validate_reference_counts(self, params: dict[str, Any], capabilities: SeedanceModelCapabilities) -> None:
         """Raise if any reference list exceeds the selected model's cap for that kind.
 
-        Each model's per-kind caps sum to its documented total cap, so satisfying all three also
-        satisfies the total; there is no separate total check to make.
+        Each model's per-kind caps sum to its ``max_total_references`` (a test pins this for every
+        row), so satisfying all three also satisfies the total; there is no separate total check.
         """
         caps = {
             REFERENCE_IMAGES_PARAMETER: (capabilities.max_reference_images, "reference images"),
