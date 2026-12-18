@@ -19,6 +19,9 @@ from griptape_nodes_library.video.base_video_processor import BaseVideoProcessor
 AUDIO_LIST = "audio"
 OFFSET_LIST = "audio_offset"
 MILLISECONDS_PER_SECOND = 1000
+# Every item is converted to this before the mix, which takes its format from the first item. Without it a mono
+# 24 kHz voice-over listed first would turn the whole soundtrack mono and cut it off above 12 kHz.
+MIX_FORMAT = "aformat=sample_rates=48000:channel_layouts=stereo"
 PROBE_TIMEOUT_SECONDS = 60
 
 
@@ -192,9 +195,11 @@ class ReplaceAudio(BaseVideoProcessor):
             if offset_frames:
                 filters.append(f"adelay={round(start_seconds * MILLISECONDS_PER_SECOND)}:all=1")
 
+            filters.append(MIX_FORMAT)
+
             audio_inputs += ["-i", audio_url]
             # Input 0 is the video, so the audio items are inputs 1 and up.
-            tracks.append(graph.chain(Stream(f"{number}:a:0"), filters or "anull", f"track_{number}"))
+            tracks.append(graph.chain(Stream(f"{number}:a:0"), filters, f"track_{number}"))
 
         # normalize=0 keeps each item at its own level. apad extends audio that falls short of the video and -t
         # ends the output at the video's end, which trims audio that runs long. -shortest does the same job but

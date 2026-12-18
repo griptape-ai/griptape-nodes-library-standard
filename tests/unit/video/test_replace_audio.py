@@ -5,13 +5,13 @@ from __future__ import annotations
 import array
 import json
 import re
-import shutil
 import subprocess
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from griptape.artifacts.audio_url_artifact import AudioUrlArtifact
 from griptape.artifacts.video_url_artifact import VideoUrlArtifact
+from static_ffmpeg import run  # type: ignore[import-untyped]
 
 from griptape_nodes_library.video.replace_audio import ReplaceAudio
 
@@ -25,27 +25,25 @@ AUDIBLE = 1000
 SILENT = 100
 
 
-@pytest.fixture
-def ffmpeg() -> str:
-    path = shutil.which("ffmpeg")
-    if path is None:
-        pytest.skip("ffmpeg is not on PATH")
-    return path
+@pytest.fixture(scope="session")
+def ffmpeg_paths() -> tuple[str, str]:
+    """The FFmpeg and FFprobe the node ships with, so CI tests what users run and nothing skips for want of a PATH."""
+    return run.get_or_fetch_platform_executables_else_raise()
 
 
 @pytest.fixture
-def ffprobe() -> str:
-    path = shutil.which("ffprobe")
-    if path is None:
-        pytest.skip("ffprobe is not on PATH")
-    return path
+def ffmpeg(ffmpeg_paths: tuple[str, str]) -> str:
+    return ffmpeg_paths[0]
 
 
 @pytest.fixture
-def node(monkeypatch: pytest.MonkeyPatch, ffmpeg: str, ffprobe: str) -> ReplaceAudio:
-    replace_audio = ReplaceAudio(name="Replace Audio")
-    monkeypatch.setattr(replace_audio, "_get_ffmpeg_paths", lambda: (ffmpeg, ffprobe))
-    return replace_audio
+def ffprobe(ffmpeg_paths: tuple[str, str]) -> str:
+    return ffmpeg_paths[1]
+
+
+@pytest.fixture
+def node() -> ReplaceAudio:
+    return ReplaceAudio(name="Replace Audio")
 
 
 def _make(ffmpeg: str, path: Path, *inputs: str, extra: tuple[str, ...] = ()) -> Path:
@@ -54,8 +52,8 @@ def _make(ffmpeg: str, path: Path, *inputs: str, extra: tuple[str, ...] = ()) ->
     return path
 
 
-def _sine(ffmpeg: str, path: Path, seconds: float) -> AudioUrlArtifact:
-    _make(ffmpeg, path, f"sine=frequency=440:duration={seconds}")
+def _sine(ffmpeg: str, path: Path, seconds: float, *, extra: tuple[str, ...] = ()) -> AudioUrlArtifact:
+    _make(ffmpeg, path, f"sine=frequency=440:duration={seconds}", extra=extra)
     return AudioUrlArtifact(str(path))
 
 
@@ -198,6 +196,29 @@ def test_a_start_frame_delays_its_audio(
     assert _peak(ffmpeg, output, 1.55, 0.3) > AUDIBLE
 
 
+@pytest.mark.parametrize("voice_first", [True, False], ids=["voice_first", "music_first"])
+def test_the_mix_is_stereo_48k_whatever_order_the_items_come_in(
+    node: ReplaceAudio,
+    ffmpeg: str,
+    ffprobe: str,
+    tmp_path: Path,
+    video_with_audio: Path,
+    *,
+    voice_first: bool,
+) -> None:
+    """The mix takes its format from the first item, so a mono 24 kHz voice-over first used to flatten the music."""
+    voice = _sine(ffmpeg, tmp_path / "voice.wav", 1.0, extra=("-ac", "1", "-ar", "24000"))
+    music = _sine(ffmpeg, tmp_path / "music.wav", 1.0, extra=("-ac", "2", "-ar", "48000"))
+    tracks = [(voice, 0), (music, 0)] if voice_first else [(music, 0), (voice, 0)]
+    output = tmp_path / "out.mp4"
+
+    _run(node, video_with_audio, tracks, output)
+
+    audio_stream = _probe(ffprobe, output)["streams"][1]
+    assert audio_stream["channels"] == 2
+    assert int(audio_stream["sample_rate"]) == 48000
+
+
 def test_audio_items_are_layered(
     node: ReplaceAudio, ffmpeg: str, ffprobe: str, tmp_path: Path, video_with_audio: Path
 ) -> None:
@@ -260,22 +281,19 @@ def test_stretching_a_video_source_uses_its_audio_not_its_picture(
 
     webm and mkv report no duration for the audio stream and keep its length in a tag, so each container is tried.
     """
-    try:
-        source = _make(
-            ffmpeg,
-            tmp_path / f"source.{container}",
-            "testsrc=size=32x32:rate=24:duration=3",
-            "sine=frequency=440:duration=1.5",
-            extra=codecs,
-        )
-    except subprocess.CalledProcessError:
-        pytest.skip(f"ffmpeg cannot encode {container} here")
+    source = _make(
+        ffmpeg,
+        tmp_path / f"source.{container}",
+        "testsrc=size=32x32:rate=24:duration=3",
+        "sine=frequency=440:duration=1.5",
+        extra=codecs,
+    )
 
     cmd = _command(
         node, video_with_audio, [(VideoUrlArtifact(str(source)), 0)], tmp_path / "out.mp4", stretch_audio=True
     )
 
-    match = re.search(r"atempo=([\d.]+)\[", cmd[cmd.index("-filter_complex") + 1])
+    match = re.search(r"atempo=([\d.]+)[,\[]", cmd[cmd.index("-filter_complex") + 1])
     assert match is not None
     assert float(match.group(1)) == pytest.approx(0.75, abs=0.02)
 
@@ -307,10 +325,7 @@ def test_a_webm_video_runs_to_the_end_of_the_video(
 ) -> None:
     """With -shortest, FFmpeg 7.0 never finished on webm input while the padded audio went on forever."""
     video = tmp_path / "target.webm"
-    try:
-        _make(ffmpeg, video, f"testsrc=size=64x64:rate=24:duration={VIDEO_SECONDS}", extra=("-c:v", "libvpx-vp9"))
-    except subprocess.CalledProcessError:
-        pytest.skip("ffmpeg has no VP9 encoder")
+    _make(ffmpeg, video, f"testsrc=size=64x64:rate=24:duration={VIDEO_SECONDS}", extra=("-c:v", "libvpx-vp9"))
     audio = _sine(ffmpeg, tmp_path / "new.wav", 0.5)
     output = tmp_path / "out.webm"
 
