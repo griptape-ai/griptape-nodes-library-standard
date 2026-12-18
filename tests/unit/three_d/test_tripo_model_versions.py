@@ -47,33 +47,45 @@ LIVE_VERSIONS: dict[TripoEndpoint, list[str]] = {
     TripoEndpoint.TEXT: [
         "P2-20260801",
         "P1-20260311",
+        "v3.5-20261108",
         "v3.1-20260211",
         "v3.0-20250812",
-        "v2.5-20250123",
         "v1.4-20240625",
     ],
     TripoEndpoint.IMAGE: [
         "P2-20260801",
         "P1-20260311",
+        "v3.5-20261108",
         "v3.1-20260211",
         "v3.0-20250812",
-        "v2.5-20250123",
         "v1.4-20240625",
     ],
     TripoEndpoint.MULTIVIEW: [
         "P2-20260801",
         "P1-20260311",
+        "v3.5-20261108",
         "v3.1-20260211",
         "v3.0-20250812",
-        "v2.5-20250123",
     ],
 }
 
 # Deprecated by Tripo (code 2015), with the live version a stored value becomes.
 DEPRECATED_VERSIONS: dict[TripoEndpoint, dict[str, str]] = {
-    TripoEndpoint.TEXT: {"Turbo-v1.0-20250506": "v3.1-20260211", "v2.0-20240919": "v2.5-20250123"},
-    TripoEndpoint.IMAGE: {"Turbo-v1.0-20250506": "v3.1-20260211", "v2.0-20240919": "v2.5-20250123"},
-    TripoEndpoint.MULTIVIEW: {"v2.0-20240919": "v2.5-20250123", "v1.4-20240625": "v3.1-20260211"},
+    TripoEndpoint.TEXT: {
+        "Turbo-v1.0-20250506": "v3.1-20260211",
+        "v2.0-20240919": "v3.1-20260211",
+        "v2.5-20250123": "v3.1-20260211",
+    },
+    TripoEndpoint.IMAGE: {
+        "Turbo-v1.0-20250506": "v3.1-20260211",
+        "v2.0-20240919": "v3.1-20260211",
+        "v2.5-20250123": "v3.1-20260211",
+    },
+    TripoEndpoint.MULTIVIEW: {
+        "v2.0-20240919": "v3.1-20260211",
+        "v2.5-20250123": "v3.1-20260211",
+        "v1.4-20240625": "v3.1-20260211",
+    },
 }
 
 NODE_CLASSES: dict[TripoEndpoint, Any] = {
@@ -171,6 +183,7 @@ def test_labels_separate_the_p1_and_h3_families() -> None:
     labels = {version.value: version.label for version in MODEL_VERSIONS}
 
     assert labels["P1-20260311"] == "P1"
+    assert labels["v3.5-20261108"].startswith("H3")
     assert labels["v3.1-20260211"].startswith("H3")
     assert labels["v3.0-20250812"].startswith("H3")
 
@@ -218,7 +231,7 @@ def test_a_replacement_that_is_not_offered_raises_at_construction(monkeypatch: p
 
 def test_a_deprecated_key_that_is_still_offered_raises_at_construction(monkeypatch: pytest.MonkeyPatch) -> None:
     """A version cannot be both migrated away from and offered as a fresh choice."""
-    monkeypatch.setitem(REGISTRY_DEPRECATED_VERSIONS, TripoEndpoint.IMAGE, {"v2.5-20250123": "v3.1-20260211"})
+    monkeypatch.setitem(REGISTRY_DEPRECATED_VERSIONS, TripoEndpoint.IMAGE, {"v3.0-20250812": "v3.1-20260211"})
 
     with pytest.raises(ValueError, match="already a current choice"):
         TripoImageTo3DGeneration(name="TripoImage")
@@ -227,10 +240,10 @@ def test_a_deprecated_key_that_is_still_offered_raises_at_construction(monkeypat
 def test_geometry_quality_is_gated_to_the_h3_line() -> None:
     """P1 rejects geometry_quality (issue 275); v3.x accepts it on all three endpoints."""
     for endpoint in ENDPOINTS:
+        assert supports(endpoint, "v3.5-20261108", TripoCapability.GEOMETRY_QUALITY)
         assert supports(endpoint, "v3.1-20260211", TripoCapability.GEOMETRY_QUALITY)
         assert supports(endpoint, "v3.0-20250812", TripoCapability.GEOMETRY_QUALITY)
         assert not supports(endpoint, "P1-20260311", TripoCapability.GEOMETRY_QUALITY)
-        assert not supports(endpoint, "v2.5-20250123", TripoCapability.GEOMETRY_QUALITY)
 
 
 def test_capabilities_need_both_a_model_and_an_endpoint_that_has_them() -> None:
@@ -240,6 +253,14 @@ def test_capabilities_need_both_a_model_and_an_endpoint_that_has_them() -> None:
     # No prompt on the image endpoints, so negative_prompt has none either.
     assert not supports(TripoEndpoint.IMAGE, "v3.1-20260211", TripoCapability.NEGATIVE_PROMPT)
     assert supports(TripoEndpoint.TEXT, "v3.1-20260211", TripoCapability.NEGATIVE_PROMPT)
+
+
+def test_h3_5_supports_neither_quad_nor_face_limit() -> None:
+    """Tripo rejects quad on H3.5 (code 1004); like the rest of the H3 line it takes no face_limit."""
+    for endpoint in ENDPOINTS:
+        assert not supports(endpoint, "v3.5-20261108", TripoCapability.QUAD)
+        assert not supports(endpoint, "v3.5-20261108", TripoCapability.FACE_LIMIT)
+        assert supports(endpoint, "v3.5-20261108", TripoCapability.TEXTURE)
 
 
 def test_legacy_v1_4_takes_no_optional_fields() -> None:
@@ -338,6 +359,29 @@ async def test_text_payload_gates_negative_prompt_and_geometry_quality() -> None
     assert "negative_prompt" not in payload
     assert "geometry_quality" not in payload
     assert "texture" not in payload
+
+
+@pytest.mark.asyncio
+async def test_text_payload_drops_p2_quad_and_face_limit_on_switching_to_h3_5() -> None:
+    """Values left over from P2 must not reach Tripo, which rejects quad on H3.5 with code 1004."""
+    node = TripoTextTo3DGeneration(name="TripoText")
+    node.set_parameter_value("prompt", "a small red cube")
+    node.set_parameter_value("negative_prompt", "blurry")
+    node.set_parameter_value("model_version", "P2-20260801")
+    node.set_parameter_value("quad", True)
+    node.set_parameter_value("face_limit", 1000)
+
+    node.set_parameter_value("model_version", "v3.5-20261108")
+    payload = await node._build_payload()
+
+    assert payload["model_version"] == "v3.5-20261108"
+    assert "quad" not in payload
+    assert "face_limit" not in payload
+    assert payload["geometry_quality"] == "standard"
+    assert payload["negative_prompt"] == "blurry"
+    assert _parameter(node, "quad").hide is True
+    assert _parameter(node, "face_limit").hide is True
+    assert _parameter(node, "geometry_quality").hide is False
 
 
 @pytest.mark.asyncio

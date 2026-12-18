@@ -24,7 +24,7 @@ You want a bigger, cleaner version of an existing video. The Topaz models add ne
 |-------|----------------|
 | Starlight Precise 2.6 (default) | `sharpness` |
 | Starlight Precise 2.5 | None |
-| Astra 2 | `prompt`, `creativity`, `sharp`, `realism` |
+| Astra 2 | `prompt`, `creativity`, `sharp` |
 
 ### prompt
 
@@ -34,13 +34,12 @@ Astra 2 only. Describes the detail to generate. Leave it empty to keep the 9000-
 
 Starlight Precise 2.6 only. 1.0 is soft and natural. 5.0, the default, is the sharpest.
 
-### creativity / sharp / realism
+### creativity / sharp
 
 Astra 2 only, all from 0.0 to 1.0.
 
 - `creativity`: 0.0 stays faithful to the source. 1.0 invents the most detail.
 - `sharp`: sharpening before enhancement. 0.0 blurs, 0.5 leaves it unchanged, 1.0 sharpens.
-- `realism`: pushes the detail toward photorealism.
 
 ### resize_mode
 

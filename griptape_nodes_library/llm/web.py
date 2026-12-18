@@ -95,16 +95,15 @@ def format_search_results(results: list[dict[str, Any]]) -> str:
 def scrape_url(url: str) -> str:
     """Fetch `url` and return its main text content."""
     import trafilatura
+    from griptape.drivers.web_scraper.trafilatura import TrafilaturaWebScraperDriver
     from trafilatura.settings import use_config
 
     # Thread-safe extraction: trafilatura's signal-based timeout only works on the main thread.
     config = use_config()
     config.set("DEFAULT", "EXTRACTION_TIMEOUT", "0")
     logging.getLogger("trafilatura").setLevel(logging.FATAL)
-    page = trafilatura.fetch_url(url)
-    if page is None:
-        msg = f"Can't access URL: {url}"
-        raise RuntimeError(msg)
+    # The driver refuses private, loopback, and link-local addresses, including on every redirect.
+    page = TrafilaturaWebScraperDriver().fetch_url(url)
     extracted = trafilatura.extract(page, include_links=True, output_format="json", config=config)
     if not extracted:
         msg = f"Can't extract page content: {url}"

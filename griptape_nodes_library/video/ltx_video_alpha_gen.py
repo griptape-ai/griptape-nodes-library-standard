@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import json
 import logging
 import subprocess
 from typing import Any, NamedTuple
 
+import numpy as np
 from griptape.artifacts import VideoUrlArtifact
-from griptape_nodes.exe_types.core_types import NodeError, Parameter, ParameterMode
+from griptape_nodes.exe_types.core_types import NodeError, Parameter, ParameterList, ParameterMode
 from griptape_nodes.exe_types.param_components.model_access_component import ModelAccessComponent
 from griptape_nodes.exe_types.param_components.project_file_parameter import ProjectFileParameter
 from griptape_nodes.exe_types.param_types.parameter_bool import ParameterBool
@@ -15,6 +18,7 @@ from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
 from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
 from griptape_nodes.exe_types.param_types.parameter_video import ParameterVideo
 from griptape_nodes.files.file import FileLoadError
+from PIL import Image, ImageOps
 
 # static_ffmpeg is dynamically installed by the library loader at runtime
 from static_ffmpeg import run  # type: ignore[import-untyped]
@@ -23,13 +27,23 @@ from griptape_nodes_library.media import (
     coerce_media_url_or_data_uri,
     is_public_https_domain_url,
     prepare_media_data_uri,
+    public_urls,
     resolve_media_location,
 )
 from griptape_nodes_library.proxy import ArtifactKind, GriptapeProxyNode
 from griptape_nodes_library.proxy.hosted_artifacts import HostedArtifactError
 from griptape_nodes_library.proxy.output_size import estimate_prores_4444_bytes
-from griptape_nodes_library.utils.ffmpeg_utils import describe_ffmpeg_failure, is_quarter_turned
-from griptape_nodes_library.video.public_video_url_mixin import PublicVideoUrlMixin
+from griptape_nodes_library.utils.ffmpeg_utils import (
+    describe_ffmpeg_failure,
+    is_quarter_turned,
+    parse_sample_aspect_ratio,
+)
+from griptape_nodes_library.video import (
+    inline_video_probe,
+    ltx_video_keyframes,
+    ltx_video_vfx_base,
+    public_video_url_mixin,
+)
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -43,6 +57,10 @@ PRORES_PARAMETER = "output_rgba_prores"
 RGBA_OUTPUT_PARAMETER = "rgba_video"
 RGBA_FILE_PARAMETER = "rgba_video_file"
 INPUT_PARAMETER_LABEL = "input video"
+MASK_IMAGES_PARAMETER = "subject_masks"
+MASK_TIMES_PARAMETER = "mask_times"
+MASK_IMAGES_LABEL = "subject masks"
+MASK_TIMES_LABEL = "mask times"
 
 # Input limits per the LTX alpha generation docs.
 # The frame cap falls as resolution rises. Each entry is (largest short side it covers, frame cap),
@@ -52,9 +70,33 @@ MAX_FRAMES_ABOVE_1440 = 720
 MIN_FPS = 1.0
 MAX_LONG_SIDE = 3840
 MAX_SHORT_SIDE = 2160
+MIN_SHORT_SIDE = 480
 # Longest allowed long:short aspect ratio, 32:9.
 MAX_ASPECT_LONG = 32
 MAX_ASPECT_SHORT = 9
+
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_PNG_16_BIT = 16
+_PNG_UNSCALED_KEY_DEPTHS = (2, 4)
+_PNG_GREYSCALE = 0
+
+# AlphaGen V2 takes up to this many rough masks, each on a different frame, to choose the subject.
+MAX_MASKS = 5
+# No accepted input is longer than the largest frame cap at the lowest frame rate, so a later mask
+# time is refused before it is multiplied by a frame rate (a huge one would overflow).
+MAX_MASK_TIME_SECONDS = FRAME_CAPS_BY_SHORT_SIDE[0][1] / MIN_FPS
+
+MASK_SPEC = ltx_video_keyframes.KeyframeSpec(
+    endpoint="Alpha Gen",
+    max_keyframes=MAX_MASKS,
+    max_time_seconds=MAX_MASK_TIME_SECONDS,
+    images_label=MASK_IMAGES_LABEL,
+    times_label=MASK_TIMES_LABEL,
+    image_noun="mask",
+    stills_noun="masks",
+    item_noun="mask",
+    required=False,
+)
 
 
 def _max_frames_for_short_side(short_side: int) -> int:
@@ -79,6 +121,14 @@ class _ProbeResult(NamedTuple):
     duration_seconds: float
     # 0.0 when ffprobe reports no usable frame rate. The fps minimum is only enforced for a known rate.
     fps: float = 0.0
+    # The size as displayed, with the sample aspect ratio applied (and the same quarter-turn swap), which
+    # LTX judges a mask's aspect ratio against. 0 when unknown: the stored size is used instead.
+    display_width: int = 0
+    display_height: int = 0
+
+    @property
+    def displayed_size(self) -> tuple[int, int]:
+        return (self.display_width or self.width, self.display_height or self.height)
 
 
 def _result_url(result: dict[str, Any], key: str) -> str | None:
@@ -89,18 +139,23 @@ def _result_url(result: dict[str, Any], key: str) -> str | None:
     return None
 
 
-class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
+class LTXVideoAlphaGen(ltx_video_vfx_base.LtxImageInputMixin, GriptapeProxyNode):
     """Generate an alpha matte for a video using LTX AI via Griptape Cloud model proxy.
 
     Inputs:
         - video (VideoUrlArtifact): Source video (required, sent as a public URL, or a base64 data URI as a fallback)
+        - subject_masks (list): Up to 5 rough masks that choose the subject to matte, white to keep and black to
+          exclude (optional). Without masks, LTX mattes the main subject
+        - mask_times (list[float]): Each mask's source frame time in seconds, in the same order. With one mask and
+          no time, the mask is at time 0
         - output_rgba_prores (bool): Also save the input as a ProRes 4444 video with the matte as its alpha channel
 
     Outputs:
         - generation_id (str): Griptape Cloud generation id
         - provider_response (dict): Response from API (latest polling response)
         - mask_video (VideoUrlArtifact): Greyscale alpha matte MP4 (white is foreground, black is transparent)
-        - rgba_video (VideoUrlArtifact): ProRes 4444 `.mov` with straight alpha, when requested
+        - rgba_video (VideoUrlArtifact): ProRes 4444 `.mov` with straight alpha, when requested. Its colour keeps
+          the input's bit depth (up to 10 bits) and HDR tags, and its alpha is the matte at 10 bits
         - was_successful (bool): Whether the generation succeeded
         - result_details (str): Details about the generation result or error
     """
@@ -137,8 +192,8 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
             ParameterVideo(
                 name="video",
                 tooltip=(
-                    "Video to generate an alpha matte for. At least 1 fps, 3840 pixels on the long side "
-                    "and 2160 on the short side, an aspect ratio of at most 32:9, and 200 MB. "
+                    "Video to generate an alpha matte for. At least 1 fps, 3840 pixels on the long side, "
+                    "480 to 2160 on the short side, an aspect ratio of at most 32:9, and 200 MB. "
                     "Frames are capped by short side: up to 1080 pixels 3,072, up to 1440 pixels 2,800, "
                     "above that 720. "
                     "Billed per second of video by its short side: up to 1080 pixels $0.10/s, "
@@ -147,6 +202,43 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
                 allowed_modes={ParameterMode.INPUT},
                 hide_property=True,
                 ui_options={"display_name": INPUT_PARAMETER_LABEL},
+            )
+        )
+
+        # Masks and times are parallel lists, paired by position: row N of each describes mask N.
+        self.add_parameter(
+            ParameterList(
+                name=MASK_IMAGES_PARAMETER,
+                input_types=["ImageArtifact", "ImageUrlArtifact", "str"],
+                default_value=[],
+                tooltip=(
+                    f"Optional: up to {MAX_MASKS} rough masks that choose which subject to matte. Paint what to keep "
+                    "white and what to exclude black, on a still from the video, keeping its framing and aspect ratio "
+                    "(within 1%). A rough shape is usually enough. Without masks, the main subject is matted. Start "
+                    "with one mask where the subject is clearly visible, and add more after an occlusion, a cut, or "
+                    "when the subject re-enters. Masks are sent as greyscale PNG; transparent areas count as black."
+                ),
+                allowed_modes={ParameterMode.INPUT},
+                ui_options={"display_name": MASK_IMAGES_LABEL, "expander": True, "hide_property": True},
+                child_prefix="Subject Mask",
+            )
+        )
+        self.add_parameter(
+            ParameterList(
+                name=MASK_TIMES_PARAMETER,
+                type="float",
+                input_types=["float", "int", "str"],
+                default_value=[],
+                tooltip=(
+                    "The time in seconds, from the start of the video, of the frame each mask in 'subject masks' was "
+                    "drawn on, in the same order. Use the frame's actual start time, from your editor's timecode or "
+                    "ffprobe's pts_time, minus the clip's start offset (a clip may not start at 0). Frame number "
+                    "divided by frame rate is only right for a constant frame rate. "
+                    "Each mask needs its own frame. With a single mask and no time set, the mask is at time 0."
+                ),
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                ui_options={"display_name": MASK_TIMES_LABEL, "expander": True},
+                child_prefix="Mask Time",
             )
         )
 
@@ -179,7 +271,10 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
         self.add_parameter(
             ParameterVideo(
                 name="mask_video",
-                tooltip="Greyscale alpha matte MP4. White is foreground, black is transparent, greys are partly transparent.",
+                tooltip=(
+                    "8-bit greyscale alpha matte MP4. White is foreground, black is transparent, greys are partly "
+                    "transparent. It has the input's frames and frame timing."
+                ),
                 allowed_modes={ParameterMode.OUTPUT, ParameterMode.PROPERTY},
                 settable=False,
                 ui_options={"pulse_on_run": True},
@@ -196,7 +291,11 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
         self.add_parameter(
             ParameterVideo(
                 name=RGBA_OUTPUT_PARAMETER,
-                tooltip="ProRes 4444 .mov of the input with the matte as its straight alpha channel. Empty unless requested.",
+                tooltip=(
+                    "ProRes 4444 .mov of the input with the matte as its straight alpha channel. Its colour keeps the "
+                    "input's bit depth (up to 10 bits) and HDR tags, and its alpha is the matte at 10 bits, finer "
+                    "than the 8-bit matte MP4. Empty unless requested."
+                ),
                 allowed_modes={ParameterMode.OUTPUT, ParameterMode.PROPERTY},
                 settable=False,
                 ui_options={"pulse_on_run": True},
@@ -219,6 +318,8 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
         # Probe results cached for the duration of one run, so the size estimate and the input
         # validation share one ffprobe. None outside a run: the cache never outlives it.
         self._probe_cache: dict[str, _ProbeResult | None] | None = None
+        # The non-fatal notices of the current run, shown together in the status.
+        self._run_warnings: list[str] = []
 
         self._update_rgba_visibility()
 
@@ -255,6 +356,7 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
     async def _process_generation(self) -> None:
         self._reset_video_uploads()
         self._probe_cache = {}
+        self._run_warnings = []
         try:
             await super()._process_generation()
         finally:
@@ -299,24 +401,25 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
             # Project-saved inputs carry macro paths like {outputs}/clip.mp4 that ffprobe can't open
             location = resolve_media_location(video_url)
 
-            cmd = [
-                ffprobe_path,
-                # "error" rather than "quiet" so the log below can report why the probe
-                # failed; the JSON stays on stdout, diagnostics go to stderr.
-                "-v",
-                "error",
-                "-print_format",
-                "json",
-                "-show_streams",
-                "-show_format",
-                "-select_streams",
-                "v:0",
-                location,
-            ]
-
-            result = subprocess.run(  # noqa: S603
-                cmd, capture_output=True, text=True, check=True, timeout=60
-            )
+            # An inline (data URI) video is read from a temporary file: it is too long for one argument.
+            with inline_video_probe.probe_source(location) as source:
+                cmd = [
+                    ffprobe_path,
+                    # "error" rather than "quiet" so the log below can report why the probe
+                    # failed; the JSON stays on stdout, diagnostics go to stderr.
+                    "-v",
+                    "error",
+                    "-print_format",
+                    "json",
+                    "-show_streams",
+                    "-show_format",
+                    "-select_streams",
+                    "v:0",
+                    source,
+                ]
+                result = subprocess.run(  # noqa: S603
+                    cmd, capture_output=True, text=True, check=True, timeout=60
+                )
 
             data = json.loads(result.stdout)
             streams = data.get("streams", [])
@@ -328,10 +431,13 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
             height = int(stream.get("height") or 0)
             if width <= 0 or height <= 0:
                 return None
+            sample_aspect_ratio = parse_sample_aspect_ratio(stream.get("sample_aspect_ratio"))
+            display_width, display_height = round(width * sample_aspect_ratio), height
             # A quarter-turned clip is stored on its side. The swap decides nothing (every check is
             # orientation-agnostic); it only keeps the dimensions in error messages as the viewer sees them.
             if is_quarter_turned(stream):
                 width, height = height, width
+                display_width, display_height = display_height, display_width
 
             fps = self._parse_frame_rate(stream)
             duration = self._positive_float(stream.get("duration")) or self._positive_float(
@@ -344,12 +450,15 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
             if duration <= 0 and frames > 0 and fps > 0:
                 duration = frames / fps
 
-            return _ProbeResult(width, height, frames, duration, fps)
+            return _ProbeResult(width, height, frames, duration, fps, display_width, display_height)
         except (
             subprocess.TimeoutExpired,
             subprocess.CalledProcessError,
             json.JSONDecodeError,
             FileLoadError,
+            # A large data URI is too long for one argument (E2BIG), and ffmpeg may be missing.
+            OSError,
+            RuntimeError,
             ValueError,
             KeyError,
             AttributeError,
@@ -398,7 +507,7 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
         if probed is None:
             return
 
-        width, height, frames, _, fps = probed
+        width, height, frames, fps = probed.width, probed.height, probed.frames, probed.fps
         long_side = max(width, height)
         short_side = min(width, height)
 
@@ -412,6 +521,12 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
             msg = (
                 f"The video in '{label}' is {width}x{height}. Its short side is {short_side} pixels, "
                 f"but alpha generation accepts up to {MAX_SHORT_SIDE}. Resize it and try again."
+            )
+            raise NodeError(msg)
+        if short_side < MIN_SHORT_SIDE:
+            msg = (
+                f"The video in '{label}' is {width}x{height}. Its short side is {short_side} pixels, "
+                f"but alpha generation needs at least {MIN_SHORT_SIDE}. Resize it and try again."
             )
             raise NodeError(msg)
         if long_side * MAX_ASPECT_SHORT > short_side * MAX_ASPECT_LONG:
@@ -445,6 +560,34 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
         # the ProRes off, no pre-submit estimate has probed yet, so this is the run's first probe.
         await asyncio.to_thread(self._validate_video_input, video)
 
+        masks = ltx_video_keyframes.pair_keyframes(
+            ltx_video_keyframes.keyframe_rows(self, MASK_IMAGES_PARAMETER),
+            ltx_video_keyframes.keyframe_rows(self, MASK_TIMES_PARAMETER),
+            MASK_SPEC,
+        )
+        # Cached by the validation above during a run; off the event loop in case it isn't.
+        probed = await asyncio.to_thread(self._probe_cached_input, video)
+        # LTX keeps a variable-frame-rate input's own timing and documents no rounding rule for masks, so a
+        # time is never mapped to a frame from the average rate: only a repeated time is certainly a clash.
+        ltx_video_keyframes.check_keyframe_times(
+            [seconds for _, seconds in masks],
+            frame_rate=0.0,
+            frames=0,
+            frames_exact=False,
+            timing_uncertain=False,
+            spec=MASK_SPEC,
+            warn=self._warn,
+        )
+        # Every mask is checked before any is uploaded, so a bad one leaves nothing uploaded.
+        reference_size = probed.displayed_size if probed is not None else None
+        prepared = await public_urls.gather_limited(
+            self._prepare_mask(mask, label=f"subject mask {index}", reference_size=reference_size)
+            for index, (mask, _) in enumerate(masks, start=1)
+        )
+        mask_uris = await public_urls.gather_limited(
+            self._publish_image(mask, label=f"subject mask {index}") for index, mask in enumerate(prepared, start=1)
+        )
+
         # Tier 1: upload to Griptape Cloud and send LTX a public URL it fetches server-side.
         # Tier 2: base64 data URI with a pre-flight size guard.
         # The mixin raises its own user-facing messages (unreadable or too large).
@@ -452,8 +595,134 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
         self._warn_if_proxy_downloads_external_url(video, video_uri)
 
         # The proxy derives duration and the billing tier from the decoded video, so the
-        # request only carries video_uri.
-        return {"video_uri": video_uri}
+        # request carries no size or length.
+        payload: dict[str, Any] = {"video_uri": video_uri}
+        if masks:
+            payload["keyframes"] = [
+                {"image_uri": mask_uri, "time": seconds}
+                for mask_uri, (_, seconds) in zip(mask_uris, masks, strict=True)
+            ]
+        self._check_request_size(payload)
+        return payload
+
+    def _probe_cached_input(self, video: Any) -> _ProbeResult | None:
+        """The input video's probe from this run's cache, or None when it couldn't be probed."""
+        video_url = self._extract_input_video_url(video)
+        return self._probe_video_cached(video_url) if video_url else None
+
+    def _warn(self, message: str) -> None:
+        """Log a non-fatal notice and show it with the run's earlier ones as its in-progress status.
+
+        An in-progress message leaves the success flag that routes the node untouched.
+        """
+        logger.warning("%s: %s", self.name, message)
+        self._run_warnings.append(message)
+        self.status_component.clear_execution_status(initial_message="\n\n".join(self._run_warnings))
+
+    async def _prepare_mask(self, mask_input: Any, *, label: str, reference_size: tuple[int, int] | None) -> str:
+        """Read a mask and return it as an 8-bit greyscale PNG data URI with no alpha channel.
+
+        LTX refuses a mask with an alpha channel, even a fully opaque one, so every mask is re-encoded:
+        its EXIF orientation is applied, transparent areas become black (excluded), and it is converted to
+        greyscale. The result is checked against the video's aspect ratio and LTX's 15 MB image limit.
+        """
+        if not mask_input:
+            msg = f"Connect a mask image to '{label}'."
+            raise NodeError(msg)
+        source = await prepare_media_data_uri(mask_input, kind="image", node_name=self.name, fallback_mime="image/png")
+        if not source:
+            msg = f"Could not read the image in '{label}'. Check that it exists and is a supported format."
+            raise NodeError(msg)
+        # Judged by its bytes: only PNG, JPEG and WEBP are accepted.
+        _mime_type, encoded = self._inspect_image(source, label=label)
+        encoded = await asyncio.to_thread(self._greyscale_png, encoded, label)
+        if reference_size is not None:
+            self._check_image_aspect_ratio(encoded, reference_size, label=label)
+        data_uri = f"data:image/png;base64,{encoded}"
+        decoded_size = public_video_url_mixin.decoded_data_uri_size(data_uri)
+        if decoded_size > ltx_video_vfx_base.MAX_IMAGE_FILE_SIZE_BYTES:
+            msg = (
+                f"The mask in '{label}' is {decoded_size / ltx_video_vfx_base.MB:.1f} MB as a greyscale PNG, over "
+                f"LTX's {ltx_video_vfx_base.MAX_IMAGE_FILE_SIZE_BYTES // ltx_video_vfx_base.MB} MB limit. "
+                "Reduce its size and try again."
+            )
+            raise NodeError(msg)
+        return data_uri
+
+    @staticmethod
+    def _png_bit_depth_and_colour_type(raw: bytes) -> tuple[int, int] | None:
+        """The (bit depth, colour type) of a PNG read from its IHDR chunk, or None for anything else."""
+        if len(raw) < 26 or not raw.startswith(_PNG_SIGNATURE) or raw[12:16] != b"IHDR":
+            return None
+        return raw[24], raw[25]
+
+    @staticmethod
+    def _scale_16_bit_greyscale(image: Image.Image, transparent_value: Any) -> Image.Image:
+        """Scale a 16-bit greyscale image to 8 bits, making the pixels of its transparent value black.
+
+        The transparent value is matched at the file's 16-bit precision, before the scaling, so a value that
+        only scales to the same 8-bit level as the transparent one stays opaque. Converting straight to
+        8 bits instead clips every level above 255 to white.
+        """
+        values = np.asarray(image.convert("I"))
+        eight = (values // 257).astype(np.uint8)
+        if isinstance(transparent_value, int):
+            eight[values == transparent_value] = 0
+        return Image.fromarray(eight)
+
+    @classmethod
+    def _to_greyscale(
+        cls, image: Image.Image, transparency: Any, header: tuple[int, int] | None, label: str
+    ) -> Image.Image:
+        """Return the image as 8-bit greyscale with its transparent areas black (see `_greyscale_png`)."""
+        if image.mode in ("I;16", "I;16B", "I;16L", "I"):
+            return cls._scale_16_bit_greyscale(image, transparency)
+        if transparency is not None and header is not None and header[0] == _PNG_16_BIT:
+            msg = (
+                f"The mask in '{label}' is a 16-bit PNG with a transparent colour, which can't be read exactly. "
+                "Save it as 8-bit, as greyscale, or with an alpha channel, and try again."
+            )
+            raise NodeError(msg)
+        if (
+            isinstance(transparency, int)
+            and header is not None
+            and header[1] == _PNG_GREYSCALE
+            and header[0] in _PNG_UNSCALED_KEY_DEPTHS
+        ):
+            # Pillow expands 2- and 4-bit samples to 8 bits but leaves the transparent value as the file stores
+            # it, so it never matches a pixel. (It scales a 1-bit one itself.) Scale it the way the samples were.
+            transparency = transparency * 255 // (2 ** header[0] - 1)
+            image.info["transparency"] = transparency
+        if image.mode in ("RGBA", "LA", "PA") or transparency is not None:
+            rgba = image.convert("RGBA")
+            image = Image.alpha_composite(Image.new("RGBA", rgba.size, (0, 0, 0, 255)), rgba)
+        return image.convert("L")
+
+    @classmethod
+    def _greyscale_png(cls, encoded: str, label: str) -> str:
+        """Re-encode a base64 image as a base64 8-bit greyscale PNG, transparent areas black.
+
+        An 8-bit image has its transparency resolved on the way to greyscale. A 16-bit greyscale PNG is scaled
+        to 8 bits with its transparent value matched first. A 16-bit RGB PNG with a transparent colour is
+        refused, because Pillow reads it at 8 bits and can no longer tell the transparent colour from a
+        near-by opaque one. No colour profile is written: one for the source's colour model doesn't describe
+        a greyscale file.
+        """
+        try:
+            raw = base64.b64decode(encoded)
+            header = cls._png_bit_depth_and_colour_type(raw)
+            with Image.open(io.BytesIO(raw)) as opened:
+                transparency = opened.info.get("transparency")
+                image = ImageOps.exif_transpose(opened)
+                if transparency is not None:
+                    image.info["transparency"] = transparency
+                greyscale = cls._to_greyscale(image, transparency, header, label)
+                buffer = io.BytesIO()
+                greyscale.save(buffer, format="PNG", optimize=True, icc_profile=None)
+        except (OSError, ValueError) as e:
+            msg = f"Could not read the image in '{label}' as a mask. Check that it is a PNG, JPEG or WEBP file."
+            raise NodeError(msg) from e
+        return base64.b64encode(buffer.getvalue()).decode("ascii")
 
     def _warn_if_proxy_downloads_external_url(self, video: Any, video_uri: str) -> None:
         """Tell the user submission may be slow when the proxy must fetch a third-party URL first.
@@ -472,9 +741,7 @@ class LTXVideoAlphaGen(PublicVideoUrlMixin, GriptapeProxyNode):
             "length and size before starting, which can take up to about 2.5 minutes for a large file "
             "on a slow server. Connect a local file instead for a faster start."
         )
-        logger.warning("%s: %s", self.name, message)
-        # An in-progress message: leaves the success flag that routes the node untouched.
-        self.status_component.clear_execution_status(initial_message=message)
+        self._warn(message)
 
     def _direct_download_result_urls(self, result_json: dict[str, Any]) -> list[tuple[str, str]]:
         """Map the LTX job result to the hosted-artifact order: the matte MP4 first, then the ProRes."""

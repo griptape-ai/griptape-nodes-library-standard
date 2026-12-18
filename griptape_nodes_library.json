@@ -38,15 +38,15 @@
   "metadata": {
     "author": "Griptape, Inc",
     "description": "Default nodes for Griptape Nodes",
-    "library_version": "0.92.1",
-    "engine_version": "0.114.1",
+    "library_version": "0.94.0",
+    "engine_version": "0.116.0",
     "tags": [
       "Griptape",
       "AI"
     ],
     "dependencies": {
       "pip_dependencies": [
-        "griptape[loaders-image,loaders-pdf]>=1.11.0",
+        "griptape[loaders-image,loaders-pdf]>=1.14.1",
         "pydantic-ai-slim[anthropic,bedrock,cohere,mcp,openai]>=2.77.0",
         "ddgs>=9.0.0",
         "exa-py>=2.0.0",
@@ -217,10 +217,22 @@
                 "provider_model_id": "gemini-2.5-flash-lite",
                 "key_support": "REQUIRES_GRIPTAPE_KEY"
               },
+              "gtc_gemini_nano_banana_3": {
+                "display_name": "Nano Banana 3",
+                "family": "Gemini Image",
+                "provider_model_id": "gemini-nano-banana-3",
+                "key_support": "REQUIRES_GRIPTAPE_KEY"
+              },
               "gtc_gemini_3_pro_image": {
                 "display_name": "Nano Banana Pro",
                 "family": "Gemini Image",
                 "provider_model_id": "gemini-3-pro-image",
+                "key_support": "REQUIRES_GRIPTAPE_KEY"
+              },
+              "gtc_gemini_nano_banana_2_1": {
+                "display_name": "Nano Banana 2.1",
+                "family": "Gemini Image",
+                "provider_model_id": "gemini-nano-banana-2.1",
                 "key_support": "REQUIRES_GRIPTAPE_KEY"
               },
               "gtc_gemini_3_1_flash_image": {
@@ -1012,6 +1024,12 @@
               },
               "gtc_ltx_shot_edit": {
                 "display_name": "LTX Shot Edit",
+                "family": "LTX",
+                "provider_model_id": "ltx",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_ltx_layout_to_render": {
+                "display_name": "LTX Layout to Render",
                 "family": "LTX",
                 "provider_model_id": "ltx",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
@@ -3295,6 +3313,36 @@
             "type": "model_usage",
             "model_ids": [
               "gtc_ltx_shot_edit"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "class_name": "LTXVideoLayoutToRender",
+      "file_path": "griptape_nodes_library/video/ltx_video_layout_to_render.py",
+      "metadata": {
+        "category": "video",
+        "description": "Render a 3D layout, such as a clay render or viewport playblast, in the look of a reference image using LTX AI via Griptape Cloud model proxy.",
+        "display_name": "LTX Layout to Render",
+        "icon": "Sparkles",
+        "group": "edit",
+        "tags": [
+          "video",
+          "layout to render",
+          "3d",
+          "previs",
+          "vfx",
+          "keyframe",
+          "ai",
+          "api",
+          "ltx"
+        ],
+        "declarations": [
+          {
+            "type": "model_usage",
+            "model_ids": [
+              "gtc_ltx_layout_to_render"
             ]
           }
         ]
@@ -6018,7 +6066,9 @@
           {
             "type": "model_usage",
             "model_ids": [
+              "gtc_gemini_nano_banana_3",
               "gtc_gemini_3_pro_image",
+              "gtc_gemini_nano_banana_2_1",
               "gtc_gemini_3_1_flash_image"
             ]
           }
@@ -6832,6 +6882,20 @@
         "tags": [
           "workflow",
           "execution"
+        ]
+      }
+    },
+    {
+      "class_name": "FolderConfiguration",
+      "file_path": "griptape_nodes_library/publish_workflow/folder_configuration.py",
+      "metadata": {
+        "category": "workflows",
+        "description": "Remembers where this workflow was last published to a folder. Added by Publish to Folder.",
+        "display_name": "Folder Configuration",
+        "hidden_from_library": true,
+        "tags": [
+          "workflow",
+          "publish"
         ]
       }
     },

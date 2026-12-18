@@ -185,6 +185,7 @@ _NODE_PROVIDER_CONFIGS = {
     "LTXVideoAlphaGen": LTX,
     "LTXVideoCompositing": LTX,
     "LTXVideoExtend": LTX,
+    "LTXVideoLayoutToRender": LTX,
     "LTXVideoReframe": LTX,
     "LTXVideoRetake": LTX,
     "LTXVideoShotEdit": LTX,

@@ -1,1 +1,0 @@
-- Kling Text to Video Generation loads a saved `kling-v1` as `kling-v2-6`.
