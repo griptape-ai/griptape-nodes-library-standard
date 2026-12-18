@@ -1,5 +1,3 @@
-import json
-import subprocess
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -9,10 +7,14 @@ from griptape_nodes.exe_types.core_types import ParameterGroup, ParameterList, P
 from griptape_nodes.exe_types.param_types.parameter_bool import ParameterBool
 from griptape_nodes.utils.artifact_normalization import normalize_artifact_input
 
-from griptape_nodes_library.audio.trim_audio import probe_audio_duration
 from griptape_nodes_library.media import resolve_media_location, validate_url
 from griptape_nodes_library.utils.ffmpeg_filter_graph import FilterGraph, Stream
-from griptape_nodes_library.utils.ffmpeg_utils import build_atempo_filter, parse_stream_duration
+from griptape_nodes_library.utils.ffmpeg_utils import (
+    build_atempo_filter,
+    extract_video_metadata_structured,
+    probe_audio_track_duration,
+    probe_format_duration,
+)
 from griptape_nodes_library.utils.video_utils import has_media_value
 from griptape_nodes_library.video.base_video_processor import BaseVideoProcessor
 
@@ -22,30 +24,6 @@ MILLISECONDS_PER_SECOND = 1000
 # Every item is converted to this before the mix, which takes its format from the first item. Without it a mono
 # 24 kHz voice-over listed first would turn the whole soundtrack mono and cut it off above 12 kHz.
 MIX_FORMAT = "aformat=sample_rates=48000:channel_layouts=stereo"
-PROBE_TIMEOUT_SECONDS = 60
-
-
-def probe_audio_track_duration(ffprobe_path: str, audio_url: str) -> float | None:
-    """Return the length in seconds of the first audio track, or None when ffprobe cannot tell.
-
-    A video's container can outlast its audio, so the track's own length comes first: its duration, else
-    the `DURATION` tag that webm and mkv keep it in. The container's length stands in only when the
-    track gives neither.
-    """
-    cmd = [
-        ffprobe_path,
-        *("-v", "error", "-select_streams", "a:0"),
-        *("-show_entries", "stream=duration,start_time:stream_tags=DURATION:format=duration"),
-        *("-of", "json"),
-        audio_url,
-    ]
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=PROBE_TIMEOUT_SECONDS)  # noqa: S603
-        probed = json.loads(result.stdout)
-        track_seconds, _ = parse_stream_duration((probed.get("streams") or [{}])[0])
-        return track_seconds or float(probed["format"]["duration"])
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
-        return None
 
 
 class ReplaceAudio(BaseVideoProcessor):
@@ -73,7 +51,8 @@ class ReplaceAudio(BaseVideoProcessor):
                 default_value=[],
                 tooltip=(
                     "The new audio. Each item is an audio file, or a video whose audio track is used. "
-                    "Several items are layered on top of each other."
+                    "Several items are layered on top of each other. Items that arrive as one connected list "
+                    "all start with the video. Connect them one to a row to give each a start frame."
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 ui_options={"clickable_file_browser": True},
@@ -89,8 +68,8 @@ class ReplaceAudio(BaseVideoProcessor):
                 input_types=["int", "float", "str"],
                 default_value=[],
                 tooltip=(
-                    "The frame of the video, counted from 0, at which each audio item starts. "
-                    "Leave it empty or 0 to start with the video."
+                    "The frame of the video, counted from 0 at its average frame rate, at which each audio item "
+                    "starts. Leave it empty or 0 to start with the video."
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 driven_by=AUDIO_LIST,
@@ -121,20 +100,26 @@ class ReplaceAudio(BaseVideoProcessor):
         """
         audio_rows = self.get_parameter_by_name(AUDIO_LIST).get_child_parameters()  # type: ignore[union-attr]
         offset_rows = self.get_parameter_by_name(OFFSET_LIST).get_child_parameters()  # type: ignore[union-attr]
-        # A whole list connected to the audio list has no rows, so its items all start with the video.
-        audio = (
-            [self.get_parameter_value(row.name) for row in audio_rows]
-            if audio_rows
-            else self.get_parameter_list_value(AUDIO_LIST)
-        )
+        if audio_rows:
+            if len(offset_rows) != len(audio_rows):
+                msg = (
+                    f"'Audio (or Video)' has {len(audio_rows)} items but 'Start Frame' has {len(offset_rows)} rows, "
+                    "so the start frames cannot be matched to their items. Delete the audio items and add them again."
+                )
+                raise ValueError(msg)
+            audio = [self.get_parameter_value(row.name) for row in audio_rows]
+            offsets = [self.get_parameter_value(row.name) for row in offset_rows]
+        else:
+            # A whole list connected to the audio list has no rows, and so no start frames: every item starts
+            # with the video.
+            audio = self.get_parameter_list_value(AUDIO_LIST)
+            offsets = [0] * len(audio)
 
-        tracks = []
-        for index, value in enumerate(audio):
-            if not has_media_value(value):
-                continue
-            offset = self.get_parameter_value(offset_rows[index].name) if index < len(offset_rows) else 0
-            tracks.append((value, self._to_frames(offset, index + 1)))
-        return tracks
+        return [
+            (value, self._to_frames(offset, number))
+            for number, (value, offset) in enumerate(zip(audio, offsets, strict=True), start=1)
+            if has_media_value(value)
+        ]
 
     @staticmethod
     def _to_frames(offset: Any, number: int) -> int:
@@ -161,15 +146,31 @@ class ReplaceAudio(BaseVideoProcessor):
         """Return the video's length in seconds, which sets the length of the result."""
         _, _, duration = self._detect_video_properties(input_url, ffprobe_path)
         # Stream duration is missing from some containers, such as webm. The container's duration then stands in.
-        duration = duration or probe_audio_duration(ffprobe_path, input_url)
+        duration = duration or probe_format_duration(ffprobe_path, input_url)
         if not duration:
             msg = "Could not read the video's length, which the result needs."
             raise ValueError(msg)
         return duration
 
-    def _build_ffmpeg_command(self, input_url: str, output_path: str, input_frame_rate: float, **kwargs) -> list[str]:
+    @staticmethod
+    def _frame_rate(input_url: str) -> float:
+        """Return the video's playback frame rate, which start frames are counted at.
+
+        The average rate is preferred over the base class's guess from `r_frame_rate`, which can be far above
+        the real rate on variable-frame-rate footage. A video whose rate cannot be read fails here, where the base
+        class would fall back to 30 fps.
+        """
+        frame_rate = extract_video_metadata_structured(input_url).frame_details.frame_rate
+        if frame_rate <= 0:
+            msg = "Could not read the video's frame rate, which the start frames are counted at."
+            raise ValueError(msg)
+        return frame_rate
+
+    def _build_ffmpeg_command(self, input_url: str, output_path: str, input_frame_rate: float, **kwargs) -> list[str]:  # noqa: ARG002
         ffmpeg_path, ffprobe_path = self._get_ffmpeg_paths()
         video_duration = self._video_duration(input_url, ffprobe_path)
+        # The probe is only needed, and only allowed to fail the run, when an item starts after the video does.
+        frame_rate = self._frame_rate(input_url) if any(offset for _, offset in kwargs["audio_tracks"]) else None
 
         audio_inputs: list[str] = []
         graph = FilterGraph()
@@ -183,7 +184,7 @@ class ReplaceAudio(BaseVideoProcessor):
                 msg = f"Audio {number} has no audio track."
                 raise ValueError(msg)
 
-            start_seconds = offset_frames / input_frame_rate
+            start_seconds = offset_frames / frame_rate if frame_rate else 0.0
             filters: list[str] = []
             if kwargs.get("stretch_audio"):
                 room = video_duration - start_seconds

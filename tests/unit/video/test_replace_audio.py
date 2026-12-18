@@ -6,6 +6,7 @@ import array
 import json
 import re
 import subprocess
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -298,6 +299,49 @@ def test_stretching_a_video_source_uses_its_audio_not_its_picture(
     assert float(match.group(1)) == pytest.approx(0.75, abs=0.02)
 
 
+def test_start_frames_use_the_videos_own_frame_rate_not_the_guess_passed_in(
+    node: ReplaceAudio, ffmpeg: str, tmp_path: Path, video_with_audio: Path
+) -> None:
+    """The base class passes a guess from r_frame_rate. Frame 24 of a 24 fps video is 1 s, whatever the guess says."""
+    audio = _sine(ffmpeg, tmp_path / "new.wav", 0.5)
+
+    cmd = node._build_ffmpeg_command(
+        str(video_with_audio), str(tmp_path / "out.mp4"), 60.0, audio_tracks=[(audio, 24)], stretch_audio=False
+    )
+
+    assert "adelay=1000:all=1" in cmd[cmd.index("-filter_complex") + 1]
+
+
+def test_start_frames_need_a_readable_frame_rate(
+    node: ReplaceAudio, monkeypatch: pytest.MonkeyPatch, ffmpeg: str, tmp_path: Path, video_with_audio: Path
+) -> None:
+    audio = _sine(ffmpeg, tmp_path / "new.wav", 0.5)
+    unreadable = SimpleNamespace(frame_details=SimpleNamespace(frame_rate=0.0))
+    monkeypatch.setattr(
+        "griptape_nodes_library.video.replace_audio.extract_video_metadata_structured", lambda _path: unreadable
+    )
+
+    with pytest.raises(ValueError, match="Could not read the video's frame rate"):
+        _command(node, video_with_audio, [(audio, 24)], tmp_path / "out.mp4")
+
+
+def test_a_failed_frame_rate_probe_is_not_a_guess(
+    node: ReplaceAudio, monkeypatch: pytest.MonkeyPatch, ffmpeg: str, tmp_path: Path, video_with_audio: Path
+) -> None:
+    audio = _sine(ffmpeg, tmp_path / "new.wav", 0.5)
+
+    def fail(_path: str) -> None:
+        msg = "ffprobe failed"
+        raise ValueError(msg)
+
+    monkeypatch.setattr("griptape_nodes_library.video.replace_audio.extract_video_metadata_structured", fail)
+
+    with pytest.raises(ValueError, match="ffprobe failed"):
+        _command(node, video_with_audio, [(audio, 24)], tmp_path / "out.mp4")
+    # Without a start frame the frame rate is not needed, so the failed probe is never reached.
+    assert _command(node, video_with_audio, [(audio, 0)], tmp_path / "out.mp4")
+
+
 def test_stretching_an_item_that_starts_after_the_video_is_refused(
     node: ReplaceAudio, ffmpeg: str, tmp_path: Path, video_with_audio: Path
 ) -> None:
@@ -355,7 +399,7 @@ def test_the_result_needs_the_video_length(
     node: ReplaceAudio, monkeypatch: pytest.MonkeyPatch, ffmpeg: str, tmp_path: Path, video_with_audio: Path
 ) -> None:
     audio = _sine(ffmpeg, tmp_path / "new.wav", 1.0)
-    monkeypatch.setattr("griptape_nodes_library.video.replace_audio.probe_audio_duration", lambda *_a, **_k: None)
+    monkeypatch.setattr("griptape_nodes_library.video.replace_audio.probe_format_duration", lambda *_a, **_k: None)
     monkeypatch.setattr(node, "_detect_video_properties", lambda *_a: (24.0, (64, 64), 0.0))
 
     with pytest.raises(ValueError, match="Could not read the video's length"):
@@ -415,6 +459,18 @@ def test_an_empty_audio_row_does_not_shift_the_start_frames() -> None:
     tracks = node._audio_tracks()
 
     assert [(audio.value, offset) for audio, offset in tracks] == [("/b.wav", 24)]
+
+
+def test_audio_items_and_start_frame_rows_that_differ_in_number_are_refused() -> None:
+    node = ReplaceAudio(name="Replace Audio")
+    node.set_parameter_value("audio", [AudioUrlArtifact("/a.wav"), AudioUrlArtifact("/b.wav")])
+    node.get_parameter_by_name("audio_offset").remove_last_child_parameter()  # type: ignore[union-attr]
+
+    with pytest.raises(ValueError, match="cannot be matched"):
+        node._audio_tracks()
+    errors = node._validate_custom_parameters()
+    assert errors is not None
+    assert "has 2 items but 'Start Frame' has 1 rows" in str(errors[0])
 
 
 def test_no_audio_item_fails_validation() -> None:

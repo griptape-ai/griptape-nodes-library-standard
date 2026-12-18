@@ -50,7 +50,13 @@ The new audio, as a list. Each item is an audio file or a video. Connect items o
 
 One row for each item in `audio`, added and removed with it. You cannot add, remove or reorder these rows on their own.
 
-The frame of the video at which the item starts, counted from 0 at the video's frame rate. Leave it empty or 0 to start with the video. It must be 0 or more. With `stretch_audio` off, a frame past the end of the video makes the item silent.
+The frame of the video at which the item starts, counted from 0 at the video's average frame rate. Leave it empty or 0 to start with the video. It must be 0 or more. With `stretch_audio` off, a frame past the end of the video makes the item silent.
+
+Frames are counted at one rate for the whole video. On variable-frame-rate footage, such as some phone clips, a start frame is only approximate. If the node cannot read the video's frame rate, it fails with "Could not read the video's frame rate" or ffprobe's own error, instead of guessing. The frame rate is only read when an item has a start frame above 0.
+
+If you connect a whole list to `audio`, instead of connecting items to its rows one at a time, the items have no `Start Frame` rows and all start with the video. To give items start frames, connect them to separate rows.
+
+If the two lists ever differ in length, for example in an old saved workflow, the node fails with a message saying so. Delete the audio items and add them again.
 
 ### stretch_audio
 

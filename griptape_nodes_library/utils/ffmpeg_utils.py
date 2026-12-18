@@ -675,3 +675,45 @@ def build_atempo_filter(speed: float) -> str:
         remaining /= ATEMPO_MIN_SPEED
     factors.append(remaining)
     return ",".join(f"atempo={factor}" for factor in factors)
+
+
+PROBE_TIMEOUT_SECONDS = 60
+
+
+def probe_format_duration(
+    ffprobe_path: str, input_path: str, *, timeout: float = PROBE_TIMEOUT_SECONDS
+) -> float | None:
+    """Return the length in seconds of a file or URL as its container reports it, or None when ffprobe cannot tell.
+
+    This is the whole file's length. A video's container can outlast its audio, so use
+    `probe_audio_track_duration` for the audio alone. None also covers an ffprobe that takes longer than `timeout`.
+    """
+    cmd = [ffprobe_path, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", input_path]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=timeout)  # noqa: S603
+        return float(result.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def probe_audio_track_duration(ffprobe_path: str, audio_url: str) -> float | None:
+    """Return the length in seconds of the first audio track, or None when ffprobe cannot tell.
+
+    A video's container can outlast its audio, so the track's own length comes first: its duration, else
+    the `DURATION` tag that webm and mkv keep it in. The container's length stands in only when the
+    track gives neither.
+    """
+    cmd = [
+        ffprobe_path,
+        *("-v", "error", "-select_streams", "a:0"),
+        *("-show_entries", "stream=duration,start_time:stream_tags=DURATION:format=duration"),
+        *("-of", "json"),
+        audio_url,
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=PROBE_TIMEOUT_SECONDS)  # noqa: S603
+        probed = json.loads(result.stdout)
+        track_seconds, _ = parse_stream_duration((probed.get("streams") or [{}])[0])
+        return track_seconds or float(probed["format"]["duration"])
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return None
