@@ -14,7 +14,7 @@ You want one node for Seedance 2.5: text-to-video, first and last frames, refere
 - Seedance does not accept video as base64. Local reference videos are uploaded to Griptape Cloud storage as a short-lived public link, which is deleted after the run.
 - Human likeness or voice references must go through [Seedance Human Reference Asset](SeedanceHumanReferenceAsset.md). Its own customer-account toggle must match this node's **API Key Provider** setting -- a reference built for one account and used on the other stops the run with an error. Real-person (LivenessFace) references exist only on the customer account.
 - Each Draft and Final step is billed separately.
-- Reference limits: up to 30 images, 10 videos and 10 audio clips. Each video and audio clip must be 2 to 30 seconds, and 30 seconds in total. The run stops with a message if you connect more than the counts.
+- Reference limits: up to 30 images, 10 videos and 10 audio clips, or 10, 5 and 5 with Seedance 2.5 Flash. Each video and audio clip must be 2 to 30 seconds, and 30 seconds in total. The run stops with a message if you connect more than the counts. The reference lists still accept up to the Seedance 2.5 counts when Flash is selected, so the limit is only checked when the node runs.
 
 ## Tasks
 
@@ -30,11 +30,24 @@ For Video Editing and Video Extension the prompt must say what to do. Editing ne
 
 ## Parameters
 
+### model_id
+
+| Model | Resolution | Reference limits (images / videos / audio) | Modes |
+|-------|------------|--------------------------------------------|-------|
+| Seedance 2.5 (default) | 480p, 720p, 1080p, 4k | 30 / 10 / 10 | Normal, Draft, Final |
+| Seedance 2.5 Flash | 480p, 720p | 10 / 5 / 5 | Normal only |
+
+Seedance 2.5 Flash is faster and cheaper. Task types, ratios, durations and audio generation are the same for both models. Switching to Flash resets `resolution` to 720p if it was 1080p or 4k, and `mode` to Normal if it was Draft or Final. The change is logged.
+
+If a value that the selected model does not offer arrives over a connection, such as a `4k` resolution sent to Flash, the node uses the first available choice instead and logs a warning saying so.
+
 ### mode
 
 - Normal renders the video in one step at `resolution`.
 - Draft renders a 480p preview.
 - Final renders a 1080p or 4k video from a finished Draft.
+
+Seedance 2.5 Flash supports Normal only.
 
 Run a Final with the same organization and compatible credentials as the Draft. A Draft ID expires after 14 days. `draft_task_id_output` is filled in when a Draft finishes.
 
@@ -44,7 +57,7 @@ Final mode only. Paste the `draft_task_id_output` of a finished Draft run, not i
 
 ### resolution and final_resolution
 
-`resolution` applies in Normal mode, `final_resolution` in Final mode. 1080p and 4k output are 10-bit H.265/HEVC, which some players cannot open. Try VLC or mpv.
+`resolution` applies in Normal mode, `final_resolution` in Final mode. Seedance 2.5 Flash offers 480p and 720p only. 1080p and 4k output are 10-bit H.265/HEVC, which some players cannot open. Try VLC or mpv.
 
 ### Reference inputs
 
