@@ -1,5 +1,4 @@
 import asyncio
-import subprocess
 import tempfile
 import uuid
 from pathlib import Path
@@ -21,7 +20,12 @@ from griptape_nodes_library.media import (
     resolve_media_location,
     validate_url,
 )
-from griptape_nodes_library.utils.ffmpeg_utils import get_ffmpeg_path, get_ffprobe_path, run_ffmpeg_cmd
+from griptape_nodes_library.utils.ffmpeg_utils import (
+    get_ffmpeg_path,
+    get_ffprobe_path,
+    probe_format_duration,
+    run_ffmpeg_cmd,
+)
 
 # The editor widget reads and writes these directly. An end time of 0 means the end of the clip.
 TRIM_PARAMETERS = ["start_time", "end_time"]
@@ -46,16 +50,6 @@ def build_audio_trim_cmd(
     if end_sec > 0:
         cmd += ["-to", f"{end_sec:.3f}"]
     return [*cmd, "-vn", output_path]
-
-
-def probe_audio_duration(ffprobe_path: str, input_path: str, *, timeout: float = 60) -> float | None:
-    """Return the clip length in seconds, or None when ffprobe cannot tell or takes longer than timeout."""
-    cmd = [ffprobe_path, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", input_path]
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=timeout)  # noqa: S603
-        return float(result.stdout.strip())
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
 
 
 class TrimAudio(SuccessFailureNode):
@@ -165,7 +159,7 @@ class TrimAudio(SuccessFailureNode):
         # A static-server URL for a file on this machine resolves to its local path. Anything else is remote.
         if not Path(location).is_absolute():
             return False
-        duration = probe_audio_duration(get_ffprobe_path(), location, timeout=PUSH_PROBE_TIMEOUT_SECONDS)
+        duration = probe_format_duration(get_ffprobe_path(), location, timeout=PUSH_PROBE_TIMEOUT_SECONDS)
         return duration is not None and duration > MAX_WAVEFORM_SECONDS
 
     def _resolve_audio_url(self, raw: str) -> str:
@@ -225,7 +219,7 @@ class TrimAudio(SuccessFailureNode):
         return suffix or DEFAULT_OUTPUT_EXTENSION
 
     def _process(self, input_path: str, start_sec: float, end_sec: float) -> None:
-        duration = probe_audio_duration(get_ffprobe_path(), input_path)
+        duration = probe_format_duration(get_ffprobe_path(), input_path)
         if duration is not None and start_sec >= duration:
             msg = (
                 f"'Start Time' is {start_sec:g}s, but the audio is only {duration:.3f}s long. "

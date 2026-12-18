@@ -327,8 +327,8 @@ def _duration_tag_seconds(tags: dict) -> float | None:
     return None
 
 
-def _parse_stream_duration(video_stream: dict) -> tuple[float | None, bool]:
-    """Return the video stream's own positive duration in seconds (or None), and whether it came from a tag.
+def parse_stream_duration(video_stream: dict) -> tuple[float | None, bool]:
+    """Return a stream's own positive duration in seconds (or None), and whether it came from a tag.
 
     Read from the stream's `duration`, else from a `DURATION` tag, which is where Matroska keeps it. Some
     muxers write the stream's end timestamp there, so the stream's start time is taken off it.
@@ -374,7 +374,7 @@ def _calculate_aspect_ratio_string(width: int, height: int) -> str:
 def _parse_file_details(video_stream: dict, fmt: dict) -> FileDetails:
     stream_duration = _safe_float(video_stream.get("duration"))
     format_duration = _safe_float(fmt.get("duration"))
-    own_duration, duration_from_tag = _parse_stream_duration(video_stream)
+    own_duration, duration_from_tag = parse_stream_duration(video_stream)
     return FileDetails(
         codec_name=video_stream["codec_name"],
         codec_type=video_stream["codec_type"],
@@ -656,3 +656,64 @@ def is_quarter_turned(video_stream: dict[str, Any]) -> bool:
     way round. Only quarter turns swap the two; 180 leaves the orientation alone.
     """
     return display_rotation(video_stream) in _SIDEWAYS_ROTATIONS
+
+
+# One atempo filter only accepts factors in this range, so larger changes are chained.
+ATEMPO_MIN_SPEED = 0.5
+ATEMPO_MAX_SPEED = 2.0
+
+
+def build_atempo_filter(speed: float) -> str:
+    """Chain atempo filters, each within 0.5 to 2.0, whose product is the requested speed."""
+    factors = []
+    remaining = speed
+    while remaining > ATEMPO_MAX_SPEED:
+        factors.append(ATEMPO_MAX_SPEED)
+        remaining /= ATEMPO_MAX_SPEED
+    while remaining < ATEMPO_MIN_SPEED:
+        factors.append(ATEMPO_MIN_SPEED)
+        remaining /= ATEMPO_MIN_SPEED
+    factors.append(remaining)
+    return ",".join(f"atempo={factor}" for factor in factors)
+
+
+PROBE_TIMEOUT_SECONDS = 60
+
+
+def probe_format_duration(
+    ffprobe_path: str, input_path: str, *, timeout: float = PROBE_TIMEOUT_SECONDS
+) -> float | None:
+    """Return the length in seconds of a file or URL as its container reports it, or None when ffprobe cannot tell.
+
+    This is the whole file's length. A video's container can outlast its audio, so use
+    `probe_audio_track_duration` for the audio alone. None also covers an ffprobe that takes longer than `timeout`.
+    """
+    cmd = [ffprobe_path, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", input_path]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=timeout)  # noqa: S603
+        return float(result.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def probe_audio_track_duration(ffprobe_path: str, audio_url: str) -> float | None:
+    """Return the length in seconds of the first audio track, or None when ffprobe cannot tell.
+
+    A video's container can outlast its audio, so the track's own length comes first: its duration, else
+    the `DURATION` tag that webm and mkv keep it in. The container's length stands in only when the
+    track gives neither.
+    """
+    cmd = [
+        ffprobe_path,
+        *("-v", "error", "-select_streams", "a:0"),
+        *("-show_entries", "stream=duration,start_time:stream_tags=DURATION:format=duration"),
+        *("-of", "json"),
+        audio_url,
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=PROBE_TIMEOUT_SECONDS)  # noqa: S603
+        probed = json.loads(result.stdout)
+        track_seconds, _ = parse_stream_duration((probed.get("streams") or [{}])[0])
+        return track_seconds or float(probed["format"]["duration"])
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return None

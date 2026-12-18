@@ -3974,6 +3974,23 @@
       }
     },
     {
+      "class_name": "ReplaceAudio",
+      "file_path": "griptape_nodes_library/video/replace_audio.py",
+      "metadata": {
+        "category": "video",
+        "description": "Replace a video's audio track with one or more audio files, or the audio of other videos, layered at start frames you choose. The picture is unchanged and the result keeps the video's length",
+        "display_name": "Replace Audio",
+        "icon": "volume-2",
+        "group": "edit",
+        "tags": [
+          "video",
+          "audio",
+          "soundtrack",
+          "ffmpeg"
+        ]
+      }
+    },
+    {
       "class_name": "VideoCapture",
       "file_path": "griptape_nodes_library/video/video_capture.py",
       "metadata": {

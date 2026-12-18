@@ -171,7 +171,7 @@ def test_a_stream_without_a_duration_or_tags_has_no_stream_duration() -> None:
 
 
 def test_the_stream_duration_reader_ignores_tags_that_are_not_a_dict() -> None:
-    assert ffmpeg_utils._parse_stream_duration({"tags": "not a dict"}) == (None, False)
+    assert ffmpeg_utils.parse_stream_duration({"tags": "not a dict"}) == (None, False)
 
 
 def test_the_merged_duration_keeps_its_meaning() -> None:
