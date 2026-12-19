@@ -21,14 +21,13 @@ From -1.0 (left) to 1.0 (right), with 0 as center. Panning lowers the opposite c
 
 ### output_format
 
-Picks the audio codec. Only `mp3` and `wav` set a codec explicitly.
-
-> [!WARNING]
-> The mix is built in a temporary `.mp3` file, so `flac`, `aac` and `ogg` do not appear to produce those formats. The saved file name comes from `output_file`, not from this setting.
+Sets the file format and encoder: MP3, WAV (16-bit PCM), FLAC, AAC (ADTS) or Ogg (Vorbis). Changing the format updates the extension on the output filename.
 
 ### quality
 
-Sets the bitrate: `low` is 128 kbps, `medium` 192 kbps and `high` 320 kbps. `lossless` sets no bitrate. It has no practical effect on `wav`.
+For MP3 and AAC, `low`, `medium` and `high` target 128, 192 and 320 kbps. Ogg uses Vorbis quality levels 4, 6 and 9 instead. WAV and FLAC do not use a bitrate preset.
+
+For lossless encoding, choose WAV or FLAC. If an older workflow requests `lossless` with MP3, AAC or Ogg, change the format or choose a quality preset before running it.
 
 ### output_file
 
