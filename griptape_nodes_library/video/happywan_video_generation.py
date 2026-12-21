@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, ClassVar
+from typing import Any
 
 from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
 from griptape.artifacts.audio_url_artifact import AudioUrlArtifact
@@ -32,12 +32,11 @@ HAPPYWAN_MODEL_ID = "happywan"
 HAPPYWAN_PRIME_MODEL_ID = "happywan-prime"
 MODEL_OPTIONS = [HAPPYWAN_MODEL_ID, HAPPYWAN_PRIME_MODEL_ID]
 
-# Per the HappyWan API reference, reference media is capped per kind, plus a combined
-# total across all three kinds.
+# Per the HappyWan API reference, reference media is capped per kind. The caps sum to the
+# API's combined 70-item limit, so they enforce it too.
 MAX_REFERENCE_IMAGES = 50
 MAX_REFERENCE_VIDEOS = 10
 MAX_REFERENCE_AUDIO = 10
-MAX_TOTAL_REFERENCE_ASSETS = 70
 
 PROMPT_MAX_LENGTH = 25_000
 
@@ -184,8 +183,6 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
         - was_successful (bool): Whether the generation succeeded
         - result_details (str): Details about the generation result or any errors
     """
-
-    REFERENCE_ASSET_PARAMETERS: ClassVar[tuple[str, ...]] = REFERENCE_PARAMETERS
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -611,15 +608,14 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
             msg = f"Unknown task type {task_type!r}. Supported task types: {supported}."
             raise ValueError(msg)
 
-        if task_type == ReferenceTaskType.AUTO:
-            if has_references:
-                msg = (
-                    "'Task Type' is auto, but reference image/video/audio inputs are connected. auto is only "
-                    "for a text-only prompt or a first/last-frame request -- switch 'Task Type' to reference, "
-                    "edit, or extend, or clear the reference inputs."
-                )
-                raise ValueError(msg)
-        else:
+        if has_frames and has_references:
+            msg = (
+                "'First Frame'/'Last Frame' can't be combined with reference images, videos, or audio. "
+                "Clear the frame inputs or the reference inputs."
+            )
+            raise ValueError(msg)
+
+        if task_type != ReferenceTaskType.AUTO:
             if has_frames:
                 msg = (
                     f"'First Frame'/'Last Frame' inputs are only used when 'Task Type' is "
@@ -637,6 +633,14 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
                 msg = (
                     f"The {task_type} task type requires at least one reference video -- the video to "
                     f"{task_type}. Connect a video to 'Reference Videos', or switch 'Task Type'."
+                )
+                raise ValueError(msg)
+            if task_type in REFERENCE_VIDEO_REQUIRED_TASKS and (
+                params.get(REFERENCE_IMAGES_PARAMETER) or params.get(REFERENCE_AUDIO_PARAMETER)
+            ):
+                msg = (
+                    f"The {task_type} task type only takes reference videos. Clear 'Reference Images' and "
+                    f"'Reference Audio', or switch 'Task Type' to {ReferenceTaskType.REFERENCE}."
                 )
                 raise ValueError(msg)
 
@@ -663,12 +667,7 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
         self._validate_ratio_and_duration(params, task_type=task_type, is_4k=is_4k)
 
     def _validate_reference_counts(self, params: dict[str, Any]) -> None:
-        """Raise if any reference list exceeds the API's per-kind limit.
-
-        The per-kind caps (50 images, 10 videos, 10 audio) already sum to the API's combined
-        70-item cap, so satisfying all three also satisfies the total -- there is no separate
-        total check. ``test_reference_caps_sum_to_the_combined_total`` pins that invariant.
-        """
+        """Raise if any reference list exceeds the API's per-kind limit."""
         caps = {
             REFERENCE_IMAGES_PARAMETER: (MAX_REFERENCE_IMAGES, "reference images"),
             REFERENCE_VIDEOS_PARAMETER: (MAX_REFERENCE_VIDEOS, "reference videos"),
@@ -723,14 +722,24 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
         self._validate_parameters(params)
 
         media: list[dict[str, str]] = []
-        await self._append_media(media, params["first_frame"], kind="image", media_type="first_frame")
-        await self._append_media(media, params["last_frame"], kind="image", media_type="last_frame")
-        for reference_image in params[REFERENCE_IMAGES_PARAMETER]:
-            await self._append_media(media, reference_image, kind="image", media_type="reference_image")
-        for reference_video in params[REFERENCE_VIDEOS_PARAMETER]:
-            await self._append_media(media, reference_video, kind="video", media_type="reference_video")
-        for reference_audio in params[REFERENCE_AUDIO_PARAMETER]:
-            await self._append_media(media, reference_audio, kind="audio", media_type="reference_audio")
+        await self._append_media(
+            media, params["first_frame"], kind="image", media_type="first_frame", label="'First Frame'"
+        )
+        await self._append_media(
+            media, params["last_frame"], kind="image", media_type="last_frame", label="'Last Frame'"
+        )
+        for i, reference_image in enumerate(params[REFERENCE_IMAGES_PARAMETER], start=1):
+            await self._append_media(
+                media, reference_image, kind="image", media_type="reference_image", label=f"'Reference Images' item {i}"
+            )
+        for i, reference_video in enumerate(params[REFERENCE_VIDEOS_PARAMETER], start=1):
+            await self._append_media(
+                media, reference_video, kind="video", media_type="reference_video", label=f"'Reference Videos' item {i}"
+            )
+        for i, reference_audio in enumerate(params[REFERENCE_AUDIO_PARAMETER], start=1):
+            await self._append_media(
+                media, reference_audio, kind="audio", media_type="reference_audio", label=f"'Reference Audio' item {i}"
+            )
 
         input_dict: dict[str, Any] = {}
         if params["prompt"].strip():
@@ -757,12 +766,16 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
             "parameters": parameters,
         }
 
-    async def _append_media(self, media: list[dict[str, str]], value: Any, *, kind: MediaKind, media_type: str) -> None:
+    async def _append_media(
+        self, media: list[dict[str, str]], value: Any, *, kind: MediaKind, media_type: str, label: str
+    ) -> None:
         if not value:
             return
         url = await prepare_media_data_uri(value, kind=kind, node_name=self.name)
-        if url:
-            media.append({"type": media_type, "url": url})
+        if not url:
+            msg = f"{label} could not be loaded. Check that the file exists and is a supported {kind}."
+            raise ValueError(msg)
+        media.append({"type": media_type, "url": url})
 
     async def _parse_result(self, result_json: dict[str, Any], generation_id: str) -> None:
         status = self._extract_status(result_json) or STATUS_UNKNOWN

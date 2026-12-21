@@ -19,7 +19,6 @@ from griptape_nodes_library.video.happywan_video_generation import (
     MAX_REFERENCE_AUDIO,
     MAX_REFERENCE_IMAGES,
     MAX_REFERENCE_VIDEOS,
-    MAX_TOTAL_REFERENCE_ASSETS,
     MIN_DURATION,
     PROMPT_MAX_LENGTH,
     RATIO_CHOICES_4K_ONLY,
@@ -251,12 +250,37 @@ async def test_prompt_only_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_auto_rejects_reference_media(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_auto_accepts_reference_media(monkeypatch: pytest.MonkeyPatch) -> None:
     _mock_prepare_media(monkeypatch)
     node = HappyWanVideoGeneration(name="HappyWan")
     node.set_parameter_value("prompt", "a cat")
     _set_parameter_list_values(node, "reference_images", [ImageUrlArtifact("https://example.com/a.png")])
-    with pytest.raises(ValueError, match="auto"):
+    payload = await node._build_payload()
+    assert payload["parameters"]["reference_task_type"] == ReferenceTaskType.AUTO
+    assert payload["input"]["media"] == [{"type": "reference_image", "url": "data:image/png;base64,aGk="}]
+
+
+@pytest.mark.asyncio
+async def test_frames_and_references_are_exclusive(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_prepare_media(monkeypatch)
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "a cat")
+    node.set_parameter_value("first_frame", ImageUrlArtifact("https://example.com/a.png"))
+    _set_parameter_list_values(node, "reference_images", [ImageUrlArtifact("https://example.com/b.png")])
+    with pytest.raises(ValueError, match="can't be combined"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_unloadable_media_raises_instead_of_being_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake(value, *, kind, node_name=None, fallback_mime=None):  # noqa: ARG001
+        return None
+
+    monkeypatch.setattr(happywan_video_generation, "prepare_media_data_uri", mock.AsyncMock(side_effect=fake))
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "a cat")
+    node.set_parameter_value("first_frame", ImageUrlArtifact("https://example.com/missing.png"))
+    with pytest.raises(ValueError, match="'First Frame' could not be loaded"):
         await node._build_payload()
 
 
@@ -277,8 +301,7 @@ async def test_reference_task_rejects_frame_inputs(monkeypatch: pytest.MonkeyPat
     node.set_parameter_value("prompt", "a cat")
     node.set_parameter_value("first_frame", ImageUrlArtifact("https://example.com/a.png"))
     node.set_parameter_value("task_type", ReferenceTaskType.REFERENCE)
-    _set_parameter_list_values(node, "reference_images", [ImageUrlArtifact("https://example.com/b.png")])
-    with pytest.raises(ValueError, match="First Frame"):
+    with pytest.raises(ValueError, match="only used when 'Task Type' is auto"):
         await node._build_payload()
 
 
@@ -301,6 +324,18 @@ async def test_extend_requires_a_reference_video(monkeypatch: pytest.MonkeyPatch
     node.set_parameter_value("task_type", ReferenceTaskType.EXTEND)
     _set_parameter_list_values(node, "reference_images", [ImageUrlArtifact("https://example.com/a.png")])
     with pytest.raises(ValueError, match="requires at least one reference video"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_edit_takes_only_reference_videos(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_prepare_media(monkeypatch)
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "edit it")
+    node.set_parameter_value("task_type", ReferenceTaskType.EDIT)
+    _set_parameter_list_values(node, "reference_videos", [VideoUrlArtifact("https://example.com/a.mp4")])
+    _set_parameter_list_values(node, "reference_images", [ImageUrlArtifact("https://example.com/b.png")])
+    with pytest.raises(ValueError, match="only takes reference videos"):
         await node._build_payload()
 
 
@@ -344,10 +379,6 @@ def test_reference_audio_over_cap_is_rejected() -> None:
     ]
     with pytest.raises(ValueError, match="reference audio"):
         node._validate_parameters(params)
-
-
-def test_reference_caps_sum_to_the_combined_total() -> None:
-    assert MAX_REFERENCE_IMAGES + MAX_REFERENCE_VIDEOS + MAX_REFERENCE_AUDIO == MAX_TOTAL_REFERENCE_ASSETS
 
 
 # --- Ratio / duration value validation (can arrive over a connection) --------------------------
