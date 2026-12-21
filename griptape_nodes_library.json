@@ -3630,6 +3630,33 @@
       }
     },
     {
+      "class_name": "HappyWanVideoGeneration",
+      "file_path": "griptape_nodes_library/video/happywan_video_generation.py",
+      "metadata": {
+        "category": "video",
+        "description": "Generate video via HappyWan through Griptape Cloud model proxy",
+        "display_name": "HappyWan Video Generation",
+        "icon": "Sparkles",
+        "group": "create",
+        "tags": [
+          "video",
+          "generation",
+          "ai",
+          "api",
+          "happywan"
+        ],
+        "declarations": [
+          {
+            "type": "model_usage",
+            "model_ids": [
+              "gtc_happywan",
+              "gtc_happywan_prime"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "class_name": "SplitVideo",
       "file_path": "griptape_nodes_library/video/split_video.py",
       "metadata": {
