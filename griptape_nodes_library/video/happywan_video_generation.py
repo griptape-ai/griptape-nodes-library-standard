@@ -83,9 +83,9 @@ STATUS_UNKNOWN = "UNKNOWN"
 class ReferenceTaskType:
     """The ``reference_task_type`` values the HappyWan API accepts.
 
-    ``auto`` is the only value the API permits for a text-to-video request (no media) or an
-    image-to-video request (first_frame/last_frame only, no reference media); the other three
-    task types all require at least one reference image, video, or audio input.
+    ``auto`` infers the task from the media and is the only value the API permits for a text-only
+    or first/last-frame request. ``reference`` needs at least one reference input; ``edit`` and
+    ``extend`` take only reference videos and need at least one.
     """
 
     AUTO = "auto"
@@ -149,11 +149,11 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
     HappyWan Prime adds 4K resolution (with an HDR option and two 4K-only aspect ratios); HappyWan
     is capped at 1080P.
 
-    The ``task_type`` parameter is the API's ``reference_task_type``: ``auto`` covers a text-only
-    prompt or a first/last-frame request, while ``reference``, ``edit``, and ``extend`` each need at
-    least one reference image, video, or audio input, and ``edit``/``extend`` specifically need a
-    reference video -- the asset being edited or extended. ``edit`` also locks ``ratio`` to adaptive
-    and ``duration`` to -1 (intelligent mode), and ``extend`` locks ``ratio`` to adaptive.
+    The ``task_type`` parameter is the API's ``reference_task_type``: ``auto`` infers the task from
+    the inputs (text only, first/last frame, or references). ``reference`` needs at least one
+    reference image, video, or audio input; ``edit`` and ``extend`` take only reference videos and
+    need at least one. Frames can't be combined with references. ``edit`` also locks ``ratio`` to
+    adaptive and ``duration`` to -1 (intelligent mode), and ``extend`` locks ``ratio`` to adaptive.
 
     Documentation: https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference
 
@@ -223,9 +223,10 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
                 name="task_type",
                 default_value=ReferenceTaskType.AUTO,
                 tooltip=(
-                    "auto covers a text-only prompt or a first/last-frame request. reference, edit, and "
-                    "extend each require at least one reference image, video, or audio input; edit and "
-                    "extend specifically require a reference video to edit or extend."
+                    "auto infers the task from the inputs: text only, first/last frame, or references. "
+                    "reference requires at least one reference image, video, or audio input; edit and "
+                    "extend take only reference videos and require at least one. Frames can't be "
+                    "combined with references."
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 ui_options={"display_name": "Task Type"},
@@ -237,7 +238,7 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
             ParameterImage(
                 name="first_frame",
                 default_value=None,
-                tooltip="Optional first frame image",
+                tooltip="Optional first frame image. Can't be combined with reference inputs.",
                 allowed_modes={ParameterMode.INPUT},
                 hide_property=True,
                 ui_options={"display_name": "First Frame"},
@@ -247,7 +248,7 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
             ParameterImage(
                 name="last_frame",
                 default_value=None,
-                tooltip="Optional last frame image",
+                tooltip="Optional last frame image. Can't be combined with reference inputs.",
                 allowed_modes={ParameterMode.INPUT},
                 hide_property=True,
                 ui_options={"display_name": "Last Frame"},
