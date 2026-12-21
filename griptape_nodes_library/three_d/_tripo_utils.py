@@ -527,17 +527,19 @@ _SWITCHES: tuple[tuple[str, str, TripoCapability, str], ...] = (
     ("auto_size", "Auto Size", TripoCapability.AUTO_SIZE, "Scale the model to its real-world size in meters."),
 )
 
-# Empty means random. Keep the model seed and change the texture seed to re-texture the same mesh.
+# -1 means random. It cannot be left empty: ParameterInt turns a cleared field into 0, which would
+# then be sent as a real seed. Keep the model seed and change the texture seed to re-texture the same mesh.
+RANDOM_SEED = -1
 _SEEDS: tuple[tuple[str, str, str], ...] = (
     (
         "model_seed",
         "Model Seed",
-        "Seed for the shape. Leave empty for random. The same seed and input give the same mesh.",
+        "Seed for the shape. -1 for random. The same seed and input give the same mesh.",
     ),
     (
         "texture_seed",
         "Texture Seed",
-        "Seed for the texture. Leave empty for random. Keep Model Seed fixed to re-texture the same mesh.",
+        "Seed for the texture. -1 for random. Keep Model Seed fixed to re-texture the same mesh.",
     ),
 )
 
@@ -582,7 +584,7 @@ def _add_generation_options(node: GriptapeProxyNode, endpoint: TripoEndpoint, *,
                     in_group(
                         ParameterInt(
                             name=name,
-                            default_value=None,
+                            default_value=RANDOM_SEED,
                             tooltip=tooltip,
                             allow_output=False,
                             hide=True,
@@ -631,6 +633,30 @@ def update_texture_visibility(node: GriptapeProxyNode, endpoint: TripoEndpoint, 
         )
 
 
+DEFAULT_TEXTURE_QUALITY = "standard"
+DEFAULT_TEXTURE_ALIGNMENT = "original_image"
+
+
+def add_texture_fields(
+    node: GriptapeProxyNode, endpoint: TripoEndpoint, model_version: str, payload: dict[str, Any]
+) -> None:
+    """Add ``texture``, ``pbr``, ``texture_quality`` and ``texture_alignment`` where the version has them.
+
+    Tripo forces texture on whenever pbr is on, so pbr goes out off with texture. Quality and
+    alignment only apply to a texture, so they are left out without one. This is the request side
+    of ``update_texture_visibility``: both read ``_is_textured``.
+    """
+    textured = _is_textured(node, endpoint, model_version)
+    if supports(endpoint, model_version, TripoCapability.TEXTURE):
+        payload["texture"] = textured
+        payload["pbr"] = textured and bool(node.get_parameter_value("pbr"))
+    if not textured:
+        return
+    payload["texture_quality"] = node.get_parameter_value("texture_quality") or DEFAULT_TEXTURE_QUALITY
+    if supports(endpoint, model_version, TripoCapability.TEXTURE_ALIGNMENT):
+        payload["texture_alignment"] = node.get_parameter_value("texture_alignment") or DEFAULT_TEXTURE_ALIGNMENT
+
+
 def update_generation_option_visibility(node: GriptapeProxyNode, endpoint: TripoEndpoint, model_version: str) -> None:
     textured = _is_textured(node, endpoint, model_version)
     options = [(name, capability) for name, _, capability, _ in _SWITCHES]
@@ -667,7 +693,7 @@ def add_generation_option_fields(
     if supports(endpoint, model_version, TripoCapability.SEED):
         for name, _, _ in _SEEDS:
             seed = node.get_parameter_value(name)
-            if name not in skipped and seed is not None:
+            if name not in skipped and seed is not None and seed != RANDOM_SEED:
                 payload[name] = int(seed)
 
     if payload.get("generate_parts"):

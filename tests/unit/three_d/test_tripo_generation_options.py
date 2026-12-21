@@ -172,6 +172,28 @@ async def test_seeds_are_sent_when_set_including_zero(endpoint: TripoEndpoint) -
     assert payload["texture_seed"] == 1234
 
 
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_the_seeds_default_to_random(endpoint: TripoEndpoint) -> None:
+    node = _node(endpoint)
+
+    assert node.get_parameter_value("model_seed") == -1
+    assert node.get_parameter_value("texture_seed") == -1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+async def test_minus_one_is_random_even_after_a_seed_was_set(endpoint: TripoEndpoint) -> None:
+    """ParameterInt turns a cleared field into 0, so random has to be a value the field keeps."""
+    node = _node(endpoint, model_seed=42, texture_seed=7)
+    node.set_parameter_value("model_seed", -1)
+    node.set_parameter_value("texture_seed", -1)
+
+    payload = await node._build_payload()
+
+    assert "model_seed" not in payload
+    assert "texture_seed" not in payload
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ENDPOINTS)
 async def test_one_seed_can_be_set_without_the_other(endpoint: TripoEndpoint) -> None:

@@ -83,7 +83,7 @@ Scales the model to its real-world size in meters, for game engines and AR. Off 
 
 ### model_seed and texture_seed
 
-Leave them empty for a random result. The same `model_seed` and input give the same mesh. Keep `model_seed` fixed and change `texture_seed` to re-texture the same mesh.
+Leave them at -1 for a random result. The same `model_seed` and input give the same mesh. Keep `model_seed` fixed and change `texture_seed` to re-texture the same mesh.
 
 ### output_file
 

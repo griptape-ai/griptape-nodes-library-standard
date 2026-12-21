@@ -17,6 +17,8 @@ from griptape_nodes_library.media import prepare_media_data_uri
 from griptape_nodes_library.proxy import GriptapeProxyNode
 from griptape_nodes_library.three_d._tripo_utils import (
     DEFAULT_MODEL_VERSION,
+    DEFAULT_TEXTURE_ALIGNMENT,
+    DEFAULT_TEXTURE_QUALITY,
     GEOMETRY_GROUP,
     TEXTURE_GROUP,
     TripoCapability,
@@ -27,6 +29,7 @@ from griptape_nodes_library.three_d._tripo_utils import (
     add_mesh_topology_parameters,
     add_model_version_parameter,
     add_option_groups,
+    add_texture_fields,
     add_texture_option_parameters,
     in_group,
     parse_tripo_task_result,
@@ -45,13 +48,11 @@ TRIPO_MODEL_ID = "tripo-image-to-3d"
 TRIPO_ENDPOINT = TripoEndpoint.IMAGE
 
 TEXTURE_QUALITY_OPTIONS = ["standard", "detailed"]
-DEFAULT_TEXTURE_QUALITY = "standard"
 
 GEOMETRY_QUALITY_OPTIONS = ["standard", "detailed"]
 DEFAULT_GEOMETRY_QUALITY = "standard"
 
 TEXTURE_ALIGNMENT_OPTIONS = ["original_image", "geometry"]
-DEFAULT_TEXTURE_ALIGNMENT = "original_image"
 
 
 class TripoImageTo3DGeneration(GriptapeProxyNode):
@@ -271,19 +272,7 @@ class TripoImageTo3DGeneration(GriptapeProxyNode):
             "enable_image_autofix": bool(self.get_parameter_value("enable_image_autofix")),
         }
 
-        # Tripo forces texture on when pbr is on, so pbr goes out off with texture. The options that
-        # only apply to a texture are not sent without one.
-        textured = supports(TRIPO_ENDPOINT, model_version, TripoCapability.TEXTURE) and bool(
-            self.get_parameter_value("texture")
-        )
-        if supports(TRIPO_ENDPOINT, model_version, TripoCapability.TEXTURE):
-            payload["texture"] = textured
-            payload["pbr"] = textured and bool(self.get_parameter_value("pbr"))
-            if textured:
-                payload["texture_quality"] = self.get_parameter_value("texture_quality") or DEFAULT_TEXTURE_QUALITY
-
-        if textured and supports(TRIPO_ENDPOINT, model_version, TripoCapability.TEXTURE_ALIGNMENT):
-            payload["texture_alignment"] = self.get_parameter_value("texture_alignment") or DEFAULT_TEXTURE_ALIGNMENT
+        add_texture_fields(self, TRIPO_ENDPOINT, model_version, payload)
 
         if supports(TRIPO_ENDPOINT, model_version, TripoCapability.GEOMETRY_QUALITY):
             payload["geometry_quality"] = self.get_parameter_value("geometry_quality") or DEFAULT_GEOMETRY_QUALITY
