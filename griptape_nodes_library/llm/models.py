@@ -178,12 +178,22 @@ def build_model(config: ModelConfig) -> Model:
             raise ValueError(msg)
 
 
+def _anthropic_base_url(base_url: str | None) -> str | None:
+    if not base_url:
+        return None
+    trimmed = base_url.rstrip("/")
+    # The SDK appends /v1 itself, so a base_url ending in /v1 would POST to /v1/v1/messages and 404.
+    if trimmed.endswith("/v1"):
+        trimmed = trimmed[: -len("/v1")]
+    return trimmed or None
+
+
 def _anthropic_model(config: ModelConfig) -> Model:
     from anthropic import AsyncAnthropic
     from pydantic_ai.models.anthropic import AnthropicModel
     from pydantic_ai.providers.anthropic import AnthropicProvider
 
-    client_kwargs: dict[str, Any] = {"api_key": _require_key(config), "base_url": config.base_url}
+    client_kwargs: dict[str, Any] = {"api_key": _require_key(config), "base_url": _anthropic_base_url(config.base_url)}
     if config.max_retries is not None:
         client_kwargs["max_retries"] = config.max_retries
     provider = AnthropicProvider(anthropic_client=AsyncAnthropic(**client_kwargs))

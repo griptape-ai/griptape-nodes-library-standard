@@ -98,15 +98,34 @@ class TestModelConfig:
         assert models.resolve_api_key(restored) == "from-secret"
 
     @pytest.mark.parametrize(
-        ("provider_type", "base_url", "expected_provider", "expected_model"),
+        ("provider_type", "base_url", "expected_provider", "expected_model", "expected_url"),
         [
-            ("anthropic", "https://api.anthropic.com", ModelProvider.ANTHROPIC, AnthropicModel),
-            ("ollama", "http://localhost:11434/v1", ModelProvider.OLLAMA, OpenAIChatModel),
-            ("custom", "http://x/v1", ModelProvider.OPENAI_COMPATIBLE, OpenAIChatModel),
+            (
+                "anthropic",
+                "https://api.anthropic.com",
+                ModelProvider.ANTHROPIC,
+                AnthropicModel,
+                "https://api.anthropic.com",
+            ),
+            (
+                "anthropic",
+                "https://api.anthropic.com/v1",
+                ModelProvider.ANTHROPIC,
+                AnthropicModel,
+                "https://api.anthropic.com",
+            ),
+            (
+                "ollama",
+                "http://localhost:11434/v1",
+                ModelProvider.OLLAMA,
+                OpenAIChatModel,
+                "http://localhost:11434/v1",
+            ),
+            ("custom", "http://x/v1", ModelProvider.OPENAI_COMPATIBLE, OpenAIChatModel, "http://x/v1"),
         ],
     )
     def test_engine_provider_builds_native_model(
-        self, monkeypatch, provider_type, base_url, expected_provider, expected_model
+        self, monkeypatch, provider_type, base_url, expected_provider, expected_model, expected_url
     ) -> None:
         provider = ProviderConfig(
             name="p", type=provider_type, model="m", base_url=base_url, api_key_secret_name="P_KEY"
@@ -114,9 +133,12 @@ class TestModelConfig:
         monkeypatch.setattr(models, "_secret", lambda name: "k" if name == "P_KEY" else None)
 
         config = model_config_for_engine_provider(provider, "m")
+        model = models.build_model(config)
 
         assert config.provider == expected_provider
-        assert isinstance(models.build_model(config), expected_model)
+        assert isinstance(model, expected_model)
+        # The OpenAI client stores a trailing slash on base_url and the Anthropic one does not.
+        assert str(model.client.base_url).rstrip("/") == expected_url
 
 
 class TestCloudSamplingSettings:
