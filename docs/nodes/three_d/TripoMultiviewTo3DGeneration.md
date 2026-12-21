@@ -30,6 +30,8 @@ Optional views. You need at least two in total, counting the front. Connect each
 
 Which Tripo model to use. The node shows only the options that version supports and hides the rest. The multiview node offers P2, P1, H3.5, H3 v3.1 (default) and H3 v3.0. H3.5 is a preview with limited access until Tripo's general release. The legacy v1.4 is not available here.
 
+The options sit in two groups on the node: **Texture** for `texture` and everything that depends on it, and **Geometry** for the shape options.
+
 Which versions offer each option:
 
 | Option | Versions |
@@ -38,6 +40,13 @@ Which versions offer each option:
 | `geometry_quality` | H3.5, H3 v3.1 and H3 v3.0 |
 | `face_limit` | P1 and P2 |
 | `quad` | P2 |
+| `delight`, `orientation`, `model_seed`, `texture_seed` | all |
+| `auto_size` | P1, P2, H3 v3.1 and H3 v3.0 |
+| `smart_low_poly`, `generate_parts` | H3 v3.1 and H3 v3.0 |
+
+### texture
+
+Turns surface textures on or off. While it is off, `pbr`, `texture_quality`, `texture_alignment`, `delight`, `orientation` and `texture_seed` are hidden and are not sent, and the node sends `pbr` as off. Tripo's docs say it turns `texture` back on whenever `pbr` is on, so a hidden `pbr` is never left on.
 
 ### texture_alignment
 
@@ -50,6 +59,30 @@ The maximum polygon count. 0 lets Tripo decide. On P2, the value must be 48 to 5
 ### quad
 
 Makes a quad mesh and saves an FBX file instead of GLB. P2 only.
+
+### delight
+
+Removes lighting and shadows baked into the texture, so the model can be lit freshly in a scene. Off by default.
+
+### smart_low_poly
+
+Builds clean, hand-made style topology with a low polygon count. Complex inputs can fail. Off by default.
+
+### generate_parts
+
+Splits the model into separate parts you can edit on their own. Tripo only does this without textures, so turn off `texture` first, or the run stops before the job is sent. It also can't be combined with `smart_low_poly`. Off by default.
+
+### auto_size
+
+Scales the model to its real-world size in meters, for game engines and AR. Off by default.
+
+### orientation
+
+`align_image` rotates the model to line up with your images. `default` leaves it as Tripo makes it. It only matters when `texture` is on.
+
+### model_seed and texture_seed
+
+Leave them empty for a random result. The same `model_seed` and input give the same mesh. Keep `model_seed` fixed and change `texture_seed` to re-texture the same mesh.
 
 ### output_file
 
