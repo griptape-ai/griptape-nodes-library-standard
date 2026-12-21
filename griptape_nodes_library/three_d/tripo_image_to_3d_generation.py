@@ -74,8 +74,8 @@ class TripoImageTo3DGeneration(GriptapeProxyNode):
         - generate_parts (bool): Split the model into separate parts (H3 v3.1 and v3.0, texture and PBR off)
         - auto_size (bool): Scale to real-world meters (P1, P2, H3 v3.1 and v3.0)
         - orientation (str): "default" or "align_image" (all except v1.4)
-        - model_seed (int): Seed for a repeatable mesh, empty for random (all except v1.4)
-        - texture_seed (int): Seed for a repeatable texture, empty for random (all except v1.4)
+        - model_seed (int): Seed for a repeatable mesh, -1 for random (all except v1.4)
+        - texture_seed (int): Seed for a repeatable texture, -1 for random (all except v1.4)
 
     Outputs:
         - generation_id (str): Generation ID from the proxy
