@@ -21,7 +21,7 @@ from griptape_nodes.traits.file_format import FileFormat, FileFormatKind
 from griptape_nodes.traits.options import Options
 from griptape_nodes.utils.artifact_normalization import normalize_artifact_input, normalize_artifact_list
 
-from griptape_nodes_library.media import prepare_media_data_uri
+from griptape_nodes_library.media import MediaKind, prepare_media_data_uri
 from griptape_nodes_library.proxy import ArtifactKind, GriptapeProxyNode
 
 logger = logging.getLogger("griptape_nodes")
@@ -757,7 +757,7 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
             "parameters": parameters,
         }
 
-    async def _append_media(self, media: list[dict[str, str]], value: Any, *, kind: str, media_type: str) -> None:
+    async def _append_media(self, media: list[dict[str, str]], value: Any, *, kind: MediaKind, media_type: str) -> None:
         if not value:
             return
         url = await prepare_media_data_uri(value, kind=kind, node_name=self.name)
