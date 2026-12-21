@@ -46,13 +46,6 @@ class ExtractAudio(BaseVideoProcessor):
                 self.publish_update_to_parameter("output_file", updated)
         return super().after_value_set(parameter, value)
 
-    @staticmethod
-    def _swap_filename_extension(filename: Any, new_extension: str) -> str:
-        if not isinstance(filename, str) or not filename:
-            return f"output.{new_extension}"
-        path = Path(filename)
-        return str(path.with_suffix(f".{new_extension}"))
-
     def _register_primary_output_parameter(self) -> None:
         self.add_parameter(
             ParameterAudio(
@@ -174,6 +167,8 @@ class ExtractAudio(BaseVideoProcessor):
 
     def process(self) -> AsyncResult[None]:
         """Extract audio from the input video and save as AudioUrlArtifact."""
+        self._clear_execution_status()
+
         # Get video input data from base class
         input_url, detected_format = self._get_video_input_data()
         self._log_format_detection(detected_format)
@@ -189,10 +184,13 @@ class ExtractAudio(BaseVideoProcessor):
             self.append_value_to_parameter("logs", "[Started extracting audio..]\n")
             yield lambda: self._process_extract_audio(input_url, **custom_params)
             self.append_value_to_parameter("logs", "[Finished extracting audio.]\n")
+            self._set_status_results(was_successful=True, result_details="Successfully extracted audio from video")
 
         except Exception as e:
-            self.append_value_to_parameter("logs", f"ERROR: Error extracting audio: {e!s}\n")
-            raise
+            error_message = str(e)
+            self.append_value_to_parameter("logs", f"ERROR: Error extracting audio: {error_message}\n")
+            self._set_status_results(was_successful=False, result_details=f"Audio extraction failed: {error_message}")
+            self._handle_failure_exception(e)
 
     def _process_extract_audio(self, input_url: str, **kwargs) -> None:
         """Extract audio and save as AudioUrlArtifact."""

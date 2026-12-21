@@ -62,7 +62,7 @@ class TripoMultiviewTo3DGeneration(GriptapeProxyNode):
         - texture (bool): Generate textures
         - pbr (bool): Produce a PBR material
         - texture_quality (str): "standard" or "detailed" (HD)
-        - geometry_quality (str): "standard" or "detailed" (v3.0/v3.1 only)
+        - geometry_quality (str): "standard" or "detailed" (H3 line only: H3.5, v3.1, v3.0)
         - texture_alignment (str): "original_image" or "geometry"
         - quad (bool): Output a quad mesh instead of triangles (P2 only)
         - face_limit (int): Maximum polycount, 0 for adaptive (P1 and P2)
@@ -127,7 +127,7 @@ class TripoMultiviewTo3DGeneration(GriptapeProxyNode):
             ParameterBool(
                 name="pbr",
                 default_value=True,
-                tooltip="Produce a PBR material. When true, texture is also forced on.",
+                tooltip="Produce a PBR material.",
                 allow_output=False,
                 ui_options={"display_name": "PBR"},
             )
@@ -148,7 +148,7 @@ class TripoMultiviewTo3DGeneration(GriptapeProxyNode):
             ParameterString(
                 name="geometry_quality",
                 default_value=DEFAULT_GEOMETRY_QUALITY,
-                tooltip="Geometry quality (v3.0 and v3.1 only). 'detailed' costs more.",
+                tooltip="Geometry quality (H3 line only: H3.5, v3.1 and v3.0). 'detailed' costs more.",
                 allow_output=False,
                 traits={Options(choices=GEOMETRY_QUALITY_OPTIONS)},
                 ui_options={"display_name": "Geometry Quality"},

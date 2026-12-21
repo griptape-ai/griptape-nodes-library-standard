@@ -9,6 +9,7 @@ import pytest
 
 TEMPLATES_DIR = Path(__file__).parents[2] / "workflows" / "templates"
 START_FLOW_NODE_TYPE = "StartFlow"
+EXECUTE_PYTHON_NODE_TYPE = "ExecutePython"
 
 
 def _read_header(source: str) -> dict[str, Any]:
@@ -60,15 +61,15 @@ def _unique_values(tree: ast.Module) -> dict[str, Any]:
     return {}
 
 
-def _start_flow_set_values(tree: ast.Module) -> dict[str, dict[str, Any]]:
-    """Map each Start Flow node's name to the parameter values the template sets on it."""
+def _set_values_by_node(tree: ast.Module, node_type: str) -> dict[str, dict[str, Any]]:
+    """Map the name of each node of `node_type` to the parameter values the template sets on it."""
     node_names_by_var: dict[str, str] = {}
     for stmt in ast.walk(tree):
         if not (isinstance(stmt, ast.Assign) and isinstance(stmt.targets[0], ast.Name)):
             continue
         for call in _calls_named(stmt.value, "CreateNodeRequest"):
-            node_type = _keyword(call, "node_type")
-            if isinstance(node_type, ast.Constant) and node_type.value == START_FLOW_NODE_TYPE:
+            call_node_type = _keyword(call, "node_type")
+            if isinstance(call_node_type, ast.Constant) and call_node_type.value == node_type:
                 node_names_by_var[stmt.targets[0].id] = _str_constant(_keyword(call, "node_name"))
 
     unique_values = _unique_values(tree)
@@ -90,13 +91,21 @@ def _start_flow_set_values(tree: ast.Module) -> dict[str, dict[str, Any]]:
     return set_values
 
 
+def _templates() -> list[Path]:
+    return [path for path in sorted(TEMPLATES_DIR.glob("*.py")) if not path.name.startswith("__")]
+
+
 def _templates_with_shape() -> list[Path]:
     return [
-        path
-        for path in sorted(TEMPLATES_DIR.glob("*.py"))
-        if not path.name.startswith("__")
-        and "workflow_shape" in _read_header(path.read_text())["tool"]["griptape-nodes"]
+        path for path in _templates() if "workflow_shape" in _read_header(path.read_text())["tool"]["griptape-nodes"]
     ]
+
+
+def _assigns_result(code: str) -> bool:
+    return any(
+        isinstance(node, ast.Name) and node.id == "result" and isinstance(node.ctx, ast.Store)
+        for node in ast.walk(ast.parse(code))
+    )
 
 
 def test_templates_with_workflow_shape_are_found() -> None:
@@ -108,7 +117,7 @@ def test_workflow_shape_defaults_match_start_flow_values(template_path: Path) ->
     """A Workflow node loading a template takes its input defaults from the header's workflow_shape."""
     source = template_path.read_text()
     shape = json.loads(_read_header(source)["tool"]["griptape-nodes"]["workflow_shape"])
-    set_values = _start_flow_set_values(ast.parse(source))
+    set_values = _set_values_by_node(ast.parse(source), START_FLOW_NODE_TYPE)
     assert set_values, f"No {START_FLOW_NODE_TYPE} node found in {template_path.name}"
 
     mismatches = {
@@ -122,3 +131,17 @@ def test_workflow_shape_defaults_match_start_flow_values(template_path: Path) ->
     }
 
     assert not mismatches
+
+
+@pytest.mark.parametrize("template_path", _templates(), ids=lambda path: path.name)
+def test_execute_python_code_assigns_result(template_path: Path) -> None:
+    """Execute Python fails the node when its code never assigns `result`."""
+    set_values = _set_values_by_node(ast.parse(template_path.read_text()), EXECUTE_PYTHON_NODE_TYPE)
+
+    missing = [
+        node_name
+        for node_name, values in set_values.items()
+        if "python_code" in values and not _assigns_result(values["python_code"])
+    ]
+
+    assert not missing

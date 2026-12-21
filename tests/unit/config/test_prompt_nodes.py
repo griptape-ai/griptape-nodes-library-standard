@@ -1,17 +1,18 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 import pytest
 from griptape_nodes.node_library.library_registry import LibraryRegistry
+from griptape_nodes.traits.options import Options
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.bedrock import BedrockConverseModel
 from pydantic_ai.models.cohere import CohereModel
 from pydantic_ai.models.openai import OpenAIChatModel
 
-from griptape_nodes_library.config.prompt.base_prompt import BasePrompt
+from griptape_nodes_library.config.prompt.base_prompt import TOP_P_TOOLTIP, BasePrompt
+from griptape_nodes_library.config.prompt.openai_prompt import DEFAULT_MODEL as OPENAI_DEFAULT_MODEL
 from griptape_nodes_library.llm.model_config import PROMPT_MODEL_CONFIG_TYPE, ModelConfig, ModelProvider
 from griptape_nodes_library.llm.models import build_model
 
@@ -38,15 +39,6 @@ SECRETS = {
 def secrets(monkeypatch: pytest.MonkeyPatch) -> None:
     for name, value in SECRETS.items():
         monkeypatch.setenv(name, value)
-
-
-@pytest.fixture(autouse=True)
-def openai_model_list(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`OpenAiPrompt` lists the account's models when constructed."""
-    models = SimpleNamespace(
-        list=lambda: SimpleNamespace(data=[SimpleNamespace(id="gpt-4.1"), SimpleNamespace(id="o3")])
-    )
-    monkeypatch.setattr("openai.Client", lambda: SimpleNamespace(models=models))
 
 
 def _create_node(node_type: str) -> BaseNode:
@@ -193,6 +185,61 @@ def test_non_positive_max_tokens_is_omitted() -> None:
     assert "max_tokens" not in _process(node).settings
 
 
+def test_openai_prompt_builds_without_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY")
+
+    def _no_network(*_args: object, **_kwargs: object) -> None:
+        msg = "OpenAiPrompt must not call OpenAI when constructed"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr("openai.Client", _no_network)
+
+    node = _create_node("OpenAiPrompt")
+
+    assert node.get_parameter_value("model") == OPENAI_DEFAULT_MODEL
+
+
+def test_openai_prompt_keeps_unlisted_saved_model() -> None:
+    node = _create_node("OpenAiPrompt")
+    node.set_parameter_value("model", "gpt-3.5-turbo", initial_setup=True)
+
+    exceptions = node.validate_before_workflow_run()
+
+    assert node.get_parameter_value("model") == "gpt-3.5-turbo"
+    assert exceptions is not None
+    assert len(exceptions) == 1
+    assert "'gpt-3.5-turbo'" in str(exceptions[0])
+    assert "not permitted" not in str(exceptions[0])
+    with pytest.raises(RuntimeError, match="gpt-3.5-turbo"):
+        node.process()
+
+
+def test_openai_prompt_listed_model_passes_validation() -> None:
+    node = _create_node("OpenAiPrompt")
+    node.set_parameter_value("model", "gpt-4.1", initial_setup=True)
+
+    assert node.validate_before_workflow_run() is None
+
+
+@pytest.mark.parametrize(
+    ("node_type", "param_name"),
+    [
+        ("OpenAiPrompt", "top_p"),
+        ("AnthropicPrompt", "top_p"),
+        ("CoherePrompt", "p"),
+        ("GrokPrompt", "top_p"),
+        ("GroqPrompt", "top_p"),
+        ("NimPrompt", "top_p"),
+        ("GriptapeCloudPrompt", "top_p"),
+    ],
+)
+def test_top_p_tooltip_describes_nucleus_sampling(node_type: str, param_name: str) -> None:
+    parameter = _create_node(node_type).get_parameter_by_name(param_name)
+
+    assert parameter is not None
+    assert parameter.tooltip == TOP_P_TOOLTIP
+
+
 def test_openai_seed_parameter_is_not_offered() -> None:
     assert _create_node("OpenAiPrompt").get_parameter_by_name("seed") is None
 
@@ -216,12 +263,6 @@ class TestGriptapeCloud:
         node.set_parameter_value("max_tokens", 100)
 
         assert _process(node).settings["max_tokens"] == 64000
-
-    def test_o_series_model_drops_top_p(self) -> None:
-        node = _create_node("GriptapeCloudPrompt")
-        node.set_parameter_value("model", "o3")
-
-        assert "top_p" not in _process(node).settings
 
     def test_missing_credential_fails_validation(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("GT_CLOUD_API_KEY")
@@ -276,6 +317,15 @@ def _tags_response(models: list[str]) -> httpx.Response:
     return httpx.Response(200, json={"models": [{"name": m, "model": m} for m in models]}, request=request)
 
 
+def _refuse(url: str, **_: Any) -> httpx.Response:
+    msg = "Connection refused"
+    raise httpx.ConnectError(msg)
+
+
+def _model_choices(node: Any) -> list[str]:
+    return node.get_parameter_by_name("model").find_elements_by_type(Options)[0].choices
+
+
 class TestOllama:
     def test_lists_models_from_tags_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
         urls: list[str] = []
@@ -291,18 +341,69 @@ class TestOllama:
         assert urls[0] == "http://127.0.0.1:11434/api/tags"
         assert node.get_parameter_value("model") == "llama3.2:latest"
 
-    def test_connection_failure_raises_connection_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        def get(url: str, **_: Any) -> httpx.Response:
-            msg = "refused"
-            raise httpx.ConnectError(msg)
+    def test_unreachable_server_keeps_a_model_name_and_fails_validation(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(httpx, "get", _refuse)
+        node = cast("Any", _create_node("OllamaPrompt"))
 
-        monkeypatch.setattr(httpx, "get", get)
-        node = _create_node("OllamaPrompt")
+        assert node.get_parameter_value("model") == "llama3.2:latest"
+        assert _model_choices(node) == ["llama3.2:latest"]
 
-        # The library loads node modules dynamically, so the exception class can't be imported here.
-        with pytest.raises(Exception, match="Unable to get available models from Ollama"):
-            cast("Any", node)._get_models()
-        assert "Ollama connection error" in node.get_parameter_value("model")
+        exceptions = node.validate_before_node_run()
+
+        assert exceptions is not None
+        assert len(exceptions) == 1
+        assert "Can't reach the Ollama server at http://127.0.0.1:11434" in str(exceptions[0])
+
+    def test_port_change_while_unreachable_keeps_selected_model(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(httpx, "get", lambda url, **_: _tags_response(["mistral:latest"]))
+        node = cast("Any", _create_node("OllamaPrompt"))
+        monkeypatch.setattr(httpx, "get", _refuse)
+
+        node.set_parameter_value("port", "9999")
+
+        assert node.get_parameter_value("model") == "mistral:latest"
+        assert _model_choices(node) == ["mistral:latest"]
+
+    def test_refresh_button_and_port_change_offer_the_same_choices(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(httpx, "get", lambda url, **_: _tags_response(["mistral:latest", "llama3.2:latest"]))
+        node = cast("Any", _create_node("OllamaPrompt"))
+
+        node._on_refresh_clicked(None, None)
+        from_button = _model_choices(node)
+        node.set_parameter_value("port", "9999")
+
+        assert from_button == ["llama3.2:latest", "mistral:latest"]
+        assert _model_choices(node) == from_button
+
+    def test_refresh_replaces_a_saved_status_message_with_a_model(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(httpx, "get", lambda url, **_: _tags_response(["mistral:latest"]))
+        node = cast("Any", _create_node("OllamaPrompt"))
+        legacy = "⚠️ Ollama connection error\nUnable to get available models"
+        node._update_option_choices(param="model", choices=[legacy], default=legacy)
+
+        node._on_refresh_clicked(None, None)
+
+        assert node.get_parameter_value("model") == "mistral:latest"
+
+    def test_server_without_models_fails_validation(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(httpx, "get", lambda url, **_: _tags_response([]))
+        node = cast("Any", _create_node("OllamaPrompt"))
+
+        exceptions = node.validate_before_node_run()
+
+        assert exceptions is not None
+        assert "ollama pull" in str(exceptions[0])
+
+    def test_uninstalled_model_fails_validation(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(httpx, "get", lambda url, **_: _tags_response(["llama3.2:latest"]))
+        node = cast("Any", _create_node("OllamaPrompt"))
+        assert node.validate_before_node_run() is None
+
+        monkeypatch.setattr(httpx, "get", lambda url, **_: _tags_response(["mistral:latest"]))
+        exceptions = node.validate_before_node_run()
+
+        assert exceptions is not None
+        assert "'llama3.2:latest' is not installed" in str(exceptions[0])
 
     def test_process_builds_openai_compatible_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(httpx, "get", lambda url, **_: _tags_response(["llama3.2:latest"]))

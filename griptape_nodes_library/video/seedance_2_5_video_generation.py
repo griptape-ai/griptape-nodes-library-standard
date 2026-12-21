@@ -10,6 +10,7 @@ from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
 from griptape.artifacts.audio_url_artifact import AudioUrlArtifact
 from griptape.artifacts.video_url_artifact import VideoUrlArtifact
 from griptape_nodes.exe_types.core_types import ParameterGroup, ParameterList, ParameterMode
+from griptape_nodes.exe_types.param_components.model_access_component import ModelAccessComponent
 from griptape_nodes.exe_types.param_components.project_file_parameter import ProjectFileParameter
 from griptape_nodes.exe_types.param_types.parameter_bool import ParameterBool
 from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
@@ -29,10 +30,13 @@ from griptape_nodes_library.assets import (
     get_provider_asset_kind,
     is_provider_asset_reference,
 )
-from griptape_nodes_library.proxy import ArtifactKind
+from griptape_nodes_library.proxy import ArtifactKind, griptape_proxy_node
 from griptape_nodes_library.video.seedance_common import (
+    AUTO_REGISTER_PARAMETER,
+    AUTO_REGISTER_TOOLTIP,
     SeedanceProxyNode,
     coerce_video_url,
+    next_reference_number,
 )
 
 logger = logging.getLogger("griptape_nodes")
@@ -40,19 +44,30 @@ logger = logging.getLogger("griptape_nodes")
 __all__ = ["Seedance25VideoGeneration"]
 
 SEEDANCE_2_5_MODEL_ID = "dreamina-seedance-2-5-260628"
+SEEDANCE_2_5_FLASH_MODEL_ID = "dreamina-seedance-2-5-flash-261115"
 
-# Reference asset limits, per the BytePlus Seedance 2.5 docs. Each kind has its own cap and the
-# combined count across all three kinds is capped separately.
+# Reference asset limits per model, per the BytePlus docs. Each kind has its own cap and the combined
+# count across all three kinds is capped separately. The list inputs are sized to the Seedance 2.5
+# caps; Flash has lower caps and is held to them at validation.
 MAX_REFERENCE_IMAGES = 30
 MAX_REFERENCE_VIDEOS = 10
 MAX_REFERENCE_AUDIO = 10
 MAX_TOTAL_REFERENCE_ASSETS = 50
+
+FLASH_MAX_REFERENCE_IMAGES = 10
+FLASH_MAX_REFERENCE_VIDEOS = 5
+FLASH_MAX_REFERENCE_AUDIO = 5
+# BytePlus documents only the per-kind Flash caps and states no separate combined total, so this is
+# their sum. If BytePlus publishes a different total, change it here and the sum test will flag it.
+FLASH_MAX_TOTAL_REFERENCE_ASSETS = 20
+FLASH_RESOLUTION_CHOICES = ("480p", "720p")
 
 MIN_DURATION = 4
 MAX_DURATION = 30
 SMART_DURATION = -1
 
 RESOLUTION_CHOICES = ["480p", "720p", "1080p", "4k"]
+DEFAULT_RESOLUTION = "720p"
 # The provider accepts only 480p for a Draft and only 1080p or 4K for its Final.
 DRAFT_RESOLUTION = "480p"
 FINAL_RESOLUTION_CHOICES = ["1080p", "4k"]
@@ -85,6 +100,76 @@ class GenerationMode(StrEnum):
     NORMAL = "Normal"
     DRAFT = "Draft"
     FINAL = "Final"
+
+
+@dataclass(frozen=True)
+class SeedanceModelCapabilities:
+    """What one Seedance 2.5 series model accepts, per the BytePlus model docs.
+
+    Args:
+        display_name: The model's name in error messages and tooltips.
+        resolutions: The ``resolution`` values the model accepts in Normal mode.
+        max_reference_images: Cap on the reference image list.
+        max_reference_videos: Cap on the reference video list.
+        max_reference_audio: Cap on the reference audio list.
+        max_total_references: Cap on the combined count across all three reference kinds.
+        supports_draft: Whether the model offers the Draft and Final modes.
+    """
+
+    display_name: str
+    resolutions: tuple[str, ...]
+    max_reference_images: int
+    max_reference_videos: int
+    max_reference_audio: int
+    max_total_references: int
+    supports_draft: bool
+
+
+# Single source of truth for per-model capabilities, keyed by provider model id. Adding a model is
+# one row here. Task types, ratios, durations, and audio generation are shared across the series.
+SEEDANCE_MODEL_CAPABILITIES: dict[str, SeedanceModelCapabilities] = {
+    SEEDANCE_2_5_MODEL_ID: SeedanceModelCapabilities(
+        display_name="Seedance 2.5",
+        resolutions=tuple(RESOLUTION_CHOICES),
+        max_reference_images=MAX_REFERENCE_IMAGES,
+        max_reference_videos=MAX_REFERENCE_VIDEOS,
+        max_reference_audio=MAX_REFERENCE_AUDIO,
+        max_total_references=MAX_TOTAL_REFERENCE_ASSETS,
+        supports_draft=True,
+    ),
+    SEEDANCE_2_5_FLASH_MODEL_ID: SeedanceModelCapabilities(
+        display_name="Seedance 2.5 Flash",
+        resolutions=FLASH_RESOLUTION_CHOICES,
+        max_reference_images=FLASH_MAX_REFERENCE_IMAGES,
+        max_reference_videos=FLASH_MAX_REFERENCE_VIDEOS,
+        max_reference_audio=FLASH_MAX_REFERENCE_AUDIO,
+        max_total_references=FLASH_MAX_TOTAL_REFERENCE_ASSETS,
+        supports_draft=False,
+    ),
+}
+FLASH_CAPABILITIES = SEEDANCE_MODEL_CAPABILITIES[SEEDANCE_2_5_FLASH_MODEL_ID]
+
+
+def _get_model_capabilities(model_id: str) -> SeedanceModelCapabilities:
+    """Return the capability record for a model id, defaulting to Seedance 2.5.
+
+    A model value can arrive over a connection, so an unrecognized value must not raise here —
+    ``_validate_parameters`` reports it with an actionable message instead.
+    """
+    return SEEDANCE_MODEL_CAPABILITIES.get(model_id, SEEDANCE_MODEL_CAPABILITIES[SEEDANCE_2_5_MODEL_ID])
+
+
+def _model_display_name(model_id: str) -> str:
+    """Return the model's display name, or the raw id for a model this node does not know."""
+    capabilities = SEEDANCE_MODEL_CAPABILITIES.get(model_id)
+    return capabilities.display_name if capabilities else model_id
+
+
+def _join_choices(choices: tuple[str, ...]) -> str:
+    """Join choices for a tooltip: ``480p and 720p``, ``a, b and c``."""
+    if len(choices) < 2:  # noqa: PLR2004
+        return "".join(choices)
+    return f"{', '.join(choices[:-1])} and {choices[-1]}"
 
 
 class SeedanceTask(StrEnum):
@@ -210,7 +295,8 @@ REFERENCE_VIDEO_UPLOAD_MESSAGE = (
     "This node requires a public URL for each reference video.\n\n"
     "Seedance does not accept video base64, so each reference video is uploaded to Griptape Cloud "
     "static storage to obtain a temporary public URL, which the Seedance service then fetches. "
-    "The upload is deleted when the run finishes."
+    "The upload is deleted when the run finishes, unless the run is a Draft that did not fail: "
+    "its Final can fetch the Draft's references again, so they stay in your Griptape Cloud bucket."
 )
 
 
@@ -227,7 +313,10 @@ def _get_task_constraints(task: str) -> TaskConstraints:
 
 
 class Seedance25VideoGeneration(SeedanceProxyNode):
-    """Generate a video using Dreamina Seedance 2.5 via the Griptape Cloud model proxy.
+    """Generate a video using Dreamina Seedance 2.5 or 2.5 Flash via the Griptape Cloud model proxy.
+
+    Flash is the faster, cheaper model. It supports 480p and 720p only, takes fewer references
+    (10 images, 5 videos, 5 audio clips), and has no Draft or Final mode.
 
     Seedance 2.5 classifies each request into one of five task types from the media roles and the
     prompt's intent, and locks `ratio`/`duration` per task. The `task` parameter makes that choice
@@ -245,11 +334,12 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
     - Video Extension: extend a reference video (ratio locked to adaptive)
 
     Inputs:
+        - model_id (str): Seedance 2.5 or Seedance 2.5 Flash (default: Seedance 2.5)
         - prompt (str): Text prompt for the video
         - task (str): One of the five Seedance 2.5 task types (default: Text to Video)
-        - mode (str): Normal, Draft, or Final (default: Normal)
+        - mode (str): Normal, Draft, or Final (default: Normal; Normal only for Flash)
         - draft_task_id (str): Completed provider Draft task ID, required in Final mode
-        - resolution (str): Output resolution (default: 720p, options: 480p, 720p, 1080p, 4k)
+        - resolution (str): Output resolution (default: 720p, options: 480p, 720p, 1080p, 4k; Flash: 480p, 720p)
         - final_resolution (str): Final mode output resolution (default: 1080p, options: 1080p, 4k)
         - ratio (str): Output aspect ratio (default: adaptive)
         - duration (int): Video duration in seconds (4-30, or -1 to let the model choose)
@@ -279,8 +369,32 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._submitted_draft_generation_id: str | None = None
+        # Set when a completed Draft's result carried no provider task ID, the one completed
+        # outcome no Final can use. A result that merely failed to save can still be refreshed.
+        self._draft_result_lacked_task_id = False
         self.category = "API Nodes"
         self.description = "Generate video via Seedance 2.5 through Griptape Cloud model proxy"
+
+        model_id_param = ParameterString(
+            name="model_id",
+            default_value=SEEDANCE_2_5_MODEL_ID,
+            tooltip=(
+                f"Model to use. {FLASH_CAPABILITIES.display_name} is faster and cheaper, supports "
+                f"{_join_choices(FLASH_CAPABILITIES.resolutions)} only, takes fewer references, and has no "
+                "Draft or Final mode."
+            ),
+            allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+            ui_options={"display_name": "Model"},
+        )
+        self.add_parameter(model_id_param)
+        # License-policy dropdown: the component adds Options + refresh Button traits and
+        # marks the models the license denies; the proxy base refuses a denied selection.
+        self._model_access = ModelAccessComponent(
+            node=self,
+            parameter=model_id_param,
+            model_choices=list(SEEDANCE_MODEL_CAPABILITIES),
+            default_model=SEEDANCE_2_5_MODEL_ID,
+        )
 
         self.add_parameter(
             ParameterString(
@@ -289,7 +403,8 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                 tooltip=(
                     "Normal generates a video in one step. Draft generates a 480p preview. "
                     "Final generates a 1080p or 4k video from a completed Draft task ID using the same "
-                    "organisation and compatible credentials. Each step is billed separately; Draft IDs expire after 14 days."
+                    "organisation and compatible credentials. Each step is billed separately; Draft IDs expire after 14 days. "
+                    f"{FLASH_CAPABILITIES.display_name} supports Normal only."
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 ui_options={"display_name": "Mode"},
@@ -369,8 +484,9 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                 input_types=["ImageUrlArtifact", "ImageArtifact", "str", ASSET_REFERENCE_TYPE_NAMES[ASSET_KIND_IMAGE]],
                 default_value=[],
                 tooltip=(
-                    f"Optional reference images (up to {MAX_REFERENCE_IMAGES}). Connect a Seedance Human "
-                    "Reference Asset to register an image as a private asset."
+                    f"Optional reference images (up to {MAX_REFERENCE_IMAGES}, or "
+                    f"{FLASH_CAPABILITIES.max_reference_images} for Flash). "
+                    "Connect a Seedance Human Reference Asset to register an image as a private asset."
                 ),
                 allowed_modes={ParameterMode.INPUT},
                 ui_options={"display_name": "Reference Images", "expander": True, "hide_property": True},
@@ -385,8 +501,9 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
             type="VideoUrlArtifact",
             default_value=[],
             tooltip=(
-                f"Optional reference videos (up to {MAX_REFERENCE_VIDEOS}, 2-30s each and no more than 30s "
-                "combined). Seedance only accepts public URLs or uploaded asset URLs for videos. Connect a "
+                f"Optional reference videos (up to {MAX_REFERENCE_VIDEOS}, or "
+                f"{FLASH_CAPABILITIES.max_reference_videos} for Flash; 2-30s "
+                "each and no more than 30s combined). Seedance only accepts public URLs or uploaded asset URLs for videos. Connect a "
                 "Seedance Human Reference Asset to register a video as a private asset."
             ),
             allowed_modes={ParameterMode.INPUT},
@@ -411,8 +528,9 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                 input_types=["AudioArtifact", "AudioUrlArtifact", "str", ASSET_REFERENCE_TYPE_NAMES[ASSET_KIND_AUDIO]],
                 default_value=[],
                 tooltip=(
-                    f"Optional reference audio (up to {MAX_REFERENCE_AUDIO} clips, 2-30s each and no more than "
-                    "30s combined). URLs, asset:// IDs, or base64/data URIs are supported. Seedance 2.5 accepts "
+                    f"Optional reference audio (up to {MAX_REFERENCE_AUDIO} clips, or "
+                    f"{FLASH_CAPABILITIES.max_reference_audio} for Flash; "
+                    "2-30s each and no more than 30s combined). URLs, asset:// IDs, or base64/data URIs are supported. Seedance 2.5 accepts "
                     "audio without any image or video."
                 ),
                 allowed_modes={ParameterMode.INPUT},
@@ -426,8 +544,11 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         with ParameterGroup(name="Generation Settings") as settings_group:
             ParameterString(
                 name="resolution",
-                default_value="720p",
-                tooltip=f"Output resolution: 480p, 720p, 1080p, or 4k. {HEVC_TOOLTIP_NOTE}",
+                default_value=DEFAULT_RESOLUTION,
+                tooltip=(
+                    f"Output resolution: {_join_choices(tuple(RESOLUTION_CHOICES))}. {FLASH_CAPABILITIES.display_name} "
+                    f"supports {_join_choices(FLASH_CAPABILITIES.resolutions)} only. {HEVC_TOOLTIP_NOTE}"
+                ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 traits={Options(choices=list(RESOLUTION_CHOICES))},
             )
@@ -504,6 +625,18 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
 
         self.add_node_element(settings_group)
 
+        # BYOK-only: hidden on the Griptape account, where registration always happens per run.
+        self.add_parameter(
+            ParameterBool(
+                name=AUTO_REGISTER_PARAMETER,
+                default_value=False,
+                tooltip=AUTO_REGISTER_TOOLTIP,
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                ui_options={"display_name": "Auto-Register References", "hide": True},
+            )
+        )
+        self._update_auto_register_visibility()
+
         # Outputs
         self.add_parameter(
             ParameterString(
@@ -574,7 +707,36 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
     def _default_output_filename(output_format: str) -> str:
         return f"{OUTPUT_FILENAME_BASE}.{output_format}"
 
+    def _warn_if_value_will_be_replaced(self, param_name: str, value: Any) -> None:
+        """Log a warning when a dropdown is about to swap ``value`` for its first choice.
+
+        The ``Options`` trait replaces any value outside its choices with the first choice, with no
+        message. That includes a value arriving over a connection, such as a ``4k`` resolution sent
+        to Flash, so say what happened instead of letting the run quietly use something else.
+        """
+        if value is None:
+            return
+        parameter = self.get_parameter_by_name(param_name)
+        if parameter is None:
+            return
+        options_traits = parameter.find_elements_by_type(Options)
+        if not options_traits:
+            return
+        options = options_traits[0]
+        if options.allow_custom or options.keep_unlisted or value in options.choices:
+            return
+        shown_value = str(value) if isinstance(value, str) else value  # a StrEnum member would repr as <Enum: 'x'>
+        logger.warning(
+            "%s: %r is not an available choice for %s, so %r was used instead. Choose one of: %s.",
+            self.name,
+            shown_value,
+            param_name,
+            options.choices[0],
+            ", ".join(str(choice) for choice in options.choices),
+        )
+
     def set_parameter_value(self, param_name: str, value: Any, **kwargs: Any) -> None:
+        self._warn_if_value_will_be_replaced(param_name, value)
         super().set_parameter_value(param_name, value, **kwargs)
         if not kwargs.get("initial_setup", False):
             return
@@ -592,7 +754,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         return super().after_value_set(parameter, value)
 
     def _react_to_parameter_change(self, param_name: str, value: Any, *, sync_only: bool) -> None:
-        if param_name in {"mode", "task", "return_last_frame"}:
+        if param_name in {"model_id", "mode", "task", "return_last_frame"}:
             self._update_parameter_visibility()
 
         if param_name == "output_format" and isinstance(value, str):
@@ -618,7 +780,14 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         self.publish_update_to_parameter("output_file", updated_value)
 
     def _update_parameter_visibility(self) -> None:
-        """Show the inputs that belong to the selected task and lock the settings it constrains."""
+        """Show the inputs that belong to the selected model and task, and lock the settings they constrain."""
+        capabilities = _get_model_capabilities(self._get_api_model_id())
+        mode_choices = (
+            [mode.value for mode in GenerationMode] if capabilities.supports_draft else [GenerationMode.NORMAL.value]
+        )
+        self._update_option_choices_for_task("mode", mode_choices, fallback=GenerationMode.NORMAL)
+        self._update_option_choices_for_task("resolution", list(capabilities.resolutions), fallback=DEFAULT_RESOLUTION)
+
         mode = self.get_parameter_value("mode") or GenerationMode.NORMAL
         is_final = mode == GenerationMode.FINAL
         task = self.get_parameter_value("task") or SeedanceTask.TEXT_TO_VIDEO
@@ -663,7 +832,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
             self.hide_parameter_by_name(["last_frame_url", "last_frame_file"])
 
     def _update_option_choices_for_task(self, parameter_name: str, choices: list[Any], *, fallback: Any) -> None:
-        """Narrow a parameter's Options to the task's accepted values, coercing an invalid current value."""
+        """Narrow a parameter's Options to the accepted values, coercing an invalid current value."""
         parameter = self.get_parameter_by_name(parameter_name)
         if parameter is None:
             return
@@ -678,11 +847,16 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         # dropdown stuck at the save-time choices after a reload.
         parameter.update_ui_options_key("simple_dropdown", choices)
 
-        if self.get_parameter_value(parameter_name) not in choices:
+        current_value = self.get_parameter_value(parameter_name)
+        if current_value not in choices:
+            logger.warning(
+                "%s: %r is not available with the current settings, so %s was reset to %r.",
+                self.name,
+                current_value,
+                parameter_name,
+                fallback,
+            )
             self.set_parameter_value(parameter_name, fallback)
-
-    def _get_api_model_id(self) -> str:
-        return SEEDANCE_2_5_MODEL_ID
 
     async def _submit_generation(
         self, payload: dict[str, Any], headers: dict[str, str], api_model_id: str
@@ -695,12 +869,41 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
 
     async def _process_generation(self) -> None:
         self._submitted_draft_generation_id = None
+        self._draft_result_lacked_task_id = False
         self._pending_asset_uploads = []
+        self._registration_only_uploads = []
         self.parameter_output_values["draft_task_id_output"] = ""
         try:
             await super()._process_generation()
         finally:
-            await self._cleanup_pending_asset_uploads()
+            keep_uploads = self._draft_may_render_a_final()
+            if keep_uploads and self._pending_asset_uploads:
+                self._log(f"{self.name} keeping this Draft's reference uploads so a Final can render from it")
+            await self._cleanup_pending_asset_uploads(keep_uploads=keep_uploads)
+
+    def _draft_may_render_a_final(self) -> bool:
+        """Whether this run submitted a Draft that a Final might still render from.
+
+        A Final carries only the Draft's task ID, and the provider can fetch the Draft's reference
+        URLs again when it renders it, so deleting them made those Finals fail with
+        InvalidParameter (#1148). Decided from what was submitted, not what came back: a Draft
+        whose polling timed out or was cancelled after it started can still complete, and a
+        completed Draft whose video could not be saved can still be retrieved; in both cases
+        Refresh then fills in the task ID. Only a Draft known to be unusable gives its uploads up.
+        """
+        if self._submitted_draft_generation_id is None:
+            return False
+        match self.parameter_output_values.get("generation_status"):
+            case griptape_proxy_node.STATUS_COMPLETED:
+                return not self._draft_result_lacked_task_id
+            case (
+                griptape_proxy_node.STATUS_FAILED
+                | griptape_proxy_node.STATUS_ERRORED
+                | griptape_proxy_node.STATUS_CANCELLED
+            ):
+                return False
+            case _:
+                return True
 
     def validate_before_node_run(self) -> list[Exception] | None:
         """Validate parameters before execution."""
@@ -719,6 +922,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         mode = self.get_parameter_value("mode") or GenerationMode.NORMAL
         if mode == GenerationMode.FINAL:
             return {
+                "model_id": self._get_api_model_id(),
                 "mode": mode,
                 "draft_task_id": self.get_parameter_value("draft_task_id"),
                 "final_resolution": self.get_parameter_value("final_resolution") or DEFAULT_FINAL_RESOLUTION,
@@ -752,11 +956,12 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         )
 
         return {
+            "model_id": self._get_api_model_id(),
             "mode": self.get_parameter_value("mode") or GenerationMode.NORMAL,
             "draft_task_id": self.get_parameter_value("draft_task_id"),
             "prompt": self.get_parameter_value("prompt") or "",
             "task": self.get_parameter_value("task") or SeedanceTask.TEXT_TO_VIDEO,
-            "resolution": self.get_parameter_value("resolution") or "720p",
+            "resolution": self.get_parameter_value("resolution") or DEFAULT_RESOLUTION,
             "ratio": self.get_parameter_value("ratio") or "adaptive",
             "duration": self.get_parameter_value("duration"),
             "generate_audio": self.get_parameter_value("generate_audio"),
@@ -775,10 +980,20 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         }
 
     def _validate_parameters(self, params: dict[str, Any]) -> None:
-        """Validate the task, its media inputs, and its ratio/duration constraints."""
+        """Validate the model, the task, its media inputs, and its ratio/duration constraints."""
+        model_id = params["model_id"]
+        if model_id not in SEEDANCE_MODEL_CAPABILITIES:
+            supported = ", ".join(SEEDANCE_MODEL_CAPABILITIES)
+            msg = f"Unknown model {model_id!r}. Supported models: {supported}."
+            raise ValueError(msg)
+        capabilities = SEEDANCE_MODEL_CAPABILITIES[model_id]
+
         mode = params["mode"]
         if mode not in set(GenerationMode):
             msg = f"Unknown mode {mode!r}. Choose Normal, Draft, or Final."
+            raise ValueError(msg)
+        if mode != GenerationMode.NORMAL and not capabilities.supports_draft:
+            msg = f"{_model_display_name(model_id)} does not support {mode} mode. Use Normal, or switch the model."
             raise ValueError(msg)
         if mode == GenerationMode.FINAL:
             draft_task_id = params.get("draft_task_id")
@@ -801,15 +1016,16 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         constraints = TASK_CONSTRAINTS[SeedanceTask(task)]
 
         self._validate_media_matches_task(params, task, constraints)
-        self._validate_reference_counts(params)
+        self._validate_reference_counts(params, capabilities)
         self._validate_trigger_keywords(params, task, constraints)
         if mode == GenerationMode.NORMAL:
-            self._validate_resolution(params)
+            self._validate_resolution(params, capabilities)
         self._validate_ratio_and_duration(params, task, constraints)
 
-        # Private-asset references require Griptape auth (not BYOK). Gate first so the user gets a
-        # specific message before the per-kind check.
-        self._validate_private_asset_auth(params)
+        # Account match and LivenessFace-needs-BYOK, before the per-kind check.
+        self._validate_private_asset_account(params)
+        self._validate_auto_register(params)
+        self._validate_byok_asset_credential(params)
 
         # Private-asset reference kind must match the receiving input (early feedback; the
         # authoritative check happens at build time in _append_private_asset).
@@ -856,21 +1072,22 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
             )
             raise ValueError(msg)
 
-    def _validate_reference_counts(self, params: dict[str, Any]) -> None:
-        """Raise if any reference list exceeds the provider's cap for that kind.
+    def _validate_reference_counts(self, params: dict[str, Any], capabilities: SeedanceModelCapabilities) -> None:
+        """Raise if any reference list exceeds the selected model's cap for that kind.
 
-        The per-kind caps sum to MAX_TOTAL_REFERENCE_ASSETS, so satisfying all three also satisfies
-        the documented total cap; there is no separate total check to make.
+        Each model's per-kind caps sum to its ``max_total_references`` (a test pins this for every
+        row), so satisfying all three also satisfies the total; there is no separate total check.
         """
         caps = {
-            REFERENCE_IMAGES_PARAMETER: (MAX_REFERENCE_IMAGES, "reference images"),
-            REFERENCE_VIDEOS_PARAMETER: (MAX_REFERENCE_VIDEOS, "reference videos"),
-            REFERENCE_AUDIO_PARAMETER: (MAX_REFERENCE_AUDIO, "reference audio clips"),
+            REFERENCE_IMAGES_PARAMETER: (capabilities.max_reference_images, "reference images"),
+            REFERENCE_VIDEOS_PARAMETER: (capabilities.max_reference_videos, "reference videos"),
+            REFERENCE_AUDIO_PARAMETER: (capabilities.max_reference_audio, "reference audio clips"),
         }
+        model_name = _model_display_name(params["model_id"])
         for parameter_name, (cap, label) in caps.items():
             count = len(params.get(parameter_name) or [])
             if count > cap:
-                msg = f"Seedance 2.5 supports up to {cap} {label}, got {count}."
+                msg = f"{model_name} supports up to {cap} {label}, got {count}."
                 raise ValueError(msg)
 
     def _validate_trigger_keywords(self, params: dict[str, Any], task: str, constraints: TaskConstraints) -> None:
@@ -894,16 +1111,16 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         )
         raise ValueError(msg)
 
-    def _validate_resolution(self, params: dict[str, Any]) -> None:
-        """Raise if resolution is outside what the provider accepts.
+    def _validate_resolution(self, params: dict[str, Any], capabilities: SeedanceModelCapabilities) -> None:
+        """Raise if resolution is outside what the selected model accepts.
 
         The dropdown is already restricted to the supported values, but the value can arrive over a
-        connection. Resolution is task-independent for Seedance 2.5 — every task supports all four.
+        connection. Resolution depends on the model only; every task supports all of a model's tiers.
         """
         resolution = params.get("resolution")
-        if resolution not in RESOLUTION_CHOICES:
-            accepted = ", ".join(RESOLUTION_CHOICES)
-            msg = f"Seedance 2.5 supports resolution {accepted}, got {resolution!r}."
+        if resolution not in capabilities.resolutions:
+            accepted = ", ".join(capabilities.resolutions)
+            msg = f"{_model_display_name(params['model_id'])} supports resolution {accepted}, got {resolution!r}."
             raise ValueError(msg)
 
     def _validate_ratio_and_duration(self, params: dict[str, Any], task: str, constraints: TaskConstraints) -> None:
@@ -944,23 +1161,6 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
             for item in params.get(parameter_name) or []
         ]
 
-    def _validate_private_asset_auth(self, params: dict[str, Any]) -> None:
-        """Raise if a private-asset reference is connected while the node uses BYOK auth.
-
-        Provider assets are registered through the Griptape Cloud proxy on the org's behalf, so
-        they are unavailable when the user brings their own provider key.
-        """
-        if not self._is_byok_enabled():
-            return
-        for value, _ in self._iter_reference_asset_checks(params):
-            if is_provider_asset_reference(value):
-                msg = (
-                    "Private-asset references (Seedance Human Reference Asset) require "
-                    "Griptape authentication and are not available when using your own provider key. "
-                    "Switch off the customer key option, or remove the private-asset reference inputs."
-                )
-                raise ValueError(msg)
-
     def _validate_private_asset_kinds(self, params: dict[str, Any]) -> None:
         """Raise if a private-asset reference's kind doesn't match its receiving input."""
         for value, expected_kind in self._iter_reference_asset_checks(params):
@@ -974,17 +1174,12 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                     )
                     raise ValueError(msg)
 
-    def _is_byok_enabled(self) -> bool:
-        """Whether the node is configured to use the customer's own key (BYOK) instead of Griptape auth."""
-        return bool(self._api_key_provider and self._api_key_provider.is_user_auth_enabled())
-
     def _private_assets_active(self) -> bool:
-        """Whether private-asset registration applies for this run.
+        """Whether private-asset registration applies for this run: the model must support it.
 
-        Requires Griptape auth: provider assets are registered through the Griptape Cloud proxy on
-        the org's behalf, which does not apply when the user brings their own provider key (BYOK).
+        Registration itself (`_append_private_asset`) works on either account, Griptape or BYOK.
         """
-        return SUPPORTS_PRIVATE_ASSETS and not self._is_byok_enabled()
+        return SUPPORTS_PRIVATE_ASSETS
 
     async def _build_payload(self) -> dict[str, Any]:
         """Build the request payload for the Seedance 2.5 API."""
@@ -992,7 +1187,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         self._validate_parameters(params)
         if params["mode"] == GenerationMode.FINAL:
             return {
-                "model": SEEDANCE_2_5_MODEL_ID,
+                "model": params["model_id"],
                 "resolution": params["final_resolution"],
                 "content": [{"type": "draft_task", "draft_task": {"id": params["draft_task_id"].strip()}}],
                 "output_format": params["output_format"],
@@ -1002,7 +1197,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
 
         self._log(
             f"{self.name} parameter summary: "
-            f"model_id={SEEDANCE_2_5_MODEL_ID}, "
+            f"model_id={params['model_id']}, "
             f"task={params['task']}, "
             f"first_frame_present={params['first_frame'] is not None}, "
             f"last_frame_present={params['last_frame'] is not None}, "
@@ -1011,7 +1206,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
             f"reference_audio={len(params[REFERENCE_AUDIO_PARAMETER])}"
         )
 
-        payload: dict[str, Any] = {"model": SEEDANCE_2_5_MODEL_ID}
+        payload: dict[str, Any] = {"model": params["model_id"]}
         if params["mode"] == GenerationMode.DRAFT:
             payload["draft"] = True
             payload["resolution"] = DRAFT_RESOLUTION
@@ -1067,7 +1262,8 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         supports_assets = self._private_assets_active()
         order_log: list[str] = []
 
-        for idx, ref_image in enumerate(params[REFERENCE_IMAGES_PARAMETER], start=1):
+        for ref_image in params[REFERENCE_IMAGES_PARAMETER]:
+            idx = next_reference_number(content_list, "reference_image")
             if supports_assets and is_provider_asset_reference(ref_image):
                 asset_url = await self._append_private_asset(
                     ref_image, expected_kind=ASSET_KIND_IMAGE, label=f"reference image {idx}"
@@ -1080,7 +1276,8 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                     content_list.append({"type": "image_url", "image_url": {"url": ref_url}, "role": "reference_image"})
                     order_log.append(f"Image {idx}: reference")
 
-        for idx, ref_video in enumerate(params[REFERENCE_VIDEOS_PARAMETER], start=1):
+        for ref_video in params[REFERENCE_VIDEOS_PARAMETER]:
+            idx = next_reference_number(content_list, "reference_video")
             if supports_assets and is_provider_asset_reference(ref_video):
                 asset_url = await self._append_private_asset(
                     ref_video, expected_kind=ASSET_KIND_VIDEO, label=f"reference video {idx}"
@@ -1092,7 +1289,8 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                 content_list.append({"type": "video_url", "video_url": {"url": video_url}, "role": "reference_video"})
                 order_log.append(f"Video {idx}: reference")
 
-        for idx, ref_audio in enumerate(params[REFERENCE_AUDIO_PARAMETER], start=1):
+        for ref_audio in params[REFERENCE_AUDIO_PARAMETER]:
+            idx = next_reference_number(content_list, "reference_audio")
             if supports_assets and is_provider_asset_reference(ref_audio):
                 asset_url = await self._append_private_asset(
                     ref_audio, expected_kind=ASSET_KIND_AUDIO, label=f"reference audio {idx}"
@@ -1156,6 +1354,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         if draft_marker is True or ("draft" not in result_json and is_submitted_draft):
             provider_id = result_json.get("id")
             if not isinstance(provider_id, str) or not provider_id.strip():
+                self._draft_result_lacked_task_id = True
                 self._set_status_results(
                     was_successful=False,
                     result_details="The completed Draft did not include a provider task ID; it cannot be used in Final mode.",

@@ -11,21 +11,23 @@ from griptape_nodes_library.utils.cloud_credential_utils import (
 # --- Constants ---
 
 SERVICE = "Griptape"
-API_KEY_URL = "https://cloud.griptape.ai/configuration/api-keys"
+API_KEY_URL = "https://app.nodes.griptape.ai"
 API_KEY_ENV_VAR = "GT_CLOUD_API_KEY"
-MODEL_CHOICES = ["gpt-image-1-mini", "gpt-image-1.5"]
+MODEL_CHOICES = ["gpt-image-2"]
 DEFAULT_MODEL = MODEL_CHOICES[0]
 AVAILABLE_SIZES = ["1024x1024", "1536x1024", "1024x1536"]
 DEFAULT_SIZE = AVAILABLE_SIZES[0]
 
-# Migrates values saved before the dropdown stored the provider's own model id.
+# Migrates values saved before the dropdown stored the provider's own model id. DALL-E 3 and
+# GPT Image 1 Mini and 1.5 are retired, so saved workflows that used them land on GPT Image 2.
 LEGACY_MODEL_VALUES = {
-    "GPT Image 1 Mini": "gpt-image-1-mini",
-    "GPT Image 1.5": "gpt-image-1.5",
-    "gtc_gpt_image_1_5": "gpt-image-1.5",
-    "gtc_gpt_image_1_mini": "gpt-image-1-mini",
-    # Folded in from this node's own retired DEPRECATED_MODELS dict.
-    "dall-e-3": "gpt-image-1-mini",
+    "GPT Image 1 Mini": "gpt-image-2",
+    "GPT Image 1.5": "gpt-image-2",
+    "gtc_gpt_image_1_5": "gpt-image-2",
+    "gtc_gpt_image_1_mini": "gpt-image-2",
+    "gpt-image-1-mini": "gpt-image-2",
+    "gpt-image-1.5": "gpt-image-2",
+    "dall-e-3": "gpt-image-2",
 }
 
 

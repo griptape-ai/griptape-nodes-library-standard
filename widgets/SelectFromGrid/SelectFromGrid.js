@@ -16,7 +16,9 @@ import { createViewer } from './_viewer.js';
 //   items            array   Serialised list items (set by the Python node).
 //   selected_indices array   Zero-based indices of currently selected items.
 //   columns          number  Number of columns (1–8). User-adjustable via slider.
-//   layout           string  "grid" | "masonry". User-adjustable via toggle.
+//   flatten          boolean Show the items of nested lists as their own cells (default true). The Python node
+//                            applies it; the toolbar checkbox appears only when settings.can_flatten is true.
+//   layout           string  "grid" | "masonry" | "list". User-adjustable via toggle. "list" is one line of text per item.
 //   settings         object  Node-author configuration — not shown to the user.
 //
 // SETTINGS (set once in the Python node, preserved across list updates)
@@ -24,6 +26,10 @@ import { createViewer } from './_viewer.js';
 //   multi_select  boolean  (default: true)
 //     true  — multiple items can be selected; lasso drag-select is enabled.
 //     false — at most one item may be selected at a time; lasso is disabled.
+//   selectable    boolean  (default: true)
+//     false — display only: clicking and lasso do nothing, and the selection count, Clear button
+//             and the fullscreen viewer's select controls are hidden. Columns, layout, labels
+//             and fullscreen still work.
 //
 // PYTHON USAGE EXAMPLE
 // ─────────────────────
@@ -64,18 +70,21 @@ export default function SelectFromGrid(container, props) {
   let columns         = latestValue.columns          || 3;
   let layout          = latestValue.layout           || "grid";
   let multiSelect     = (latestValue.settings?.multi_select) !== false;
+  let selectable      = (latestValue.settings?.selectable) !== false;
   let showLabels      = latestValue.show_labels !== false;
   let labelSize       = latestValue.label_size  || 10;
+  let flatten         = latestValue.flatten !== false;
+  let canFlatten      = latestValue.settings?.can_flatten === true;
 
   // ── DOM: wrapper ──────────────────────────────────────────────────────────
   const wrapper = document.createElement("div");
   wrapper.className = "sfg-widget nodrag nowheel";
 
   // ── Toolbar ───────────────────────────────────────────────────────────────
-  const { controls, colSlider, colVal, gridBtn, masonryBtn, countEl, clearBtn,
-          labelsBtn, labelSizeSlider, labelSizeVal, setDisabled } =
+  const { controls, colSlider, colVal, gridBtn, masonryBtn, listBtn, countEl, clearBtn,
+          labelsBtn, flattenBtn, labelSizeSlider, labelSizeVal, fullscreenBtn, setDisabled } =
     createToolbar({
-      layout, columns, isDisabled, showLabels, labelSize,
+      layout, columns, isDisabled, showLabels, labelSize, flatten, canFlatten,
       onColumnsChange(n) { columns = n; renderGrid(/* skeleton */ true); },
       onColumnsCommit(n) { columns = n; animateGridChange(); emitChange(); },
       onLayoutChange(l)  { layout = l; animateGridChange(); emitChange(); },
@@ -88,6 +97,10 @@ export default function SelectFromGrid(container, props) {
         wrapper.classList.toggle("sfg-hide-labels", !showLabels);
         emitChange();
       },
+      onFlattenToggle(v) {
+        flatten = v;
+        emitChange();
+      },
       onLabelSizeChange(n) {
         labelSize = n;
         wrapper.style.setProperty("--sfg-label-size", n + "px");
@@ -95,6 +108,11 @@ export default function SelectFromGrid(container, props) {
       onLabelSizeCommit(n) {
         labelSize = n;
         emitChange();
+      },
+      onCopy(btn) {
+        // The selection if there is one, otherwise everything.
+        const picked = selectedIndices.length ? selectedIndices : items.map((_, i) => i);
+        copyText(picked.filter((i) => items[i]).map((i) => listRowText(items[i])).join("\n"), btn);
       },
       onFullscreen() {
         viewer.open(selectedIndices.length ? selectedIndices[0] : 0);
@@ -106,6 +124,7 @@ export default function SelectFromGrid(container, props) {
     getSelected:   () => selectedIndices,
     isMultiSelect: () => multiSelect,
     isDisabled:    () => isDisabled,
+    isSelectable:  () => selectable,
     onToggle:      (idx) => toggleSelection(idx),
     onRemove:      (idx) => setSelection(selectedIndices.filter((i) => i !== idx)),
   });
@@ -131,6 +150,7 @@ export default function SelectFromGrid(container, props) {
       layout,
       show_labels: showLabels,
       label_size:  labelSize,
+      flatten,
     });
   }
 
@@ -150,6 +170,7 @@ export default function SelectFromGrid(container, props) {
 
   // Click semantics: toggle in multi-select; in single-select, picking another replaces it.
   function toggleSelection(idx) {
+    if (!selectable) return;
     const alreadySelected = selectedIndices.includes(idx);
     if (multiSelect) {
       setSelection(alreadySelected ? selectedIndices.filter((i) => i !== idx) : [...selectedIndices, idx]);
@@ -177,8 +198,11 @@ export default function SelectFromGrid(container, props) {
 
   function applyGridLayout() {
     const isMasonry = layout === "masonry";
+    const isList    = layout === "list";
     grid.classList.toggle("layout-masonry", isMasonry);
-    if (isMasonry) {
+    grid.classList.toggle("layout-list", isList);
+    wrapper.classList.toggle("sfg-list-mode", isList);
+    if (isMasonry || isList) {
       grid.style.gridTemplateColumns = "";
       grid.style.gridAutoRows = "";
     } else {
@@ -188,7 +212,7 @@ export default function SelectFromGrid(container, props) {
   }
 
   // Keep grid rows square when the node is resized
-  const gridRO = new ResizeObserver(() => { if (layout !== "masonry") updateGridRows(); });
+  const gridRO = new ResizeObserver(() => { if (layout === "grid") updateGridRows(); });
   gridRO.observe(grid);
 
   // Lazy-hydrate media cells as they scroll into view
@@ -408,6 +432,43 @@ export default function SelectFromGrid(container, props) {
     }, EXIT_MS + Math.min(cells.length * 6, 40) + 20);
   }
 
+  // One line of text per item: the source path for media, compact JSON for a dict, the text itself otherwise.
+  function listRowText(item) {
+    switch (item.type) {
+      case "image":
+      case "video":
+      case "audio":
+        return item.source || item.label || item.url || "";
+      case "dict":
+        try { return JSON.stringify(JSON.parse(item.value)); } catch { return item.value || "{}"; }
+      default:
+        return item.value !== undefined ? String(item.value) : (item.label || "");
+    }
+  }
+
+  // Briefly swaps a button's icon for a check so the copy is visible. A second copy restarts the timer
+  // and always restores a fresh copy icon, so the check can't get stuck.
+  function flashCopied(btn) {
+    clearTimeout(btn._copiedTimer);
+    btn.replaceChildren(mkIcon("check", 12));
+    btn._copiedTimer = setTimeout(() => btn.replaceChildren(mkIcon("copy", 12)), 1000);
+  }
+
+  function copyText(text, btn) {
+    const done = () => flashCopied(btn);
+    const legacy = () => {
+      // Fallback for hosts where the async clipboard API is blocked.
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.cssText = "position:fixed;opacity:0;";
+      document.body.appendChild(ta);
+      ta.select();
+      try { if (document.execCommand("copy")) done(); } finally { ta.remove(); }
+    };
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, legacy);
+    else legacy();
+  }
+
   function renderGrid(skeleton = false) {
     grid.innerHTML = "";
     applyGridLayout();
@@ -421,7 +482,29 @@ export default function SelectFromGrid(container, props) {
       return;
     }
 
-    if (layout === "masonry") {
+    if (layout === "list") {
+      items.forEach((item, idx) => {
+        const row = document.createElement("div");
+        row.className = "sfg-cell sfg-list-row" + (selectedIndices.includes(idx) ? " selected" : "");
+        row.dataset.idx = idx;
+        const text = document.createElement("span");
+        text.textContent = listRowText(item);
+        row.appendChild(text);
+        const copy = document.createElement("button");
+        copy.type = "button";
+        copy.className = "sfg-copy-btn";
+        copy.title = "Copy";
+        copy.appendChild(mkIcon("copy", 12));
+        // Stop here so the grid doesn't treat the press as a selection click or lasso start
+        copy.addEventListener("pointerdown", (e) => e.stopPropagation());
+        copy.addEventListener("click", (e) => {
+          e.stopPropagation();
+          copyText(listRowText(item), copy);
+        });
+        row.appendChild(copy);
+        grid.appendChild(row);
+      });
+    } else if (layout === "masonry") {
       const cols = Array.from({ length: columns }, () => {
         const col = document.createElement("div");
         col.className = "sfg-masonry-col";
@@ -495,7 +578,7 @@ export default function SelectFromGrid(container, props) {
 
     // Lasso is only created in multi-select mode
     let lasso = null;
-    if (multiSelect) {
+    if (multiSelect && selectable) {
       lasso = document.createElement("div");
       lasso.className = "sfg-lasso";
       Object.assign(lasso.style, { left: startX + "px", top: startY + "px", width: "0", height: "0" });
@@ -581,6 +664,14 @@ export default function SelectFromGrid(container, props) {
     }
   });
 
+  // Display-only grids drop the selection chrome. The count normally pushes fullscreen to the right edge.
+  function applySelectable() {
+    countEl.style.display = selectable ? "" : "none";
+    clearBtn.style.display = selectable ? "" : "none";
+    fullscreenBtn.style.marginLeft = selectable ? "" : "auto";
+  }
+  applySelectable();
+
   // ── Initial render ────────────────────────────────────────────────────────
   renderGrid();
 
@@ -597,8 +688,11 @@ export default function SelectFromGrid(container, props) {
     const newColumns     = newVal.columns            || 3;
     const newLayout      = newVal.layout             || "grid";
     const newMultiSelect = (newVal.settings?.multi_select) !== false;
+    const newSelectable  = (newVal.settings?.selectable) !== false;
     const newShowLabels  = newVal.show_labels !== false;
     const newLabelSize   = newVal.label_size  || 10;
+    const newFlatten     = newVal.flatten !== false;
+    const newCanFlatten  = newVal.settings?.can_flatten === true;
 
     let needsRender = false;
 
@@ -620,6 +714,7 @@ export default function SelectFromGrid(container, props) {
       layout = newLayout;
       gridBtn.classList.toggle("active",  layout === "grid");
       masonryBtn.classList.toggle("active", layout === "masonry");
+      listBtn.classList.toggle("active", layout === "list");
       needsRender = true;
     }
     const multiSelectChanged = newMultiSelect !== multiSelect;
@@ -631,10 +726,23 @@ export default function SelectFromGrid(container, props) {
         needsRender = true;
       }
     }
+    const selectableChanged = newSelectable !== selectable;
+    if (selectableChanged) {
+      selectable = newSelectable;
+      applySelectable();
+    }
     if (newShowLabels !== showLabels) {
       showLabels = newShowLabels;
       labelsBtn.classList.toggle("active", showLabels);
       wrapper.classList.toggle("sfg-hide-labels", !showLabels);
+    }
+    if (newFlatten !== flatten) {
+      flatten = newFlatten;
+      flattenBtn.classList.toggle("active", flatten);
+    }
+    if (newCanFlatten !== canFlatten) {
+      canFlatten = newCanFlatten;
+      flattenBtn.style.display = canFlatten ? "" : "none";
     }
     if (newLabelSize !== labelSize) {
       labelSize = newLabelSize;
@@ -645,7 +753,7 @@ export default function SelectFromGrid(container, props) {
 
     latestValue = newVal;
     if (needsRender) renderGrid();
-    if (needsRender || disabledChanged || multiSelectChanged) viewer.refresh();
+    if (needsRender || disabledChanged || multiSelectChanged || selectableChanged) viewer.refresh();
   }
 
   // ── Cleanup ───────────────────────────────────────────────────────────────

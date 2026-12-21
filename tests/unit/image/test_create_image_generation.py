@@ -73,7 +73,7 @@ def written(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
 @pytest.fixture
 def node() -> GenerateImage:
     created = GenerateImage(name="GenerateImage")
-    created.set_parameter_value("model", "gpt-image-1-mini")
+    created.set_parameter_value("model", "gpt-image-2")
     created.set_parameter_value("prompt", "a cat")
     return created
 
@@ -98,10 +98,10 @@ def test_generates_image_with_default_cloud_model_and_returns_agent_with_false_m
 
     config, prompt = generated[0]
     assert config == ImageGenerationConfig(
-        provider=ImageProvider.GRIPTAPE_CLOUD, model="gpt-image-1-mini", image_size="1536x1024"
+        provider=ImageProvider.GRIPTAPE_CLOUD, model="gpt-image-2", image_size="1536x1024"
     )
     assert prompt == "\nUser:\na cat\n"
-    assert declared == ["gpt-image-1-mini"]
+    assert declared == ["gpt-image-2"]
     assert written == [b"image-bytes"]
 
     state = AgentState.from_wire(node.parameter_output_values["agent"])
@@ -167,7 +167,7 @@ def test_enhance_prompt_runs_agent_model_and_feeds_result_to_image_model(
     with override_model(fake_model(_respond)):
         _drive(node.process())
 
-    assert declared == [ENHANCEMENT_MODEL, "gpt-image-1-mini"]
+    assert declared == [ENHANCEMENT_MODEL, "gpt-image-2"]
     assert generated[0][1] == "a fluffy cat at golden hour"
     request = cast(ModelRequest, seen[0][0])
     user_text = "\n".join(

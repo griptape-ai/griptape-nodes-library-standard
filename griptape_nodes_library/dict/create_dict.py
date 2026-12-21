@@ -18,7 +18,7 @@ class Dictionary(DataNode):
             Parameter(
                 name="keys",
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
-                input_types=["list[str]"],
+                input_types=["list[str]", "list"],
                 type="list[str]",
                 default_value=[],
                 tooltip="List of dictionary keys",

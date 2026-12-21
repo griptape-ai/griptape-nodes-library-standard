@@ -22,7 +22,7 @@ import { mkIcon } from './_icons.js';
 const SWIPE_THRESHOLD = 50;
 
 export function createViewer({
-  getItems, getSelected, isMultiSelect, isDisabled,
+  getItems, getSelected, isMultiSelect, isDisabled, isSelectable,
   onToggle, onRemove,
 }) {
   let current  = 0;
@@ -253,6 +253,9 @@ export function createViewer({
     prevBtn.disabled = current <= 0;
     nextBtn.disabled = current >= items.length - 1;
 
+    const selectable = isSelectable();
+    selectBtn.style.display = selectable ? "" : "none";
+    strip.style.display     = selectable ? "" : "none";
     selectBtn.disabled = isDisabled();
     selectBtn.classList.toggle("active", isSel);
     selectBtn.replaceChildren();
@@ -305,7 +308,7 @@ export function createViewer({
   function step(delta) { show(current + delta); }
 
   function toggleCurrent() {
-    if (isDisabled() || !getItems()[current]) return;
+    if (isDisabled() || !isSelectable() || !getItems()[current]) return;
     onToggle(current);
   }
 

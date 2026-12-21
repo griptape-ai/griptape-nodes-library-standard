@@ -41,9 +41,11 @@ from griptape_nodes_library.video.ltx_audio_to_video_generation import LTXAudioT
 from griptape_nodes_library.video.ltx_image_to_video_generation import LTXImageToVideoGeneration
 from griptape_nodes_library.video.ltx_text_to_video_generation import LTXTextToVideoGeneration
 from griptape_nodes_library.video.ltx_video_alpha_gen import LTXVideoAlphaGen
+from griptape_nodes_library.video.ltx_video_compositing import LTXVideoCompositing
 from griptape_nodes_library.video.ltx_video_extend import LTXVideoExtend
 from griptape_nodes_library.video.ltx_video_reframe import LTXVideoReframe
 from griptape_nodes_library.video.ltx_video_retake import LTXVideoRetake
+from griptape_nodes_library.video.ltx_video_shot_edit import LTXVideoShotEdit
 from griptape_nodes_library.video.ltx_video_to_video_hdr import LTXVideoToVideoHDR
 from griptape_nodes_library.video.ltx_video_upscale import LTXVideoUpscale
 
@@ -96,6 +98,8 @@ SUFFIXED_NODES = [
     (LTXVideoToVideoHDR, "ltx-hdr-2", "ltx-hdr-2:video-to-video-hdr"),
     (LTXVideoAlphaGen, "ltx", "ltx:video-alpha-gen"),
     (LTXVideoUpscale, "ltx", "ltx:video-upscale"),
+    (LTXVideoCompositing, "ltx", "ltx:video-compositing"),
+    (LTXVideoShotEdit, "ltx", "ltx:video-shot-edit"),
     (KlingTextToVideoGeneration, "kling-v3", "kling-v3:text2video"),
     (KlingImageToVideoGeneration, "kling-v3", "kling-v3:image2video"),
     (KlingOmniVideoGeneration, "kling-v3-omni", "kling-v3-omni:omnivideo"),

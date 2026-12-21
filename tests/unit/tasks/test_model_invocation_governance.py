@@ -41,6 +41,8 @@ from griptape_nodes_library.llm.testing import fake_model
 from griptape_nodes_library.tasks.mcp_task import MCPTaskNode
 from griptape_nodes_library.text.random_text import RandomText
 
+pytestmark = pytest.mark.usefixtures("open_workflow")
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
@@ -214,7 +216,7 @@ class TestInvokeModelDenialStopsHardcodedModelNodes:
     ) -> None:
         node = cast("MCPTaskNode", _create_node("MCPTaskNode"))
         calls = ModelCalls()
-        authorization_hook(_deny_hook(CheckpointAction.INVOKE_MODEL, "gtc_claude_sonnet_5"))
+        authorization_hook(_deny_hook(CheckpointAction.INVOKE_MODEL, "gtc_claude_haiku_5_5"))
 
         setup = node._setup_agent()
         assert setup is not None

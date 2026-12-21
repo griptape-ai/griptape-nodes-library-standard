@@ -8,14 +8,11 @@ from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
 from griptape_nodes.exe_types.param_types.parameter_int import ParameterInt
 from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
 from griptape_nodes.files.file import File
-from griptape_nodes.retained_mode.events.static_file_events import (
-    CreateStaticFileDownloadUrlFromPathRequest,
-    CreateStaticFileDownloadUrlFromPathResultSuccess,
-)
-from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes, logger
+from griptape_nodes.retained_mode.griptape_nodes import logger
 from griptape_nodes.traits.options import Options
 from griptape_nodes.traits.widget import Widget
 
+from griptape_nodes_library.media import browser_url
 from griptape_nodes_library.utils.video_utils import to_video_artifact
 from griptape_nodes_library.video.base_video_processor import BaseVideoProcessor
 
@@ -188,22 +185,7 @@ class CropVideo(BaseVideoProcessor):
     # ── Widget sync ────────────────────────────────────────────────────────────
 
     def _resolve_video_url(self, artifact: Any) -> str:
-        raw = getattr(artifact, "value", "") or ""
-        if not raw:
-            return ""
-        if raw.startswith(("http://", "https://", "data:")):
-            return raw
-        try:
-            resolved = File(raw).resolve()
-        except Exception:
-            return raw
-        try:
-            result = GriptapeNodes.handle_request(CreateStaticFileDownloadUrlFromPathRequest(file_path=resolved))
-            if isinstance(result, CreateStaticFileDownloadUrlFromPathResultSuccess):
-                return result.url
-        except Exception:
-            pass
-        return raw
+        return browser_url(getattr(artifact, "value", "") or "", node_name=self.name)
 
     def _push_video_to_widget(self) -> None:
         """Give the editor widget the video and its size. The crop settings reach it from their own parameters."""
@@ -295,12 +277,7 @@ class CropVideo(BaseVideoProcessor):
             vw = existing.get("video_width") or 0
             vh = existing.get("video_height") or 0
             total_frames = existing.get("total_frames") or 0
-        try:
-            resolved = File(path).resolve()
-            result = GriptapeNodes.handle_request(CreateStaticFileDownloadUrlFromPathRequest(file_path=resolved))
-            url = result.url if isinstance(result, CreateStaticFileDownloadUrlFromPathResultSuccess) else ""
-        except Exception:
-            url = ""
+        url = browser_url(path, fallback="", node_name=self.name, refresh=True)
         new_dict = {
             **existing,
             "video_url": url,
@@ -339,6 +316,21 @@ class CropVideo(BaseVideoProcessor):
         preset, pixel_format, crf = self._get_processing_speed_settings()
         cmd.extend(["-preset", preset, "-pix_fmt", pixel_format, "-crf", str(crf), output_path])
         return cmd
+
+    def _validate_custom_parameters(self) -> list[Exception] | None:
+        if self._get_crop_dimensions() is not None:
+            return None
+        crop_size = self.get_parameter_value("crop_size") or "Custom"
+        if crop_size == "Custom":
+            w = self.get_parameter_value("custom_width") or 0
+            h = self.get_parameter_value("custom_height") or 0
+            msg = (
+                f"{self.name}: crop size is {w}x{h}. Set custom_width and custom_height above 0, "
+                "drag a crop area in the editor, or choose a crop_size preset."
+            )
+        else:
+            msg = f"{self.name}: crop_size {crop_size!r} is not a preset or a WIDTHxHEIGHT size above 0."
+        return [ValueError(msg)]
 
     def _get_custom_parameters(self) -> dict[str, Any]:
         return {}

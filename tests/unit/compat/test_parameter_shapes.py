@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 import openai
 import pytest
-from griptape_nodes.exe_types.core_types import BaseNodeElement, Parameter
+from griptape_nodes.exe_types.core_types import BaseNodeElement, Parameter, ParameterMessage
 
 SNAPSHOT = json.loads((Path(__file__).parent / "fixtures" / "main_parameter_shapes.json").read_text())
 VOLATILE = {"model", "model_provider", "mcp_server_name", "message"}
@@ -58,6 +58,9 @@ def _shape(element: BaseNodeElement, path: str = "") -> list[dict[str, Any]]:
             if name not in VOLATILE:
                 row["default_value"] = d.get("default_value")
             rows.append(json.loads(json.dumps(row, default=repr)))
+        elif isinstance(child, ParameterMessage) and str(name).endswith("_model_list_updated"):
+            # The engine's model access component adds this message; main's nodes never declared it.
+            continue
         elif not str(name).startswith("BaseNodeElement_"):
             rows.append({"name": name, "element": type(child).__name__, "path": path})
         rows.extend(_shape(child, f"{path}/{name}"))

@@ -29,8 +29,7 @@ from griptape_nodes_library.utils.model_invocation import require_model_invocati
 API_KEY_ENV_VAR = "GT_CLOUD_API_KEY"
 SERVICE = "Griptape"
 MODEL_CHOICES = [
-    "gpt-image-1-mini",
-    "gpt-image-1.5",
+    "gpt-image-2",
 ]
 AVAILABLE_SIZES = ["1024x1024", "1536x1024", "1024x1536"]
 DEFAULT_MODEL = MODEL_CHOICES[0]
@@ -47,14 +46,17 @@ Focus on qualities that will make this the most professional looking photo in th
 IMPORTANT: Output must be a single, raw prompt string for an image generation model. Do not include any preamble, explanation, or conversational language."""
 GENERATED_IMAGE_MEMORY = 'I created an image based on your prompt.\n<THOUGHT>\nmeta={"used_tool": True, "tool": "GenerateImageTool"}\n</THOUGHT>'
 
-# GPT-4o is the separate prompt-enhancement model, not an image-model choice.
+# GPT-4o is the separate prompt-enhancement model, not an image-model choice. DALL-E 3 and
+# GPT Image 1, 1 Mini, and 1.5 are retired, so saved workflows that used them land on GPT Image 2.
 LEGACY_MODEL_VALUES = {
-    "GPT Image 1 Mini": "gpt-image-1-mini",
-    "GPT Image 1.5": "gpt-image-1.5",
-    "dall-e-3": "gpt-image-1-mini",
-    "gpt-image-1": "gpt-image-1-mini",
-    "gtc_gpt_image_1_5": "gpt-image-1.5",
-    "gtc_gpt_image_1_mini": "gpt-image-1-mini",
+    "GPT Image 1 Mini": "gpt-image-2",
+    "GPT Image 1.5": "gpt-image-2",
+    "dall-e-3": "gpt-image-2",
+    "gpt-image-1": "gpt-image-2",
+    "gpt-image-1-mini": "gpt-image-2",
+    "gpt-image-1.5": "gpt-image-2",
+    "gtc_gpt_image_1_5": "gpt-image-2",
+    "gtc_gpt_image_1_mini": "gpt-image-2",
 }
 
 
@@ -68,7 +70,7 @@ class GenerateImage(ControlNode):
                 type="Agent",
                 input_types=["Agent"],
                 output_type="Agent",
-                tooltip="None",
+                tooltip="Optional agent. Its conversation is added to the prompt. With enhance_prompt on, its model and rulesets rewrite the prompt.",
                 default_value=None,
                 allowed_modes={ParameterMode.INPUT, ParameterMode.OUTPUT},
             )
@@ -96,7 +98,7 @@ class GenerateImage(ControlNode):
         self.add_parameter(
             ParameterString(
                 name="prompt",
-                tooltip="None",
+                tooltip="Description of the image to generate.",
                 default_value="",
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 multiline=True,
@@ -116,7 +118,7 @@ class GenerateImage(ControlNode):
         self.add_parameter(
             ParameterBool(
                 name="enhance_prompt",
-                tooltip="None",
+                tooltip="Rewrite the prompt with the agent's model (GPT-4o by default) before generating, to add detail.",
                 default_value=False,
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
             )
@@ -124,7 +126,7 @@ class GenerateImage(ControlNode):
         self.add_parameter(
             ParameterImage(
                 name="output",
-                tooltip="None",
+                tooltip="The generated image.",
                 default_value=None,
                 allowed_modes={ParameterMode.PROPERTY, ParameterMode.OUTPUT},
                 ui_options={"pulse_on_run": True},

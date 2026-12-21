@@ -33,7 +33,10 @@ def _iter_proxy_node_classes() -> Iterator[tuple[str, str]]:
         for node in tree.body:
             if not isinstance(node, ast.ClassDef):
                 continue
-            base_names = {base.id for base in node.bases if isinstance(base, ast.Name)}
+            # A base is written either bare (`Base`) or through its module (`module.Base`).
+            base_names = {base.id for base in node.bases if isinstance(base, ast.Name)} | {
+                base.attr for base in node.bases if isinstance(base, ast.Attribute)
+            }
             classes.append((node.name, module_name, base_names))
 
     proxy_base_names = {"GriptapeProxyNode"}
@@ -71,6 +74,22 @@ def test_every_proxy_node_exposes_shared_byok_ui(class_name: str, module_name: s
     assert api_key_provider_parameter is not None
     assert api_key_provider_message is not None
     assert api_key_provider_message.button_link == f"#settings-secrets?filter={provider_config.api_key_name}"
+
+
+@pytest.mark.parametrize(("class_name", "module_name"), PROXY_NODE_CLASSES)
+def test_every_proxy_node_warns_when_own_key_is_missing(
+    class_name: str, module_name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "griptape_nodes_library.proxy.proxy_auth_provider_parameter.get_secret",
+        lambda _name, *, error_on_missing=True: None,  # noqa: ARG005
+    )
+    node_class = getattr(importlib.import_module(module_name), class_name)
+    node = node_class(name=class_name)
+
+    node.set_parameter_value("api_key_provider", value=True)
+
+    assert node.get_message_by_name_or_element_id("api_key_provider_message").hide is False
 
 
 @pytest.mark.asyncio
@@ -220,3 +239,13 @@ async def test_submit_generation_logs_sanitized_payload(
     assert "Request payload:" in caplog.text
     assert "RAW_IMAGE_BASE64_PAYLOAD" not in caplog.text
     assert "RAW_BYTES_BASE64_PAYLOAD" not in caplog.text
+
+
+def test_the_wiring_test_covers_nodes_whose_base_is_written_through_its_module() -> None:
+    """`LTXVideoLayoutToRender(ltx_video_vfx_base.LTXVideoVfxBase)` names its base through a module.
+
+    A walk that followed only bare base names skipped these, so a missing customer-key registration went unseen.
+    """
+    covered = {class_name for class_name, _module in PROXY_NODE_CLASSES}
+
+    assert {"LTXVideoCompositing", "LTXVideoShotEdit", "LTXVideoLayoutToRender"} <= covered

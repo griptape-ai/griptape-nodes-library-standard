@@ -30,6 +30,7 @@ from griptape_nodes.traits.options import Options
 from griptape_nodes.traits.slider import Slider
 from PIL import Image
 
+from griptape_nodes_library.media import validate_url
 from griptape_nodes_library.utils.ffmpeg_utils import describe_ffmpeg_failure
 from griptape_nodes_library.utils.image_utils import (
     dict_to_image_url_artifact,
@@ -39,7 +40,6 @@ from griptape_nodes_library.utils.video_utils import (
     detect_video_format,
     dict_to_video_url_artifact,
     to_video_artifact,
-    validate_url,
 )
 
 

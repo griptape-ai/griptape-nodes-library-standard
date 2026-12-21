@@ -5,6 +5,7 @@ from griptape_nodes.exe_types.param_types.parameter_bool import ParameterBool
 from griptape_nodes.exe_types.param_types.parameter_float import ParameterFloat
 from griptape_nodes.traits.slider import Slider
 
+from griptape_nodes_library.utils.ffmpeg_utils import build_atempo_filter
 from griptape_nodes_library.video.base_video_processor import BaseVideoProcessor
 
 
@@ -15,10 +16,6 @@ class ChangeSpeed(BaseVideoProcessor):
     MIN_SPEED = 0.1
     MAX_SPEED = 10.0
     DEFAULT_SPEED = 1.0
-
-    # Audio filter constants
-    ATEMPO_MIN_SPEED = 0.5
-    ATEMPO_MAX_SPEED = 2.0
 
     def _setup_custom_parameters(self) -> None:
         """Setup speed change parameters."""
@@ -60,19 +57,7 @@ class ChangeSpeed(BaseVideoProcessor):
         ffmpeg_path, _ = self._get_ffmpeg_paths()
 
         if include_audio:
-            # Audio needs to be speed-adjusted to match the video speed change
-            # Use atempo filter with speed ratio calculation
-            # Note: atempo has limits (0.5x to 2.0x), so we may need to chain multiple filters
-            if speed >= self.ATEMPO_MIN_SPEED and speed <= self.ATEMPO_MAX_SPEED:
-                audio_filter = f"atempo={speed}"
-            else:
-                # For extreme speed changes, we'll need to chain atempo filters
-                # This is a simplified approach - in practice, you might want more sophisticated handling
-                audio_filter = (
-                    f"atempo={self.ATEMPO_MAX_SPEED},atempo={self.ATEMPO_MAX_SPEED}"
-                    if speed > self.ATEMPO_MAX_SPEED
-                    else f"atempo={self.ATEMPO_MIN_SPEED},atempo={self.ATEMPO_MIN_SPEED}"
-                )
+            audio_filter = build_atempo_filter(speed)
 
             # Get processing speed settings
             preset, pix_fmt, crf = self._get_processing_speed_settings()

@@ -85,14 +85,6 @@ def test_returning_to_griptape_cloud_restores_the_cloud_models(agent: Agent, mon
     assert agent.get_parameter_value("model") in agent._model_access.model_choices
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ModelAccessComponent.reinstall_options() adds a second Options trait rather than replacing "
-    "the first, so the stale trait -- whose choices _update_option_choices overwrote with the provider's "
-    "models -- keeps governing conversion, and the component's legacy keys never return. A saved legacy "
-    "value then snaps to choices[0] instead of migrating. Fixed by the engine's dropdown-vocabulary API; "
-    "drop this marker when the engine pin bumps.",
-)
 def test_returning_to_griptape_cloud_restores_the_legacy_vocabulary(
     agent: Agent, monkeypatch: pytest.MonkeyPatch
 ) -> None:

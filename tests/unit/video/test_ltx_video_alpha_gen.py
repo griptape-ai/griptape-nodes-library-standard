@@ -2,20 +2,27 @@
 
 from __future__ import annotations
 
+import base64
 import dataclasses
+import io
 import json
+import os
+import struct
 import subprocess
 import threading
+import zlib
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from griptape.artifacts import VideoUrlArtifact
 from griptape_nodes.exe_types.core_types import NodeError, Parameter
+from PIL import Image, ImageCms
 
 from griptape_nodes_library.proxy.griptape_proxy_node import DIRECT_DOWNLOAD_PARAMETER
 from griptape_nodes_library.proxy.hosted_artifacts import ArtifactKind, HostedArtifact, HostedArtifactError
 from griptape_nodes_library.proxy.output_size import estimate_prores_4444_bytes
+from griptape_nodes_library.video import inline_video_probe
 from griptape_nodes_library.video import ltx_video_alpha_gen as alpha_module
 from griptape_nodes_library.video.ltx_video_alpha_gen import LTXVideoAlphaGen
 
@@ -40,8 +47,8 @@ def _hidden(node: LTXVideoAlphaGen, name: str) -> bool:
     return bool(_param(node, name).ui_options.get("hide"))
 
 
-def _probed(width: int, height: int, frames: int = 100, duration: float = 4.0) -> Any:
-    return alpha_module._ProbeResult(width, height, frames, duration)
+def _probed(width: int, height: int, frames: int = 100, duration: float = 4.0, fps: float = 0.0) -> Any:
+    return alpha_module._ProbeResult(width, height, frames, duration, fps)
 
 
 def _stub_probe(node: LTXVideoAlphaGen, monkeypatch: pytest.MonkeyPatch, result: Any) -> MagicMock:
@@ -87,6 +94,16 @@ async def test_payload_requires_a_video() -> None:
     [
         (1920, 1080, 3072, None),
         (1920, 1080, 3073, "3073 frames"),
+        # Below 1080 is still the 1080 tier.
+        (1280, 720, 3072, None),
+        (1280, 720, 3073, "3073 frames"),
+        (2560, 1440, 2800, None),
+        (2560, 1440, 2801, "2801 frames"),
+        (1440, 2560, 2801, "2801 frames"),
+        (3840, 2160, 720, None),
+        (3840, 2160, 721, "721 frames"),
+        # Portrait uses the short side too.
+        (2160, 3840, 721, "721 frames"),
         (3840, 2160, 100, None),
         (3842, 1080, 100, "long side is 3842"),
         (1080, 3842, 100, "long side is 3842"),
@@ -97,6 +114,10 @@ async def test_payload_requires_a_video() -> None:
         (3200, 899, 100, "aspect ratio"),
         (899, 3200, 100, "aspect ratio"),
         (900, 3200, 100, None),
+        (854, 480, 100, None),
+        (480, 854, 100, None),
+        (852, 479, 100, "short side is 479"),
+        (479, 852, 100, "short side is 479"),
     ],
 )
 def test_validation_boundaries(
@@ -111,6 +132,52 @@ def test_validation_boundaries(
     with pytest.raises(NodeError, match=message) as excinfo:
         node._validate_video_input(VIDEO_URL)
     assert "'input video'" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("fps", "message"),
+    [
+        (1.0, None),
+        (24.0, None),
+        (0.99, "0.99 fps"),
+        (0.5, "0.5 fps"),
+        # An unknown rate (ffprobe reported none) is not rejected.
+        (0.0, None),
+    ],
+)
+def test_minimum_frame_rate(monkeypatch: pytest.MonkeyPatch, fps: float, message: str | None) -> None:
+    node = _node()
+    _stub_probe(node, monkeypatch, _probed(1920, 1080, frames=10, duration=10.0, fps=fps))
+
+    if message is None:
+        node._validate_video_input(VIDEO_URL)
+        return
+    with pytest.raises(NodeError, match=message) as excinfo:
+        node._validate_video_input(VIDEO_URL)
+    assert "at least 1" in str(excinfo.value)
+    assert "'input video'" in str(excinfo.value)
+
+
+def test_frame_limit_message_names_the_resolution_and_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node()
+    _stub_probe(node, monkeypatch, _probed(3840, 2160, frames=744))
+
+    with pytest.raises(NodeError) as excinfo:
+        node._validate_video_input(VIDEO_URL)
+
+    assert "3840x2160" in str(excinfo.value)
+    assert "744 frames" in str(excinfo.value)
+    assert "up to 720" in str(excinfo.value)
+
+
+def test_probe_reports_the_frame_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = {"width": 1920, "height": 1080, "nb_frames": "48", "duration": "2.0", "avg_frame_rate": "24/1"}
+    _patch_ffprobe(monkeypatch, _ffprobe_output(stream))
+
+    probed = _node()._probe_video(VIDEO_URL)
+
+    assert probed is not None
+    assert probed.fps == 24.0
 
 
 def _ffprobe_output(stream: dict[str, Any], duration: str | None = None) -> MagicMock:
@@ -252,7 +319,7 @@ def test_direct_download_is_used_whenever_the_prores_is_not_requested() -> None:
 
 def test_direct_download_urls_keep_mask_then_prores_order() -> None:
     node = _node()
-    result = {"result": {"rgba_video_url": PRORES_URL, "video_url": MASK_URL}}
+    result = {"result": {"cutout_video_url": PRORES_URL, "matte_video_url": MASK_URL}}
 
     assert node._direct_download_result_urls(result) == [
         (ArtifactKind.VIDEO, MASK_URL),
@@ -263,10 +330,10 @@ def test_direct_download_urls_keep_mask_then_prores_order() -> None:
 @pytest.mark.parametrize(
     ("result", "expected"),
     [
-        ({"result": {"video_url": MASK_URL}}, [(ArtifactKind.VIDEO, MASK_URL)]),
+        ({"result": {"matte_video_url": MASK_URL}}, [(ArtifactKind.VIDEO, MASK_URL)]),
         # No matte: report nothing rather than let the ProRes take the matte's position.
-        ({"result": {"rgba_video_url": PRORES_URL}}, []),
-        ({"result": {"video_url": "", "rgba_video_url": None}}, []),
+        ({"result": {"cutout_video_url": PRORES_URL}}, []),
+        ({"result": {"matte_video_url": "", "cutout_video_url": None}}, []),
         ({"result": "nope"}, []),
         ({}, []),
     ],
@@ -494,17 +561,355 @@ async def test_real_selection_saves_matte_and_prores_to_their_own_outputs(monkey
     assert saved == {"matte": MASK_URL, "rgba": PRORES_URL}
 
 
-def test_direct_download_reads_the_live_result_keys() -> None:
-    """The live API's keys differ from the preview docs (seen on a real job, 2026-11-05)."""
-    result = {"result": {"matte_video_url": MASK_URL, "cutout_video_url": PRORES_URL}}
+def test_direct_download_ignores_the_retired_result_keys() -> None:
+    """LTX's docs name only matte_video_url and cutout_video_url, so the pre-launch names are not read."""
+    result = {"result": {"video_url": MASK_URL, "rgba_video_url": PRORES_URL}}
 
-    assert _node()._direct_download_result_urls(result) == [
-        (ArtifactKind.VIDEO, MASK_URL),
-        (ArtifactKind.VIDEO, PRORES_URL),
-    ]
+    assert _node()._direct_download_result_urls(result) == []
 
 
-def test_direct_download_prefers_live_keys_when_both_spellings_are_present() -> None:
-    result = {"result": {"matte_video_url": MASK_URL, "video_url": "https://other/old.mp4"}}
+# --- subject masks (AlphaGen V2) --------------------------------------------------------------
 
-    assert _node()._direct_download_result_urls(result) == [(ArtifactKind.VIDEO, MASK_URL)]
+
+def _mask_uri(width: int, height: int, mode: str = "L", colour: object = 255) -> str:
+    buffer = io.BytesIO()
+    Image.new(mode, (width, height), colour).save(buffer, format="PNG")  # type: ignore[arg-type]
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+def _decoded_mask(data_uri: str) -> Any:
+    return Image.open(io.BytesIO(base64.b64decode(data_uri.partition(",")[2])))
+
+
+def _mask_node(monkeypatch: pytest.MonkeyPatch, masks: list[Any], *, fps: float = 24.0) -> LTXVideoAlphaGen:
+    node = _node()
+    node.set_parameter_value("video", VIDEO_URL)
+    node.set_parameter_value("subject_masks", masks)
+    _stub_probe(node, monkeypatch, _probed(1920, 1080, frames=240, duration=10.0, fps=fps))
+    monkeypatch.setattr(node, "_resolve_video_uri", AsyncMock(return_value="https://cdn.example/u.mp4"))
+    monkeypatch.setattr(node, "_upload_image_to_public_url", AsyncMock(return_value=None))
+    return node
+
+
+def _serve_masks(monkeypatch: pytest.MonkeyPatch, *uris: str) -> None:
+    monkeypatch.setattr(alpha_module, "prepare_media_data_uri", AsyncMock(side_effect=list(uris)))
+
+
+@pytest.mark.asyncio
+async def test_without_masks_the_payload_has_no_keyframes(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _mask_node(monkeypatch, [])
+
+    assert await node._build_payload() == {"video_uri": "https://cdn.example/u.mp4"}
+
+
+@pytest.mark.asyncio
+async def test_masks_are_sent_as_keyframes_with_their_times(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png", "{outputs}/m1.png"])
+    node.set_parameter_value("mask_times", [0.0, 2.5])
+    _serve_masks(monkeypatch, _mask_uri(1920, 1080), _mask_uri(1920, 1080))
+
+    payload = await node._build_payload()
+
+    assert [keyframe["time"] for keyframe in payload["keyframes"]] == [0.0, 2.5]
+    assert all(keyframe["image_uri"].startswith("data:image/png;base64,") for keyframe in payload["keyframes"])
+
+
+@pytest.mark.asyncio
+async def test_a_single_mask_without_a_time_is_at_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png"])
+    _serve_masks(monkeypatch, _mask_uri(1920, 1080))
+
+    payload = await node._build_payload()
+
+    assert payload["keyframes"][0]["time"] == 0.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "colour"),
+    [("RGBA", (255, 255, 255, 255)), ("RGB", (255, 255, 255)), ("LA", (255, 255))],
+)
+async def test_a_mask_is_re_encoded_as_greyscale_without_alpha(
+    monkeypatch: pytest.MonkeyPatch, mode: str, colour: object
+) -> None:
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png"])
+    _serve_masks(monkeypatch, _mask_uri(1920, 1080, mode, colour))
+
+    payload = await node._build_payload()
+
+    with _decoded_mask(payload["keyframes"][0]["image_uri"]) as mask:
+        assert mask.mode == "L"
+        assert mask.getpixel((0, 0)) == 255
+
+
+@pytest.mark.asyncio
+async def test_transparent_areas_of_a_mask_become_black(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png"])
+    _serve_masks(monkeypatch, _mask_uri(1920, 1080, "RGBA", (255, 255, 255, 0)))
+
+    payload = await node._build_payload()
+
+    with _decoded_mask(payload["keyframes"][0]["image_uri"]) as mask:
+        assert mask.getpixel((0, 0)) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_mask_must_match_the_videos_aspect_ratio(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png"])
+    _serve_masks(monkeypatch, _mask_uri(1080, 1080))
+
+    with pytest.raises(NodeError, match="subject mask 1' is 1080x1080.*source video is 1920x1080"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_at_most_five_masks(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _mask_node(monkeypatch, [f"{{outputs}}/m{i}.png" for i in range(6)])
+    node.set_parameter_value("mask_times", [float(i) for i in range(6)])
+
+    with pytest.raises(NodeError, match="Alpha Gen takes up to 5 masks; you connected 6"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_consecutive_frame_start_times_at_23_976_fps_are_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    fps = 24000 / 1001
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png", "{outputs}/m1.png"], fps=fps)
+    node.set_parameter_value("mask_times", [0.0, 1 / fps])
+    _serve_masks(monkeypatch, _mask_uri(1920, 1080), _mask_uri(1920, 1080))
+
+    payload = await node._build_payload()
+
+    assert len(payload["keyframes"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_negative_mask_time_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png"])
+    node.set_parameter_value("mask_times", [-1.0])
+
+    with pytest.raises(NodeError, match="between 0 and 3072 seconds"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seconds", [3072.01, 1e308])
+async def test_a_mask_time_past_the_longest_input_is_rejected(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png"])
+    node.set_parameter_value("mask_times", [seconds])
+
+    with pytest.raises(NodeError, match="between 0 and 3072 seconds"):
+        await node._build_payload()
+
+
+def test_warnings_in_one_run_are_shown_together() -> None:
+    node = _node()
+    node.status_component = MagicMock()
+
+    node._warn("first")
+    node._warn("second")
+
+    node.status_component.clear_execution_status.assert_called_with(initial_message="first\n\nsecond")
+
+
+def _encoded(image: Any, **save_kwargs: Any) -> str:
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG", **save_kwargs)
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+def _greyscale(encoded: str) -> list[int]:
+    with Image.open(io.BytesIO(base64.b64decode(LTXVideoAlphaGen._greyscale_png(encoded, "mask")))) as mask:
+        assert mask.mode == "L"
+        return [int(mask.getpixel((x, 0))) for x in range(mask.width)]  # type: ignore[arg-type]
+
+
+def test_a_16_bit_mask_is_scaled_not_clipped() -> None:
+    image = Image.new("I;16", (4, 1))
+    image.putdata([0, 300, 32768, 65535])
+
+    assert _greyscale(_encoded(image)) == [0, 1, 127, 255]
+
+
+@pytest.mark.parametrize(
+    ("mode", "colour", "transparent"),
+    [("RGB", (0, 255, 0), (0, 255, 0)), ("L", 200, 200)],
+)
+def test_a_transparent_colour_becomes_black_in_any_mode(mode: str, colour: Any, transparent: Any) -> None:
+    image = Image.new(mode, (2, 1), colour)
+
+    assert _greyscale(_encoded(image, transparency=transparent)) == [0, 0]
+
+
+@pytest.mark.asyncio
+async def test_a_mask_is_judged_against_the_displayed_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Anamorphic: stored 1440x1080 with 4:3 pixels, displayed 1920x1080.
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png"])
+    _stub_probe(node, monkeypatch, alpha_module._ProbeResult(1440, 1080, 240, 10.0, 24.0, 1920, 1080))
+    _serve_masks(monkeypatch, _mask_uri(1920, 1080))
+
+    payload = await node._build_payload()
+
+    assert len(payload["keyframes"]) == 1
+
+
+def test_the_probe_reads_the_sample_aspect_ratio(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node()
+    stream = {"width": 1440, "height": 1080, "sample_aspect_ratio": "4:3", "avg_frame_rate": "24/1", "nb_frames": "48"}
+    completed = MagicMock(stdout=json.dumps({"streams": [stream], "format": {"duration": "2.0"}}))
+    monkeypatch.setattr(alpha_module.run, "get_or_fetch_platform_executables_else_raise", lambda: ("ffmpeg", "ffprobe"))
+    monkeypatch.setattr(alpha_module.subprocess, "run", MagicMock(return_value=completed))
+
+    probed = node._probe_video(VIDEO_URL)
+
+    assert probed is not None
+    assert probed.displayed_size == (1920, 1080)
+
+
+@pytest.mark.parametrize("error", [OSError(7, "Argument list too long"), RuntimeError("ffmpeg is not installed")])
+def test_a_probe_that_cannot_run_leaves_the_video_to_the_proxy(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    node = _node()
+    monkeypatch.setattr(alpha_module.run, "get_or_fetch_platform_executables_else_raise", lambda: ("ffmpeg", "ffprobe"))
+    monkeypatch.setattr(alpha_module.subprocess, "run", MagicMock(side_effect=error))
+
+    assert node._probe_video(VIDEO_URL) is None
+
+
+@pytest.mark.asyncio
+async def test_close_masks_are_not_mapped_to_frames_but_a_repeated_time_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    # On a variable-frame-rate clip two times 0.01 s apart can be distinct frames, and the average rate
+    # can't say, so they are sent as given.
+    node = _mask_node(monkeypatch, ["{outputs}/m0.png", "{outputs}/m1.png"])
+    node.status_component = MagicMock()
+    node.set_parameter_value("mask_times", [1.0, 1.01])
+    _serve_masks(monkeypatch, _mask_uri(1920, 1080), _mask_uri(1920, 1080))
+
+    payload = await node._build_payload()
+
+    assert [keyframe["time"] for keyframe in payload["keyframes"]] == [1.0, 1.01]
+    node.status_component.clear_execution_status.assert_not_called()
+
+    node.set_parameter_value("mask_times", [2.0, 2.0])
+    with pytest.raises(NodeError, match="same time"):
+        await node._build_payload()
+
+
+# --- transparency, colour profiles and the inline video probe -----------------------------------------
+
+
+def _png_with_16_bit_rgb_colour_key(width: int, height: int, key: tuple[int, int, int]) -> str:
+    """A 16-bit RGB PNG with a transparent colour, built by hand: Pillow can't write one."""
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    row = b"\x00" + b"\xff\xff\xff\xfe\xff\xff" * width
+    return base64.b64encode(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 16, 2, 0, 0, 0))
+        + chunk(b"tRNS", struct.pack(">HHH", *key))
+        + chunk(b"IDAT", zlib.compress(row * height))
+        + chunk(b"IEND", b"")
+    ).decode()
+
+
+def test_a_16_bit_greyscale_transparent_value_becomes_black_at_source_precision() -> None:
+    image = Image.new("I;16", (4, 1))
+    image.putdata([0, 300, 301, 65535])
+
+    # 300 is the transparent value: it is black, and 301 (the same level as 300 once scaled to 8 bits) is not.
+    assert _greyscale(_encoded(image, transparency=300)) == [0, 0, 1, 255]
+
+
+def test_a_16_bit_rgb_png_with_a_transparent_colour_is_refused() -> None:
+    # Pillow reads it at 8 bits, where the transparent white and an opaque near-white are the same pixel.
+    with pytest.raises(NodeError, match="16-bit PNG with a transparent colour"):
+        LTXVideoAlphaGen._greyscale_png(_png_with_16_bit_rgb_colour_key(2, 1, (65535, 65535, 65535)), "mask")
+
+
+def test_a_colour_profile_is_not_carried_into_the_greyscale_mask() -> None:
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    source = _encoded(Image.new("RGB", (2, 2), "white"), icc_profile=profile)
+    assert Image.open(io.BytesIO(base64.b64decode(source))).info.get("icc_profile")
+
+    result = LTXVideoAlphaGen._greyscale_png(source, "mask")
+
+    with Image.open(io.BytesIO(base64.b64decode(result))) as mask:
+        assert mask.mode == "L"
+        assert "icc_profile" not in mask.info
+
+
+def test_an_inline_video_is_probed_from_a_temporary_file_that_is_removed(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node()
+    seen: dict[str, Any] = {}
+    stream = {"width": 1280, "height": 720, "avg_frame_rate": "24/1", "nb_frames": "48"}
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> MagicMock:
+        location = cmd[-1]
+        seen["location"] = location
+        seen["existed"] = os.path.exists(location)
+        seen["content"] = open(location, "rb").read() if seen["existed"] else b""  # noqa: SIM115, PTH123
+        return MagicMock(stdout=json.dumps({"streams": [stream], "format": {"duration": "2.0"}}))
+
+    monkeypatch.setattr(alpha_module.run, "get_or_fetch_platform_executables_else_raise", lambda: ("ffmpeg", "ffprobe"))
+    monkeypatch.setattr(alpha_module.subprocess, "run", fake_run)
+    # Far over the 128 KB a single argument can hold on Linux.
+    data_uri = "data:video/mp4;base64," + base64.b64encode(b"v" * 400_000).decode()
+
+    probed = node._probe_video(data_uri)
+
+    assert probed is not None
+    assert not seen["location"].startswith("data:")
+    assert seen["existed"]
+    assert seen["content"] == b"v" * 400_000
+    assert not os.path.exists(seen["location"])
+
+
+def test_an_inline_video_too_large_to_probe_is_left_to_the_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node()
+    monkeypatch.setattr(alpha_module.run, "get_or_fetch_platform_executables_else_raise", lambda: ("ffmpeg", "ffprobe"))
+    runner = MagicMock()
+    monkeypatch.setattr(alpha_module.subprocess, "run", runner)
+    monkeypatch.setattr(inline_video_probe, "MAX_INLINE_PROBE_BYTES", 10)
+
+    assert node._probe_video("data:video/mp4;base64," + "A" * 11) is None
+    runner.assert_not_called()
+
+
+def _hand_built_greyscale_png(depth: int, pixels: list[int], key: int) -> str:
+    """A greyscale PNG with a transparent value, built by hand to get a bit depth Pillow won't write."""
+    width = len(pixels)
+    bits = "".join(f"{pixel:0{depth}b}" for pixel in pixels).ljust(-(-width * depth // 8) * 8, "0")
+    row = b"\x00" + int(bits, 2).to_bytes(len(bits) // 8, "big")
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    return base64.b64encode(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, 1, depth, 0, 0, 0, 0))
+        + chunk(b"tRNS", struct.pack(">H", key))
+        + chunk(b"IDAT", zlib.compress(row))
+        + chunk(b"IEND", b"")
+    ).decode()
+
+
+def test_a_2_bit_greyscale_transparent_value_becomes_black() -> None:
+    # Pillow reads 2-bit samples as 0, 85, 170 and 255 but keeps the transparent value as 2, so 170 stayed grey.
+    encoded = _hand_built_greyscale_png(2, [0, 1, 2, 3], key=2)
+
+    assert _greyscale(encoded) == [0, 85, 0, 255]
+
+
+def test_a_4_bit_greyscale_transparent_value_becomes_black() -> None:
+    encoded = _hand_built_greyscale_png(4, [0, 5, 15, 7], key=5)
+
+    assert _greyscale(encoded) == [0, 0, 255, 119]
+
+
+def test_a_1_bit_greyscale_transparent_value_becomes_black() -> None:
+    encoded = _hand_built_greyscale_png(1, [0, 1, 1, 0], key=1)
+
+    assert _greyscale(encoded) == [0, 0, 0, 0]

@@ -19,6 +19,9 @@ def _publish_workflow_request_handler(request: RequestPayload) -> ResultPayload:
     if not isinstance(request, PublishWorkflowRequest):
         msg = f"Expected PublishWorkflowRequest, got {type(request).__name__}"
         raise TypeError(msg)
+    if request.workflow_name is None:
+        msg = "PublishWorkflowRequest reached the local publisher without a workflow_name"
+        raise ValueError(msg)
     from griptape_nodes_library.publish_workflow.local_publisher import LocalPublisher
 
     publisher = LocalPublisher(
@@ -52,5 +55,7 @@ class GriptapeNodesLibraryAdvanced(AdvancedNodeLibrary):
                 display_name="Publish to Folder",
                 description="Package the workflow as a self-contained project written to a local folder.",
                 icon="folder",
+                configuration_node_type="FolderConfiguration",
+                configuration_node_library_name=library_data.name,
             ),
         )
