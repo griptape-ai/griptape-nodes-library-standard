@@ -4,8 +4,11 @@ from typing import Any
 import httpx
 import httpx2
 import pytest
+from griptape_nodes.retained_mode.events.agent_events import ProviderConfig
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.function import AgentInfo
+from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.test import TestModel
 
 from griptape_nodes_library.llm import models, tools, web
@@ -15,6 +18,7 @@ from griptape_nodes_library.llm.model_config import (
     ModelConfig,
     ModelProvider,
     cloud_model_config,
+    model_config_for_engine_provider,
     model_config_from_legacy_driver,
 )
 from griptape_nodes_library.llm.models import override_model
@@ -79,10 +83,11 @@ class TestModelConfig:
         assert config.provider == ModelProvider.OPENAI_COMPATIBLE
         assert config.api_key == "k"
 
-    def test_legacy_provider_key_resolves_from_engine_after_round_trip(self, monkeypatch) -> None:
+    @pytest.mark.parametrize("provider_type", ["custom", "anthropic"])
+    def test_legacy_provider_key_resolves_from_engine_after_round_trip(self, monkeypatch, provider_type) -> None:
         config = model_config_from_legacy_driver(
             {"type": "OpenAiChatPromptDriver", "model": "m"},
-            {"name": "my-llm", "type": "custom", "base_url": "http://x/v1", "api_key": "k"},
+            {"name": "my-llm", "type": provider_type, "base_url": "http://x/v1", "api_key": "k"},
         )
         restored = ModelConfig.from_wire(config.to_wire())
         assert restored is not None
@@ -91,6 +96,27 @@ class TestModelConfig:
 
         assert restored.api_key is None
         assert models.resolve_api_key(restored) == "from-secret"
+
+    @pytest.mark.parametrize(
+        ("provider_type", "base_url", "expected_provider", "expected_model"),
+        [
+            ("anthropic", "https://api.anthropic.com", ModelProvider.ANTHROPIC, AnthropicModel),
+            ("ollama", "http://localhost:11434/v1", ModelProvider.OLLAMA, OpenAIChatModel),
+            ("custom", "http://x/v1", ModelProvider.OPENAI_COMPATIBLE, OpenAIChatModel),
+        ],
+    )
+    def test_engine_provider_builds_native_model(
+        self, monkeypatch, provider_type, base_url, expected_provider, expected_model
+    ) -> None:
+        provider = ProviderConfig(
+            name="p", type=provider_type, model="m", base_url=base_url, api_key_secret_name="P_KEY"
+        )
+        monkeypatch.setattr(models, "_secret", lambda name: "k" if name == "P_KEY" else None)
+
+        config = model_config_for_engine_provider(provider, "m")
+
+        assert config.provider == expected_provider
+        assert isinstance(models.build_model(config), expected_model)
 
 
 class TestCloudSamplingSettings:

@@ -86,7 +86,7 @@ def cloud_model_config(model: str) -> ModelConfig:
 
 def _engine_provider_kind(provider_type: str | None) -> ModelProvider:
     match provider_type:
-        case ModelProvider.OLLAMA | ModelProvider.LMSTUDIO:
+        case ModelProvider.OLLAMA | ModelProvider.LMSTUDIO | ModelProvider.ANTHROPIC:
             return ModelProvider(provider_type)
         case _:
             return ModelProvider.OPENAI_COMPATIBLE  # "custom" and anything else speaks the OpenAI API
