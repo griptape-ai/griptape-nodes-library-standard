@@ -1,0 +1,531 @@
+from __future__ import annotations
+
+from unittest import mock
+
+import pytest
+from griptape.artifacts import ImageUrlArtifact
+from griptape.artifacts.audio_url_artifact import AudioUrlArtifact
+from griptape.artifacts.video_url_artifact import VideoUrlArtifact
+from griptape_nodes.exe_types.core_types import ParameterList
+from griptape_nodes.traits.options import Options
+
+from griptape_nodes_library.proxy import ArtifactKind
+from griptape_nodes_library.video import happywan_video_generation
+from griptape_nodes_library.video.happywan_video_generation import (
+    ALL_DURATION_CHOICES,
+    HAPPYWAN_MODEL_ID,
+    HAPPYWAN_PRIME_MODEL_ID,
+    MAX_DURATION,
+    MAX_REFERENCE_AUDIO,
+    MAX_REFERENCE_IMAGES,
+    MAX_REFERENCE_VIDEOS,
+    MAX_TOTAL_REFERENCE_ASSETS,
+    MIN_DURATION,
+    PROMPT_MAX_LENGTH,
+    RATIO_CHOICES_4K_ONLY,
+    SMART_DURATION,
+    HappyWanVideoGeneration,
+    ReferenceTaskType,
+)
+
+pytestmark = pytest.mark.usefixtures("open_workflow")
+
+
+def _parameter_by_name(node: HappyWanVideoGeneration, name: str):
+    return next(parameter for parameter in node.parameters if parameter.name == name)
+
+
+def _option_choices(node: HappyWanVideoGeneration, name: str) -> list:
+    return _parameter_by_name(node, name).find_elements_by_type(Options)[0].choices
+
+
+def _is_hidden(node: HappyWanVideoGeneration, name: str) -> bool:
+    return _parameter_by_name(node, name).hide
+
+
+def _parameter_list_by_name(node: HappyWanVideoGeneration, name: str) -> ParameterList:
+    return next(
+        parameter for parameter in node.parameters if isinstance(parameter, ParameterList) and parameter.name == name
+    )
+
+
+def _set_parameter_list_values(node: HappyWanVideoGeneration, name: str, values: list[object]) -> None:
+    parameter_list = _parameter_list_by_name(node, name)
+    parameter_list.clear_list()
+    for value in values:
+        child = parameter_list.add_child_parameter()
+        node.set_parameter_value(child.name, value)
+
+
+def _editing_node(name: str = "HappyWan") -> HappyWanVideoGeneration:
+    node = HappyWanVideoGeneration(name=name)
+    node.set_parameter_value("prompt", "edit the video")
+    node.set_parameter_value("task_type", ReferenceTaskType.EDIT)
+    _set_parameter_list_values(node, "reference_videos", [VideoUrlArtifact("https://public.example/reference.mp4")])
+    return node
+
+
+def _prime_node(name: str = "HappyWanPrime") -> HappyWanVideoGeneration:
+    node = HappyWanVideoGeneration(name=name)
+    node.set_parameter_value("model", HAPPYWAN_PRIME_MODEL_ID)
+    return node
+
+
+def _mock_prepare_media(monkeypatch: pytest.MonkeyPatch, url_by_kind: dict[str, str] | None = None) -> mock.AsyncMock:
+    default_urls = {
+        "image": "data:image/png;base64,aGk=",
+        "video": "data:video/mp4;base64,aGk=",
+        "audio": "data:audio/mpeg;base64,aGk=",
+    }
+    urls = {**default_urls, **(url_by_kind or {})}
+
+    async def fake(value, *, kind, node_name=None, fallback_mime=None):  # noqa: ARG001
+        return urls[kind] if value else None
+
+    mocked = mock.AsyncMock(side_effect=fake)
+    monkeypatch.setattr(happywan_video_generation, "prepare_media_data_uri", mocked)
+    return mocked
+
+
+# --- Model and resolution -------------------------------------------------------------------
+
+
+def test_model_defaults_to_happywan() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    assert node._get_api_model_id() == HAPPYWAN_MODEL_ID
+    assert node._get_catalog_model_id() == HAPPYWAN_MODEL_ID
+
+
+def test_model_dropdown_offers_happywan_and_prime() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    assert node._model_access is not None
+    assert node._model_access.model_choices == [HAPPYWAN_MODEL_ID, HAPPYWAN_PRIME_MODEL_ID]
+
+
+def test_base_model_does_not_offer_4k() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    assert "4K" not in _option_choices(node, "resolution")
+
+
+def test_prime_model_offers_4k() -> None:
+    node = _prime_node()
+    assert "4K" in _option_choices(node, "resolution")
+
+
+def test_switching_away_from_prime_drops_4k_selection() -> None:
+    node = _prime_node()
+    node.set_parameter_value("resolution", "4K")
+    node.set_parameter_value("model", HAPPYWAN_MODEL_ID)
+    assert node.get_parameter_value("resolution") != "4K"
+
+
+# --- Dynamic range (4K only) -----------------------------------------------------------------
+
+
+def test_dynamic_range_hidden_by_default() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    assert _is_hidden(node, "dynamic_range") is True
+
+
+def test_dynamic_range_shown_at_4k() -> None:
+    node = _prime_node()
+    node.set_parameter_value("resolution", "4K")
+    assert _is_hidden(node, "dynamic_range") is False
+
+
+@pytest.mark.asyncio
+async def test_hdr_rejected_without_4k() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "a cat")
+    node.set_parameter_value("dynamic_range", "hdr")
+    with pytest.raises(ValueError, match="hdr"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_hdr_accepted_at_4k(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_prepare_media(monkeypatch)
+    node = _prime_node()
+    node.set_parameter_value("prompt", "a cat")
+    node.set_parameter_value("resolution", "4K")
+    node.set_parameter_value("dynamic_range", "hdr")
+    payload = await node._build_payload()
+    assert payload["parameters"]["dynamic_range"] == "hdr"
+
+
+# --- Output format locked to mp4 at 4K -------------------------------------------------------
+
+
+def test_output_format_locked_to_mp4_at_4k() -> None:
+    node = _prime_node()
+    node.set_parameter_value("output_format", "mov")
+    node.set_parameter_value("resolution", "4K")
+    assert node.get_parameter_value("output_format") == "mp4"
+    assert _option_choices(node, "output_format") == ["mp4"]
+
+
+def test_output_format_choices_restored_off_4k() -> None:
+    node = _prime_node()
+    node.set_parameter_value("resolution", "4K")
+    node.set_parameter_value("resolution", "1080P")
+    assert _option_choices(node, "output_format") == ["mp4", "mov"]
+
+
+# --- Ratio / duration per task type -----------------------------------------------------------
+
+
+def test_ratio_locked_to_adaptive_for_edit_and_extend() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("ratio", "16:9")
+    node.set_parameter_value("task_type", ReferenceTaskType.EDIT)
+    assert node.get_parameter_value("ratio") == "adaptive"
+    assert _option_choices(node, "ratio") == ["adaptive"]
+
+
+def test_ratio_offers_uhd_and_dci_only_at_4k() -> None:
+    node = _prime_node()
+    assert RATIO_CHOICES_4K_ONLY[0] not in _option_choices(node, "ratio")
+    node.set_parameter_value("resolution", "4K")
+    assert set(RATIO_CHOICES_4K_ONLY).issubset(_option_choices(node, "ratio"))
+
+
+def test_duration_locked_to_smart_for_edit() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("duration", 10)
+    node.set_parameter_value("task_type", ReferenceTaskType.EDIT)
+    assert node.get_parameter_value("duration") == SMART_DURATION
+    assert _option_choices(node, "duration") == [SMART_DURATION]
+
+
+def test_duration_choices_restored_off_edit() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("task_type", ReferenceTaskType.EDIT)
+    node.set_parameter_value("task_type", ReferenceTaskType.AUTO)
+    assert _option_choices(node, "duration") == list(ALL_DURATION_CHOICES)
+
+
+# --- Last frame output visibility --------------------------------------------------------------
+
+
+def test_last_frame_output_hidden_by_default() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    assert _is_hidden(node, "last_frame_url") is True
+    assert _is_hidden(node, "last_frame_file") is True
+
+
+def test_last_frame_output_shown_when_requested() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("return_last_frame", True)
+    assert _is_hidden(node, "last_frame_url") is False
+    assert _is_hidden(node, "last_frame_file") is False
+
+
+# --- Prompt / media presence validation ---------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_prompt_too_long_is_rejected() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "x" * (PROMPT_MAX_LENGTH + 1))
+    with pytest.raises(ValueError, match="character limit"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_no_prompt_and_no_media_is_rejected() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    with pytest.raises(ValueError, match="Prompt"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_prompt_only_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_prepare_media(monkeypatch)
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "a cat")
+    payload = await node._build_payload()
+    assert payload["input"] == {"prompt": "a cat"}
+
+
+# --- Task type / media requirement validation ---------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_auto_rejects_reference_media(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_prepare_media(monkeypatch)
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "a cat")
+    _set_parameter_list_values(node, "reference_images", [ImageUrlArtifact("https://example.com/a.png")])
+    with pytest.raises(ValueError, match="auto"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_reference_task_requires_a_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_prepare_media(monkeypatch)
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "a cat")
+    node.set_parameter_value("task_type", ReferenceTaskType.REFERENCE)
+    with pytest.raises(ValueError, match="requires at least one reference"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_reference_task_rejects_frame_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_prepare_media(monkeypatch)
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "a cat")
+    node.set_parameter_value("first_frame", ImageUrlArtifact("https://example.com/a.png"))
+    node.set_parameter_value("task_type", ReferenceTaskType.REFERENCE)
+    _set_parameter_list_values(node, "reference_images", [ImageUrlArtifact("https://example.com/b.png")])
+    with pytest.raises(ValueError, match="First Frame"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_edit_requires_a_reference_video(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_prepare_media(monkeypatch)
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "edit it")
+    node.set_parameter_value("task_type", ReferenceTaskType.EDIT)
+    _set_parameter_list_values(node, "reference_images", [ImageUrlArtifact("https://example.com/a.png")])
+    with pytest.raises(ValueError, match="requires at least one reference video"):
+        await node._build_payload()
+
+
+@pytest.mark.asyncio
+async def test_extend_requires_a_reference_video(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_prepare_media(monkeypatch)
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "extend it")
+    node.set_parameter_value("task_type", ReferenceTaskType.EXTEND)
+    _set_parameter_list_values(node, "reference_images", [ImageUrlArtifact("https://example.com/a.png")])
+    with pytest.raises(ValueError, match="requires at least one reference video"):
+        await node._build_payload()
+
+
+# --- Reference count caps -------------------------------------------------------------------
+
+
+def test_reference_images_over_cap_is_rejected() -> None:
+    """The ParameterList itself enforces max_items through the UI/connection path, so this
+    validates directly against a params dict -- the same defense-in-depth the ratio/duration
+    connection-value tests exercise below."""
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "a cat")
+    params = node._get_parameters()
+    params["task_type"] = ReferenceTaskType.REFERENCE
+    params["reference_images"] = [
+        ImageUrlArtifact(f"https://example.com/{i}.png") for i in range(MAX_REFERENCE_IMAGES + 1)
+    ]
+    with pytest.raises(ValueError, match="reference images"):
+        node._validate_parameters(params)
+
+
+def test_reference_videos_over_cap_is_rejected() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "a cat")
+    params = node._get_parameters()
+    params["task_type"] = ReferenceTaskType.REFERENCE
+    params["reference_videos"] = [
+        VideoUrlArtifact(f"https://example.com/{i}.mp4") for i in range(MAX_REFERENCE_VIDEOS + 1)
+    ]
+    with pytest.raises(ValueError, match="reference videos"):
+        node._validate_parameters(params)
+
+
+def test_reference_audio_over_cap_is_rejected() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "a cat")
+    params = node._get_parameters()
+    params["task_type"] = ReferenceTaskType.REFERENCE
+    params["reference_audio"] = [
+        AudioUrlArtifact(f"https://example.com/{i}.mp3") for i in range(MAX_REFERENCE_AUDIO + 1)
+    ]
+    with pytest.raises(ValueError, match="reference audio"):
+        node._validate_parameters(params)
+
+
+def test_reference_caps_sum_to_the_combined_total() -> None:
+    assert MAX_REFERENCE_IMAGES + MAX_REFERENCE_VIDEOS + MAX_REFERENCE_AUDIO == MAX_TOTAL_REFERENCE_ASSETS
+
+
+# --- Ratio / duration value validation (can arrive over a connection) --------------------------
+
+
+def test_ratio_outside_choices_is_rejected() -> None:
+    """UHD/DCI are only valid once resolution is 4K; a value arriving over a connection must still be checked."""
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "a cat")
+    params = node._get_parameters()
+    params["ratio"] = "UHD"
+    with pytest.raises(ValueError, match="Ratio"):
+        node._validate_parameters(params)
+
+
+@pytest.mark.asyncio
+async def test_duration_outside_range_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_prepare_media(monkeypatch)
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "a cat")
+    params = node._get_parameters()
+    params["duration"] = MAX_DURATION + 1
+    with pytest.raises(ValueError, match="Duration"):
+        node._validate_parameters(params)
+
+
+def test_duration_choices_bounds() -> None:
+    assert ALL_DURATION_CHOICES[0] == SMART_DURATION
+    assert ALL_DURATION_CHOICES[1] == MIN_DURATION
+    assert ALL_DURATION_CHOICES[-1] == MAX_DURATION
+
+
+# --- Payload builder: each media type ------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_payload_includes_first_and_last_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_prepare_media(monkeypatch, {"image": "data:image/png;base64,Zmlyc3Q="})
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "a cat")
+    node.set_parameter_value("first_frame", ImageUrlArtifact("https://example.com/first.png"))
+    node.set_parameter_value("last_frame", ImageUrlArtifact("https://example.com/last.png"))
+
+    payload = await node._build_payload()
+
+    assert payload["input"]["media"] == [
+        {"type": "first_frame", "url": "data:image/png;base64,Zmlyc3Q="},
+        {"type": "last_frame", "url": "data:image/png;base64,Zmlyc3Q="},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_payload_includes_reference_media_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_prepare_media(
+        monkeypatch,
+        {
+            "image": "data:image/png;base64,aW1n",
+            "video": "data:video/mp4;base64,dmlk",
+            "audio": "data:audio/mpeg;base64,YXVk",
+        },
+    )
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "reference them")
+    node.set_parameter_value("task_type", ReferenceTaskType.REFERENCE)
+    _set_parameter_list_values(node, "reference_images", [ImageUrlArtifact("https://example.com/a.png")])
+    _set_parameter_list_values(node, "reference_videos", [VideoUrlArtifact("https://example.com/a.mp4")])
+    _set_parameter_list_values(node, "reference_audio", [AudioUrlArtifact("https://example.com/a.mp3")])
+
+    payload = await node._build_payload()
+
+    assert payload["input"]["media"] == [
+        {"type": "reference_image", "url": "data:image/png;base64,aW1n"},
+        {"type": "reference_video", "url": "data:video/mp4;base64,dmlk"},
+        {"type": "reference_audio", "url": "data:audio/mpeg;base64,YXVk"},
+    ]
+    assert payload["parameters"]["reference_task_type"] == ReferenceTaskType.REFERENCE
+
+
+@pytest.mark.asyncio
+async def test_edit_payload_locks_ratio_and_duration(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_prepare_media(monkeypatch)
+    node = _editing_node()
+
+    payload = await node._build_payload()
+
+    assert payload["parameters"]["reference_task_type"] == ReferenceTaskType.EDIT
+    assert payload["parameters"]["ratio"] == "adaptive"
+    assert payload["parameters"]["duration"] == SMART_DURATION
+    assert payload["input"]["media"] == [{"type": "reference_video", "url": "data:video/mp4;base64,aGk="}]
+
+
+@pytest.mark.asyncio
+async def test_payload_omits_dynamic_range_below_4k(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_prepare_media(monkeypatch)
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "a cat")
+    payload = await node._build_payload()
+    assert "dynamic_range" not in payload["parameters"]
+
+
+# --- Result parsing -------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_failed_status_sets_safe_defaults_and_fails() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    await node._parse_result({"task_status": "FAILED", "error": {"message": "boom"}}, "gen1")
+    assert node.parameter_output_values["video"] is None
+    assert node.get_parameter_value("was_successful") is False
+    assert "boom" in node.get_parameter_value("result_details")
+
+
+@pytest.mark.asyncio
+async def test_successful_result_saves_video_via_hosted_artifact() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    calls: list[tuple[str, str | None]] = []
+
+    async def fake_save(generation_id, output_param, factory, *, kind=None, media_kind="video", output_file=None, **kw):  # noqa: ARG001
+        calls.append((output_param, kind))
+        node.parameter_output_values[output_param] = factory("https://hosted.example/video.mp4", "video.mp4")
+        node._set_status_results(was_successful=True, result_details="ok")
+        return True
+
+    with mock.patch.object(node, "_save_generated_media", side_effect=fake_save):
+        await node._parse_result({"task_status": "SUCCEEDED"}, "gen1")
+
+    assert calls == [("video", ArtifactKind.VIDEO)]
+    assert node.get_parameter_value("was_successful") is True
+
+
+@pytest.mark.asyncio
+async def test_last_frame_is_read_as_a_second_hosted_artifact_when_requested() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("return_last_frame", True)
+    calls: list[tuple[str, str | None]] = []
+
+    async def fake_save(generation_id, output_param, factory, *, kind=None, media_kind="video", output_file=None, **kw):  # noqa: ARG001
+        calls.append((output_param, kind))
+        node.parameter_output_values[output_param] = factory("https://hosted.example/x", "x")
+        node._set_status_results(was_successful=True, result_details="ok")
+        return True
+
+    with mock.patch.object(node, "_save_generated_media", side_effect=fake_save):
+        await node._parse_result({"task_status": "SUCCEEDED"}, "gen1")
+
+    assert calls == [("video", ArtifactKind.VIDEO), ("last_frame_url", ArtifactKind.IMAGE)]
+
+
+@pytest.mark.asyncio
+async def test_last_frame_retrieval_failure_fails_the_run() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("return_last_frame", True)
+
+    async def fake_save(generation_id, output_param, factory, *, kind=None, media_kind="video", output_file=None, **kw):  # noqa: ARG001
+        if output_param == "video":
+            node.parameter_output_values["video"] = factory("https://hosted.example/video.mp4", "video.mp4")
+            node._set_status_results(was_successful=True, result_details="video ok")
+            return True
+        node.parameter_output_values[output_param] = None
+        node._set_status_results(was_successful=False, result_details="the last frame could not be retrieved")
+        return False
+
+    with mock.patch.object(node, "_save_generated_media", side_effect=fake_save):
+        await node._parse_result({"task_status": "SUCCEEDED"}, "gen1")
+
+    assert node._execution_succeeded is False
+    assert node.get_parameter_value("was_successful") is False
+
+
+def test_extract_status_reads_task_status() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    assert node._extract_status({"task_status": "RUNNING"}) == "RUNNING"
+    assert node._extract_status({}) is None
+    assert node._extract_status(None) is None
+
+
+def test_extract_error_message_prefers_error_dict_message() -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    assert node._extract_error_message({"error": {"message": "nope"}}) == "nope"
+    assert node._extract_error_message({"error": "plain"}) == "plain"
+    assert node._extract_error_message({}) == ""

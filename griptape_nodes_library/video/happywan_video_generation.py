@@ -95,7 +95,12 @@ class ReferenceTaskType:
     EXTEND = "extend"
 
 
-TASK_TYPE_OPTIONS = [ReferenceTaskType.AUTO, ReferenceTaskType.REFERENCE, ReferenceTaskType.EDIT, ReferenceTaskType.EXTEND]
+TASK_TYPE_OPTIONS = [
+    ReferenceTaskType.AUTO,
+    ReferenceTaskType.REFERENCE,
+    ReferenceTaskType.EDIT,
+    ReferenceTaskType.EXTEND,
+]
 REFERENCE_VIDEO_REQUIRED_TASKS = (ReferenceTaskType.EDIT, ReferenceTaskType.EXTEND)
 
 
@@ -658,25 +663,22 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
         self._validate_ratio_and_duration(params, task_type=task_type, is_4k=is_4k)
 
     def _validate_reference_counts(self, params: dict[str, Any]) -> None:
-        """Raise if any reference list, or the combined total, exceeds the API's limits."""
+        """Raise if any reference list exceeds the API's per-kind limit.
+
+        The per-kind caps (50 images, 10 videos, 10 audio) already sum to the API's combined
+        70-item cap, so satisfying all three also satisfies the total -- there is no separate
+        total check. ``test_reference_caps_sum_to_the_combined_total`` pins that invariant.
+        """
         caps = {
             REFERENCE_IMAGES_PARAMETER: (MAX_REFERENCE_IMAGES, "reference images"),
             REFERENCE_VIDEOS_PARAMETER: (MAX_REFERENCE_VIDEOS, "reference videos"),
             REFERENCE_AUDIO_PARAMETER: (MAX_REFERENCE_AUDIO, "reference audio clips"),
         }
-        total = 0
         for parameter_name, (cap, label) in caps.items():
             count = len(params.get(parameter_name) or [])
-            total += count
             if count > cap:
                 msg = f"HappyWan supports up to {cap} {label}, got {count}."
                 raise ValueError(msg)
-        if total > MAX_TOTAL_REFERENCE_ASSETS:
-            msg = (
-                f"HappyWan supports up to {MAX_TOTAL_REFERENCE_ASSETS} combined reference images, videos, "
-                f"and audio clips, got {total}."
-            )
-            raise ValueError(msg)
 
     def _validate_ratio_and_duration(self, params: dict[str, Any], *, task_type: str, is_4k: bool) -> None:
         """Raise if ratio or duration is outside what the provider accepts for this task type.
@@ -755,9 +757,7 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
             "parameters": parameters,
         }
 
-    async def _append_media(
-        self, media: list[dict[str, str]], value: Any, *, kind: str, media_type: str
-    ) -> None:
+    async def _append_media(self, media: list[dict[str, str]], value: Any, *, kind: str, media_type: str) -> None:
         if not value:
             return
         url = await prepare_media_data_uri(value, kind=kind, node_name=self.name)
