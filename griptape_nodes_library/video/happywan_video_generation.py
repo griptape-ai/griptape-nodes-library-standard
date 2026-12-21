@@ -449,7 +449,7 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
         self.set_parameter_value("output_file", updated_value)
         self.publish_update_to_parameter("output_file", updated_value)
 
-    def _update_option_choices(self, parameter_name: str, choices: list[Any], *, fallback: Any) -> None:
+    def _restrict_option_choices(self, parameter_name: str, choices: list[Any], *, fallback: Any) -> None:
         """Narrow a parameter's Options to the accepted values, coercing an invalid current value."""
         parameter = self.get_parameter_by_name(parameter_name)
         if parameter is None:
@@ -479,7 +479,7 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
     def _update_parameter_visibility(self) -> None:
         """Show the inputs the selected model and task type use, and lock the settings they constrain."""
         capabilities = _get_model_capabilities(self._get_api_model_id())
-        self._update_option_choices("resolution", list(capabilities.resolutions), fallback=DEFAULT_RESOLUTION)
+        self._restrict_option_choices("resolution", list(capabilities.resolutions), fallback=DEFAULT_RESOLUTION)
 
         resolution = self.get_parameter_value("resolution") or DEFAULT_RESOLUTION
         is_4k = resolution == RESOLUTION_4K
@@ -492,22 +492,22 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
                 self.set_parameter_value("dynamic_range", DEFAULT_DYNAMIC_RANGE)
 
         if is_4k:
-            self._update_option_choices("output_format", [DEFAULT_OUTPUT_FORMAT], fallback=DEFAULT_OUTPUT_FORMAT)
+            self._restrict_option_choices("output_format", [DEFAULT_OUTPUT_FORMAT], fallback=DEFAULT_OUTPUT_FORMAT)
         else:
-            self._update_option_choices("output_format", list(OUTPUT_FORMAT_CHOICES), fallback=DEFAULT_OUTPUT_FORMAT)
+            self._restrict_option_choices("output_format", list(OUTPUT_FORMAT_CHOICES), fallback=DEFAULT_OUTPUT_FORMAT)
 
         task_type = self.get_parameter_value("task_type") or ReferenceTaskType.AUTO
         locks_adaptive_ratio = task_type in REFERENCE_VIDEO_REQUIRED_TASKS
         if locks_adaptive_ratio:
-            self._update_option_choices("ratio", list(ADAPTIVE_ONLY_RATIO_CHOICES), fallback=DEFAULT_RATIO)
+            self._restrict_option_choices("ratio", list(ADAPTIVE_ONLY_RATIO_CHOICES), fallback=DEFAULT_RATIO)
         else:
             ratio_choices = [*ALL_RATIO_CHOICES, *RATIO_CHOICES_4K_ONLY] if is_4k else list(ALL_RATIO_CHOICES)
-            self._update_option_choices("ratio", ratio_choices, fallback=DEFAULT_RATIO)
+            self._restrict_option_choices("ratio", ratio_choices, fallback=DEFAULT_RATIO)
 
         if task_type == ReferenceTaskType.EDIT:
-            self._update_option_choices("duration", list(SMART_ONLY_DURATION_CHOICES), fallback=SMART_DURATION)
+            self._restrict_option_choices("duration", list(SMART_ONLY_DURATION_CHOICES), fallback=SMART_DURATION)
         else:
-            self._update_option_choices("duration", list(ALL_DURATION_CHOICES), fallback=SMART_DURATION)
+            self._restrict_option_choices("duration", list(ALL_DURATION_CHOICES), fallback=SMART_DURATION)
 
         if self.get_parameter_value("return_last_frame"):
             self.show_parameter_by_name(["last_frame_url", "last_frame_file"])
@@ -784,30 +784,18 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
             return
 
         if self.get_parameter_value("return_last_frame"):
-            await self._save_last_frame(result_json)
-
-    async def _save_last_frame(self, result_json: dict[str, Any]) -> None:
-        """Download the returned last frame, if any, into its own project file.
-
-        The video has already been saved at this point, so a missing or unretrievable last frame is
-        logged and leaves ``last_frame_url`` unset rather than failing the whole node.
-        """
-        output = result_json.get("output")
-        last_frame_url = output.get("last_frame_url") if isinstance(output, dict) else None
-        if not isinstance(last_frame_url, str) or not last_frame_url:
-            self._log(f"{self.name}: return_last_frame was requested but the response contained no last frame URL")
-            return
-
-        try:
-            frame_bytes = await self._download_bytes_from_url(last_frame_url, follow_redirects=True)
-            dest = self._last_frame_file.build_file()
-            saved = await dest.awrite_bytes(frame_bytes)
-        except Exception as e:
-            self._log(f"{self.name}: failed to retrieve the last frame from {last_frame_url}: {e}")
-            return
-
-        self.parameter_output_values["last_frame_url"] = ImageUrlArtifact(value=saved.location, name=saved.name)
-        self._log(f"{self.name} saved last frame as {saved.name}")
+            # The proxy hosts the last frame as its own IMAGE artifact alongside the video, so it is
+            # read the same way as the video rather than dug out of the provider's own payload. A
+            # last frame that can't be retrieved fails the run: Return Last Frame was asked for and
+            # not delivered, the same as a video that can't be retrieved.
+            await self._save_generated_media(
+                generation_id,
+                "last_frame_url",
+                lambda v, n: ImageUrlArtifact(value=v, name=n),
+                kind=ArtifactKind.IMAGE,
+                media_kind="last frame",
+                output_file=self._last_frame_file,
+            )
 
     def _extract_error_message(self, response_json: dict[str, Any] | None) -> str:
         """Extract the provider's reason from a failed generation response."""
