@@ -1,0 +1,840 @@
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from functools import partial
+from typing import Any, ClassVar
+
+from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
+from griptape.artifacts.audio_url_artifact import AudioUrlArtifact
+from griptape.artifacts.video_url_artifact import VideoUrlArtifact
+from griptape_nodes.exe_types.core_types import ParameterGroup, ParameterList, ParameterMode
+from griptape_nodes.exe_types.param_components.model_access_component import ModelAccessComponent
+from griptape_nodes.exe_types.param_components.project_file_parameter import ProjectFileParameter
+from griptape_nodes.exe_types.param_types.parameter_bool import ParameterBool
+from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
+from griptape_nodes.exe_types.param_types.parameter_image import ParameterImage
+from griptape_nodes.exe_types.param_types.parameter_int import ParameterInt
+from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
+from griptape_nodes.exe_types.param_types.parameter_video import ParameterVideo
+from griptape_nodes.traits.file_format import FileFormat, FileFormatKind
+from griptape_nodes.traits.options import Options
+from griptape_nodes.utils.artifact_normalization import normalize_artifact_input, normalize_artifact_list
+
+from griptape_nodes_library.media import prepare_media_data_uri
+from griptape_nodes_library.proxy import ArtifactKind, GriptapeProxyNode
+
+logger = logging.getLogger("griptape_nodes")
+
+__all__ = ["HappyWanVideoGeneration"]
+
+HAPPYWAN_MODEL_ID = "happywan"
+HAPPYWAN_PRIME_MODEL_ID = "happywan-prime"
+MODEL_OPTIONS = [HAPPYWAN_MODEL_ID, HAPPYWAN_PRIME_MODEL_ID]
+
+# Per the HappyWan API reference, reference media is capped per kind, plus a combined
+# total across all three kinds.
+MAX_REFERENCE_IMAGES = 50
+MAX_REFERENCE_VIDEOS = 10
+MAX_REFERENCE_AUDIO = 10
+MAX_TOTAL_REFERENCE_ASSETS = 70
+
+PROMPT_MAX_LENGTH = 25_000
+
+RESOLUTION_CHOICES = ["480P", "720P", "1080P"]
+PRIME_RESOLUTION_CHOICES = [*RESOLUTION_CHOICES, "4K"]
+DEFAULT_RESOLUTION = "720P"
+RESOLUTION_4K = "4K"
+
+DYNAMIC_RANGE_CHOICES = ["sdr", "hdr"]
+DEFAULT_DYNAMIC_RANGE = "sdr"
+DYNAMIC_RANGE_HDR = "hdr"
+
+ALL_RATIO_CHOICES = ("adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
+# 4K-only ratio choices, per the HappyWan API reference.
+RATIO_CHOICES_4K_ONLY = ("UHD", "DCI")
+ADAPTIVE_ONLY_RATIO_CHOICES = ("adaptive",)
+DEFAULT_RATIO = "adaptive"
+
+MIN_DURATION = 2
+MAX_DURATION = 45
+SMART_DURATION = -1
+ALL_DURATION_CHOICES = (SMART_DURATION, *range(MIN_DURATION, MAX_DURATION + 1))
+SMART_ONLY_DURATION_CHOICES = (SMART_DURATION,)
+
+OUTPUT_FORMAT_CHOICES = ["mp4", "mov"]
+DEFAULT_OUTPUT_FORMAT = "mp4"
+OUTPUT_FILENAME_BASE = "happywan_video"
+LAST_FRAME_FILENAME = "happywan_last_frame.jpg"
+
+REFERENCE_IMAGES_PARAMETER = "reference_images"
+REFERENCE_VIDEOS_PARAMETER = "reference_videos"
+REFERENCE_AUDIO_PARAMETER = "reference_audio"
+REFERENCE_PARAMETERS = (REFERENCE_IMAGES_PARAMETER, REFERENCE_VIDEOS_PARAMETER, REFERENCE_AUDIO_PARAMETER)
+FRAME_PARAMETERS = ("first_frame", "last_frame")
+
+STATUS_PENDING = "PENDING"
+STATUS_RUNNING = "RUNNING"
+STATUS_SUCCEEDED = "SUCCEEDED"
+STATUS_FAILED = "FAILED"
+STATUS_CANCELED = "CANCELED"
+STATUS_UNKNOWN = "UNKNOWN"
+
+
+class ReferenceTaskType:
+    """The ``reference_task_type`` values the HappyWan API accepts.
+
+    ``auto`` is the only value the API permits for a text-to-video request (no media) or an
+    image-to-video request (first_frame/last_frame only, no reference media); the other three
+    task types all require at least one reference image, video, or audio input.
+    """
+
+    AUTO = "auto"
+    REFERENCE = "reference"
+    EDIT = "edit"
+    EXTEND = "extend"
+
+
+TASK_TYPE_OPTIONS = [ReferenceTaskType.AUTO, ReferenceTaskType.REFERENCE, ReferenceTaskType.EDIT, ReferenceTaskType.EXTEND]
+REFERENCE_VIDEO_REQUIRED_TASKS = (ReferenceTaskType.EDIT, ReferenceTaskType.EXTEND)
+
+
+@dataclass(frozen=True)
+class HappyWanModelCapabilities:
+    """What one HappyWan model accepts.
+
+    Args:
+        display_name: The model's name in error messages and tooltips.
+        resolutions: The ``resolution`` values the model accepts.
+        supports_4k: Whether the model offers 4K (and its dependent dynamic_range/ratio options).
+    """
+
+    display_name: str
+    resolutions: tuple[str, ...]
+    supports_4k: bool
+
+
+HAPPYWAN_MODEL_CAPABILITIES: dict[str, HappyWanModelCapabilities] = {
+    HAPPYWAN_MODEL_ID: HappyWanModelCapabilities(
+        display_name="HappyWan", resolutions=tuple(RESOLUTION_CHOICES), supports_4k=False
+    ),
+    HAPPYWAN_PRIME_MODEL_ID: HappyWanModelCapabilities(
+        display_name="HappyWan Prime", resolutions=tuple(PRIME_RESOLUTION_CHOICES), supports_4k=True
+    ),
+}
+
+
+def _get_model_capabilities(model_id: str) -> HappyWanModelCapabilities:
+    """Return the capability record for a model id, defaulting to HappyWan.
+
+    A model value can arrive over a connection, so an unrecognized value must not raise here --
+    ``_validate_parameters`` reports it with an actionable message instead.
+    """
+    return HAPPYWAN_MODEL_CAPABILITIES.get(model_id, HAPPYWAN_MODEL_CAPABILITIES[HAPPYWAN_MODEL_ID])
+
+
+def _model_display_name(model_id: str) -> str:
+    """Return the model's display name, or the raw id for a model this node does not know."""
+    capabilities = HAPPYWAN_MODEL_CAPABILITIES.get(model_id)
+    return capabilities.display_name if capabilities else model_id
+
+
+class HappyWanVideoGeneration(GriptapeProxyNode):
+    """Generate a video using Alibaba's HappyWan or HappyWan Prime via the Griptape Cloud model proxy.
+
+    HappyWan Prime adds 4K resolution (with an HDR option and two 4K-only aspect ratios); HappyWan
+    is capped at 1080P.
+
+    The ``task_type`` parameter is the API's ``reference_task_type``: ``auto`` covers a text-only
+    prompt or a first/last-frame request, while ``reference``, ``edit``, and ``extend`` each need at
+    least one reference image, video, or audio input, and ``edit``/``extend`` specifically need a
+    reference video -- the asset being edited or extended. ``edit`` also locks ``ratio`` to adaptive
+    and ``duration`` to -1 (intelligent mode), and ``extend`` locks ``ratio`` to adaptive.
+
+    Documentation: https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference
+
+    Inputs:
+        - model (str): HappyWan model to use (default: "happywan")
+        - prompt (str): Text description (max 25,000 characters). Prompt and/or media required.
+        - task_type (str): auto, reference, edit, or extend (default: auto)
+        - first_frame / last_frame (ImageUrlArtifact): Optional frame images
+        - reference_images (list): Up to 50 reference images
+        - reference_videos (list): Up to 10 reference videos (45s combined)
+        - reference_audio (list): Up to 10 reference audio clips (45s combined)
+        - resolution (str): 480P, 720P, 1080P, or 4K (HappyWan Prime only)
+        - dynamic_range (str): sdr or hdr; hdr only with 4K resolution
+        - ratio (str): Output aspect ratio; locked to adaptive for edit/extend
+        - duration (int): Video duration in seconds (2-45), or -1 for intelligent mode;
+            locked to -1 for the edit task
+        - audio (bool): Auto-generate audio for video (default: True)
+        - return_last_frame (bool): Also return the generated video's last frame as a JPEG
+        - output_format (str): mp4 or mov; mov is unavailable at 4K
+        - watermark (bool): Add a watermark (default: False)
+
+    Outputs:
+        - generation_id (str): Griptape Cloud generation id
+        - provider_response (dict): Verbatim response from the model proxy
+        - video (VideoUrlArtifact): Generated video as URL artifact
+        - last_frame_url (ImageUrlArtifact): Generated last frame, when return_last_frame is set
+        - was_successful (bool): Whether the generation succeeded
+        - result_details (str): Details about the generation result or any errors
+    """
+
+    REFERENCE_ASSET_PARAMETERS: ClassVar[tuple[str, ...]] = REFERENCE_PARAMETERS
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.category = "API Nodes"
+        self.description = "Generate video via HappyWan through Griptape Cloud model proxy"
+
+        model_param = ParameterString(
+            name="model",
+            default_value=HAPPYWAN_MODEL_ID,
+            tooltip="Select the HappyWan model to use. HappyWan Prime additionally supports 4K resolution.",
+            allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+            ui_options={"display_name": "Model"},
+        )
+        self.add_parameter(model_param)
+        # License-policy dropdown: the component adds Options + refresh Button traits and
+        # marks the models the license denies; the proxy base refuses a denied selection.
+        self._model_access = ModelAccessComponent(
+            node=self,
+            parameter=model_param,
+            model_choices=MODEL_OPTIONS,
+            default_model=HAPPYWAN_MODEL_ID,
+        )
+
+        self.add_parameter(
+            ParameterString(
+                name="prompt",
+                default_value="",
+                tooltip=f"Text description (max {PROMPT_MAX_LENGTH:,} characters). Prompt and/or media is required.",
+                multiline=True,
+                placeholder_text="Describe the video...",
+                allow_output=False,
+                ui_options={"display_name": "Prompt"},
+            )
+        )
+
+        self.add_parameter(
+            ParameterString(
+                name="task_type",
+                default_value=ReferenceTaskType.AUTO,
+                tooltip=(
+                    "auto covers a text-only prompt or a first/last-frame request. reference, edit, and "
+                    "extend each require at least one reference image, video, or audio input; edit and "
+                    "extend specifically require a reference video to edit or extend."
+                ),
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                ui_options={"display_name": "Task Type"},
+                traits={Options(choices=list(TASK_TYPE_OPTIONS))},
+            )
+        )
+
+        self.add_parameter(
+            ParameterImage(
+                name="first_frame",
+                default_value=None,
+                tooltip="Optional first frame image",
+                allowed_modes={ParameterMode.INPUT},
+                hide_property=True,
+                ui_options={"display_name": "First Frame"},
+            )
+        )
+        self.add_parameter(
+            ParameterImage(
+                name="last_frame",
+                default_value=None,
+                tooltip="Optional last frame image",
+                allowed_modes={ParameterMode.INPUT},
+                hide_property=True,
+                ui_options={"display_name": "Last Frame"},
+            )
+        )
+
+        self.add_parameter(
+            ParameterList(
+                name=REFERENCE_IMAGES_PARAMETER,
+                item_converters=[
+                    partial(normalize_artifact_input, artifact_type=ImageUrlArtifact, accepted_types=(ImageArtifact,))
+                ],
+                input_types=["ImageUrlArtifact", "ImageArtifact", "str"],
+                default_value=[],
+                tooltip=f"Optional reference images (up to {MAX_REFERENCE_IMAGES}).",
+                allowed_modes={ParameterMode.INPUT},
+                ui_options={"display_name": "Reference Images", "expander": True, "hide_property": True},
+                child_prefix="Reference Image",
+                max_items=MAX_REFERENCE_IMAGES,
+            )
+        )
+        self.add_parameter(
+            ParameterList(
+                name=REFERENCE_VIDEOS_PARAMETER,
+                input_types=["VideoUrlArtifact", "str"],
+                type="VideoUrlArtifact",
+                default_value=[],
+                tooltip=(
+                    f"Optional reference videos (up to {MAX_REFERENCE_VIDEOS}, 45s combined). Required for "
+                    "the edit and extend task types -- the video being edited or extended."
+                ),
+                allowed_modes={ParameterMode.INPUT},
+                ui_options={"display_name": "Reference Videos", "expander": True, "hide_property": True},
+                child_prefix="Reference Video",
+                max_items=MAX_REFERENCE_VIDEOS,
+            )
+        )
+        self.add_parameter(
+            ParameterList(
+                name=REFERENCE_AUDIO_PARAMETER,
+                item_converters=[
+                    partial(normalize_artifact_input, artifact_type=AudioUrlArtifact, accepted_types=(AudioArtifact,))
+                ],
+                input_types=["AudioArtifact", "AudioUrlArtifact", "str"],
+                default_value=[],
+                tooltip=f"Optional reference audio (up to {MAX_REFERENCE_AUDIO} clips, 45s combined).",
+                allowed_modes={ParameterMode.INPUT},
+                ui_options={"display_name": "Reference Audio", "expander": True, "hide_property": True},
+                child_prefix="Reference Audio",
+                max_items=MAX_REFERENCE_AUDIO,
+            )
+        )
+
+        with ParameterGroup(name="Generation Settings") as settings_group:
+            ParameterString(
+                name="resolution",
+                default_value=DEFAULT_RESOLUTION,
+                tooltip="Output resolution. 4K is available on HappyWan Prime only.",
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                traits={Options(choices=list(RESOLUTION_CHOICES))},
+            )
+
+            ParameterString(
+                name="dynamic_range",
+                default_value=DEFAULT_DYNAMIC_RANGE,
+                tooltip="Dynamic range. hdr is only available when resolution is 4K.",
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                ui_options={"display_name": "Dynamic Range"},
+                traits={Options(choices=list(DYNAMIC_RANGE_CHOICES))},
+            )
+
+            ParameterString(
+                name="ratio",
+                default_value=DEFAULT_RATIO,
+                tooltip=(
+                    "Output aspect ratio. UHD and DCI are available at 4K resolution only. Locked to "
+                    "adaptive for the edit and extend task types, where the output keeps the input's "
+                    "aspect ratio."
+                ),
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                traits={Options(choices=list(ALL_RATIO_CHOICES))},
+            )
+
+            ParameterInt(
+                name="duration",
+                default_value=SMART_DURATION,
+                tooltip=(
+                    f"Video duration in seconds ({MIN_DURATION}-{MAX_DURATION}), or {SMART_DURATION} for "
+                    f"intelligent mode. Locked to {SMART_DURATION} for the edit task type, where the output "
+                    "duration is decided by the provider."
+                ),
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                traits={Options(choices=list(ALL_DURATION_CHOICES))},
+            )
+
+            ParameterBool(
+                name="audio",
+                default_value=True,
+                tooltip="Auto-generate audio for the video",
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+            )
+
+            ParameterBool(
+                name="return_last_frame",
+                default_value=False,
+                tooltip="Also return the generated video's last frame as a JPEG.",
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+            )
+
+            ParameterString(
+                name="output_format",
+                default_value=DEFAULT_OUTPUT_FORMAT,
+                tooltip="Output container. mov is unavailable at 4K resolution.",
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                traits={Options(choices=list(OUTPUT_FORMAT_CHOICES)), FileFormat(kind=FileFormatKind.VIDEO)},
+            )
+
+            ParameterBool(
+                name="watermark",
+                default_value=False,
+                tooltip="Add a watermark to the video",
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+            )
+
+        self.add_node_element(settings_group)
+
+        # OUTPUTS
+        self.add_parameter(
+            ParameterDict(
+                name="provider_response",
+                tooltip="Verbatim response from Griptape model proxy",
+                allowed_modes={ParameterMode.OUTPUT},
+                hide_property=True,
+                hide=True,
+            )
+        )
+
+        self.add_parameter(
+            ParameterVideo(
+                name="video",
+                tooltip="Generated video as URL artifact",
+                allowed_modes={ParameterMode.OUTPUT, ParameterMode.PROPERTY},
+                settable=False,
+                ui_options={"pulse_on_run": True},
+            )
+        )
+
+        self.add_parameter(
+            ParameterImage(
+                name="last_frame_url",
+                tooltip="Generated video's last frame, when Return Last Frame is enabled",
+                allowed_modes={ParameterMode.OUTPUT},
+                settable=False,
+                hide=True,
+                ui_options={"display_name": "Last Frame"},
+            )
+        )
+
+        self._output_file = ProjectFileParameter(
+            node=self,
+            name="output_file",
+            default_filename=self._default_output_filename(DEFAULT_OUTPUT_FORMAT),
+        )
+        self._output_file.add_parameter()
+
+        self._last_frame_file = ProjectFileParameter(
+            node=self,
+            name="last_frame_file",
+            default_filename=LAST_FRAME_FILENAME,
+            ui_options={"hide": True},
+        )
+        self._last_frame_file.add_parameter()
+
+        self._create_status_parameters(
+            result_details_tooltip="Details about the video generation result or any errors",
+            result_details_placeholder="Generation status and details will appear here.",
+            parameter_group_initially_collapsed=True,
+        )
+
+        self._update_parameter_visibility()
+
+    @staticmethod
+    def _default_output_filename(output_format: str) -> str:
+        return f"{OUTPUT_FILENAME_BASE}.{output_format}"
+
+    def _sync_output_filename(self, output_format: str) -> None:
+        """Rewrite the output filename's extension to match the chosen container.
+
+        Only rewrites while the filename is still one of the format-derived defaults, so a
+        filename the user typed is never clobbered.
+        """
+        current_value = self.get_parameter_value("output_file")
+        default_filenames = {self._default_output_filename(fmt) for fmt in OUTPUT_FORMAT_CHOICES}
+        if current_value not in default_filenames:
+            return
+
+        updated_value = self._default_output_filename(output_format)
+        if current_value == updated_value:
+            return
+
+        self.set_parameter_value("output_file", updated_value)
+        self.publish_update_to_parameter("output_file", updated_value)
+
+    def _update_option_choices(self, parameter_name: str, choices: list[Any], *, fallback: Any) -> None:
+        """Narrow a parameter's Options to the accepted values, coercing an invalid current value."""
+        parameter = self.get_parameter_by_name(parameter_name)
+        if parameter is None:
+            return
+
+        options_traits = parameter.find_elements_by_type(Options)
+        if not options_traits:
+            return
+        options_traits[0].choices = choices
+        # A saved workflow replays ui_options into the parameter's stored dict on load, where
+        # "simple_dropdown" shadows the trait's choices. Writing the key through ui_options keeps
+        # the stored copy in sync (and notifies the UI); updating the trait alone leaves the
+        # dropdown stuck at the save-time choices after a reload.
+        parameter.update_ui_options_key("simple_dropdown", choices)
+
+        current_value = self.get_parameter_value(parameter_name)
+        if current_value not in choices:
+            logger.warning(
+                "%s: %r is not available with the current settings, so %s was reset to %r.",
+                self.name,
+                current_value,
+                parameter_name,
+                fallback,
+            )
+            self.set_parameter_value(parameter_name, fallback)
+
+    def _update_parameter_visibility(self) -> None:
+        """Show the inputs the selected model and task type use, and lock the settings they constrain."""
+        capabilities = _get_model_capabilities(self._get_api_model_id())
+        self._update_option_choices("resolution", list(capabilities.resolutions), fallback=DEFAULT_RESOLUTION)
+
+        resolution = self.get_parameter_value("resolution") or DEFAULT_RESOLUTION
+        is_4k = resolution == RESOLUTION_4K
+
+        if is_4k:
+            self.show_parameter_by_name(["dynamic_range"])
+        else:
+            self.hide_parameter_by_name(["dynamic_range"])
+            if self.get_parameter_value("dynamic_range") != DEFAULT_DYNAMIC_RANGE:
+                self.set_parameter_value("dynamic_range", DEFAULT_DYNAMIC_RANGE)
+
+        if is_4k:
+            self._update_option_choices("output_format", [DEFAULT_OUTPUT_FORMAT], fallback=DEFAULT_OUTPUT_FORMAT)
+        else:
+            self._update_option_choices("output_format", list(OUTPUT_FORMAT_CHOICES), fallback=DEFAULT_OUTPUT_FORMAT)
+
+        task_type = self.get_parameter_value("task_type") or ReferenceTaskType.AUTO
+        locks_adaptive_ratio = task_type in REFERENCE_VIDEO_REQUIRED_TASKS
+        if locks_adaptive_ratio:
+            self._update_option_choices("ratio", list(ADAPTIVE_ONLY_RATIO_CHOICES), fallback=DEFAULT_RATIO)
+        else:
+            ratio_choices = [*ALL_RATIO_CHOICES, *RATIO_CHOICES_4K_ONLY] if is_4k else list(ALL_RATIO_CHOICES)
+            self._update_option_choices("ratio", ratio_choices, fallback=DEFAULT_RATIO)
+
+        if task_type == ReferenceTaskType.EDIT:
+            self._update_option_choices("duration", list(SMART_ONLY_DURATION_CHOICES), fallback=SMART_DURATION)
+        else:
+            self._update_option_choices("duration", list(ALL_DURATION_CHOICES), fallback=SMART_DURATION)
+
+        if self.get_parameter_value("return_last_frame"):
+            self.show_parameter_by_name(["last_frame_url", "last_frame_file"])
+        else:
+            self.hide_parameter_by_name(["last_frame_url", "last_frame_file"])
+
+    def after_value_set(self, parameter: Any, value: Any) -> None:
+        if parameter.name in FRAME_PARAMETERS:
+            artifact = normalize_artifact_input(value, ImageUrlArtifact, accepted_types=(ImageArtifact,))
+            if artifact != value:
+                self.set_parameter_value(parameter.name, artifact)
+
+        if parameter.name in {"model", "resolution", "task_type", "return_last_frame"}:
+            self._update_parameter_visibility()
+
+        if parameter.name == "output_format" and isinstance(value, str):
+            self._sync_output_filename(value)
+
+        return super().after_value_set(parameter, value)
+
+    def validate_before_node_run(self) -> list[Exception] | None:
+        exceptions = super().validate_before_node_run() or []
+        try:
+            self._validate_parameters(self._get_parameters())
+        except ValueError as e:
+            exceptions.append(e)
+        return exceptions if exceptions else None
+
+    def _get_parameters(self) -> dict[str, Any]:
+        first_frame = normalize_artifact_input(
+            self.get_parameter_value("first_frame"), ImageUrlArtifact, accepted_types=(ImageArtifact,)
+        )
+        last_frame = normalize_artifact_input(
+            self.get_parameter_value("last_frame"), ImageUrlArtifact, accepted_types=(ImageArtifact,)
+        )
+
+        reference_images = self.get_parameter_value(REFERENCE_IMAGES_PARAMETER) or []
+        normalized_reference_images = (
+            normalize_artifact_list(reference_images, ImageUrlArtifact, accepted_types=(ImageArtifact,))
+            if reference_images
+            else []
+        )
+        reference_audio = self.get_parameter_value(REFERENCE_AUDIO_PARAMETER) or []
+        normalized_reference_audio = (
+            normalize_artifact_list(reference_audio, AudioUrlArtifact, accepted_types=(AudioArtifact,))
+            if reference_audio
+            else []
+        )
+
+        return {
+            "model_id": self._get_api_model_id(),
+            "prompt": self.get_parameter_value("prompt") or "",
+            "task_type": self.get_parameter_value("task_type") or ReferenceTaskType.AUTO,
+            "resolution": self.get_parameter_value("resolution") or DEFAULT_RESOLUTION,
+            "dynamic_range": self.get_parameter_value("dynamic_range") or DEFAULT_DYNAMIC_RANGE,
+            "ratio": self.get_parameter_value("ratio") or DEFAULT_RATIO,
+            "duration": self.get_parameter_value("duration"),
+            "audio": self.get_parameter_value("audio"),
+            "return_last_frame": self.get_parameter_value("return_last_frame"),
+            "output_format": self.get_parameter_value("output_format") or DEFAULT_OUTPUT_FORMAT,
+            "watermark": self.get_parameter_value("watermark"),
+            "first_frame": first_frame,
+            "last_frame": last_frame,
+            REFERENCE_IMAGES_PARAMETER: normalized_reference_images,
+            REFERENCE_VIDEOS_PARAMETER: [
+                value for value in self.get_parameter_value(REFERENCE_VIDEOS_PARAMETER) or [] if value
+            ],
+            REFERENCE_AUDIO_PARAMETER: normalized_reference_audio,
+        }
+
+    def _validate_parameters(self, params: dict[str, Any]) -> None:
+        """Validate the model, media counts, task-type media requirements, and settings constraints."""
+        model_id = params["model_id"]
+        if model_id not in HAPPYWAN_MODEL_CAPABILITIES:
+            supported = ", ".join(HAPPYWAN_MODEL_CAPABILITIES)
+            msg = f"Unknown model {model_id!r}. Supported models: {supported}."
+            raise ValueError(msg)
+        capabilities = HAPPYWAN_MODEL_CAPABILITIES[model_id]
+
+        prompt = params["prompt"]
+        if len(prompt) > PROMPT_MAX_LENGTH:
+            msg = f"'Prompt' is {len(prompt):,} characters, which is over the {PROMPT_MAX_LENGTH:,} character limit."
+            raise ValueError(msg)
+
+        has_frames = any(params.get(name) is not None for name in FRAME_PARAMETERS)
+        has_references = any(params.get(name) for name in REFERENCE_PARAMETERS)
+        if not prompt.strip() and not has_frames and not has_references:
+            msg = "Provide a 'Prompt' and/or at least one media input (frame or reference)."
+            raise ValueError(msg)
+
+        self._validate_reference_counts(params)
+
+        task_type = params["task_type"]
+        if task_type not in TASK_TYPE_OPTIONS:
+            supported = ", ".join(TASK_TYPE_OPTIONS)
+            msg = f"Unknown task type {task_type!r}. Supported task types: {supported}."
+            raise ValueError(msg)
+
+        if task_type == ReferenceTaskType.AUTO:
+            if has_references:
+                msg = (
+                    "'Task Type' is auto, but reference image/video/audio inputs are connected. auto is only "
+                    "for a text-only prompt or a first/last-frame request -- switch 'Task Type' to reference, "
+                    "edit, or extend, or clear the reference inputs."
+                )
+                raise ValueError(msg)
+        else:
+            if has_frames:
+                msg = (
+                    f"'First Frame'/'Last Frame' inputs are only used when 'Task Type' is "
+                    f"{ReferenceTaskType.AUTO}. Switch 'Task Type' to {ReferenceTaskType.AUTO}, or clear the "
+                    "frame inputs."
+                )
+                raise ValueError(msg)
+            if not has_references:
+                msg = (
+                    f"The {task_type} task type requires at least one reference image, video, or audio "
+                    f"input. Connect a reference, or switch 'Task Type' to {ReferenceTaskType.AUTO}."
+                )
+                raise ValueError(msg)
+            if task_type in REFERENCE_VIDEO_REQUIRED_TASKS and not params.get(REFERENCE_VIDEOS_PARAMETER):
+                msg = (
+                    f"The {task_type} task type requires at least one reference video -- the video to "
+                    f"{task_type}. Connect a video to 'Reference Videos', or switch 'Task Type'."
+                )
+                raise ValueError(msg)
+
+        resolution = params["resolution"]
+        if resolution not in capabilities.resolutions:
+            accepted = ", ".join(capabilities.resolutions)
+            msg = f"{_model_display_name(model_id)} supports resolution {accepted}, got {resolution!r}."
+            raise ValueError(msg)
+        is_4k = resolution == RESOLUTION_4K
+
+        dynamic_range = params["dynamic_range"]
+        if dynamic_range not in DYNAMIC_RANGE_CHOICES:
+            accepted = ", ".join(DYNAMIC_RANGE_CHOICES)
+            msg = f"'Dynamic Range' must be one of {accepted}, got {dynamic_range!r}."
+            raise ValueError(msg)
+        if dynamic_range == DYNAMIC_RANGE_HDR and not is_4k:
+            msg = "'Dynamic Range' can only be hdr when 'Resolution' is 4K."
+            raise ValueError(msg)
+
+        if is_4k and params["output_format"] != DEFAULT_OUTPUT_FORMAT:
+            msg = f"'Output Format' must be {DEFAULT_OUTPUT_FORMAT} when 'Resolution' is 4K."
+            raise ValueError(msg)
+
+        self._validate_ratio_and_duration(params, task_type=task_type, is_4k=is_4k)
+
+    def _validate_reference_counts(self, params: dict[str, Any]) -> None:
+        """Raise if any reference list, or the combined total, exceeds the API's limits."""
+        caps = {
+            REFERENCE_IMAGES_PARAMETER: (MAX_REFERENCE_IMAGES, "reference images"),
+            REFERENCE_VIDEOS_PARAMETER: (MAX_REFERENCE_VIDEOS, "reference videos"),
+            REFERENCE_AUDIO_PARAMETER: (MAX_REFERENCE_AUDIO, "reference audio clips"),
+        }
+        total = 0
+        for parameter_name, (cap, label) in caps.items():
+            count = len(params.get(parameter_name) or [])
+            total += count
+            if count > cap:
+                msg = f"HappyWan supports up to {cap} {label}, got {count}."
+                raise ValueError(msg)
+        if total > MAX_TOTAL_REFERENCE_ASSETS:
+            msg = (
+                f"HappyWan supports up to {MAX_TOTAL_REFERENCE_ASSETS} combined reference images, videos, "
+                f"and audio clips, got {total}."
+            )
+            raise ValueError(msg)
+
+    def _validate_ratio_and_duration(self, params: dict[str, Any], *, task_type: str, is_4k: bool) -> None:
+        """Raise if ratio or duration is outside what the provider accepts for this task type.
+
+        The dropdowns are already narrowed, but either value can arrive over a connection.
+        """
+        ratio = params["ratio"]
+        if task_type in REFERENCE_VIDEO_REQUIRED_TASKS:
+            if ratio != DEFAULT_RATIO:
+                msg = (
+                    f"The {task_type} task type only supports ratio {DEFAULT_RATIO}, got {ratio!r}. The "
+                    "output keeps the aspect ratio of its input."
+                )
+                raise ValueError(msg)
+        else:
+            accepted_ratios = [*ALL_RATIO_CHOICES, *RATIO_CHOICES_4K_ONLY] if is_4k else ALL_RATIO_CHOICES
+            if ratio not in accepted_ratios:
+                accepted = ", ".join(accepted_ratios)
+                msg = f"'Ratio' must be one of {accepted}, got {ratio!r}."
+                raise ValueError(msg)
+
+        duration = params.get("duration")
+        if duration is None:
+            return
+        if task_type == ReferenceTaskType.EDIT:
+            if duration != SMART_DURATION:
+                msg = (
+                    f"The {ReferenceTaskType.EDIT} task type only supports duration {SMART_DURATION}, got "
+                    f"{duration}. The output duration is decided by the provider."
+                )
+                raise ValueError(msg)
+        elif duration not in ALL_DURATION_CHOICES:
+            msg = (
+                f"'Duration' must be between {MIN_DURATION}-{MAX_DURATION} seconds or {SMART_DURATION} for "
+                f"intelligent mode, got {duration}."
+            )
+            raise ValueError(msg)
+
+    async def _build_payload(self) -> dict[str, Any]:
+        """Build the request payload for the HappyWan API."""
+        params = self._get_parameters()
+        self._validate_parameters(params)
+
+        media: list[dict[str, str]] = []
+        await self._append_media(media, params["first_frame"], kind="image", media_type="first_frame")
+        await self._append_media(media, params["last_frame"], kind="image", media_type="last_frame")
+        for reference_image in params[REFERENCE_IMAGES_PARAMETER]:
+            await self._append_media(media, reference_image, kind="image", media_type="reference_image")
+        for reference_video in params[REFERENCE_VIDEOS_PARAMETER]:
+            await self._append_media(media, reference_video, kind="video", media_type="reference_video")
+        for reference_audio in params[REFERENCE_AUDIO_PARAMETER]:
+            await self._append_media(media, reference_audio, kind="audio", media_type="reference_audio")
+
+        input_dict: dict[str, Any] = {}
+        if params["prompt"].strip():
+            input_dict["prompt"] = params["prompt"]
+        if media:
+            input_dict["media"] = media
+
+        parameters: dict[str, Any] = {
+            "reference_task_type": params["task_type"],
+            "resolution": params["resolution"],
+            "ratio": params["ratio"],
+            "duration": int(params["duration"]),
+            "audio": bool(params["audio"]),
+            "return_last_frame": bool(params["return_last_frame"]),
+            "output_format": params["output_format"],
+            "watermark": bool(params["watermark"]),
+        }
+        if params["resolution"] == RESOLUTION_4K:
+            parameters["dynamic_range"] = params["dynamic_range"]
+
+        return {
+            "model": params["model_id"],
+            "input": input_dict,
+            "parameters": parameters,
+        }
+
+    async def _append_media(
+        self, media: list[dict[str, str]], value: Any, *, kind: str, media_type: str
+    ) -> None:
+        if not value:
+            return
+        url = await prepare_media_data_uri(value, kind=kind, node_name=self.name)
+        if url:
+            media.append({"type": media_type, "url": url})
+
+    async def _parse_result(self, result_json: dict[str, Any], generation_id: str) -> None:
+        status = self._extract_status(result_json) or STATUS_UNKNOWN
+        if status in {STATUS_FAILED, STATUS_CANCELED}:
+            self.parameter_output_values["video"] = None
+            error_details = self._provider_failure_message(
+                self._extract_error_message(result_json),
+                f"The generation ended as {status} and the provider gave no reason.",
+            )
+            self._set_status_results(was_successful=False, result_details=error_details)
+            return
+
+        if not await self._save_generated_media(
+            generation_id,
+            "video",
+            lambda v, n: VideoUrlArtifact(value=v, name=n),
+            kind=ArtifactKind.VIDEO,
+        ):
+            return
+
+        if self.get_parameter_value("return_last_frame"):
+            await self._save_last_frame(result_json)
+
+    async def _save_last_frame(self, result_json: dict[str, Any]) -> None:
+        """Download the returned last frame, if any, into its own project file.
+
+        The video has already been saved at this point, so a missing or unretrievable last frame is
+        logged and leaves ``last_frame_url`` unset rather than failing the whole node.
+        """
+        output = result_json.get("output")
+        last_frame_url = output.get("last_frame_url") if isinstance(output, dict) else None
+        if not isinstance(last_frame_url, str) or not last_frame_url:
+            self._log(f"{self.name}: return_last_frame was requested but the response contained no last frame URL")
+            return
+
+        try:
+            frame_bytes = await self._download_bytes_from_url(last_frame_url, follow_redirects=True)
+            dest = self._last_frame_file.build_file()
+            saved = await dest.awrite_bytes(frame_bytes)
+        except Exception as e:
+            self._log(f"{self.name}: failed to retrieve the last frame from {last_frame_url}: {e}")
+            return
+
+        self.parameter_output_values["last_frame_url"] = ImageUrlArtifact(value=saved.location, name=saved.name)
+        self._log(f"{self.name} saved last frame as {saved.name}")
+
+    def _extract_error_message(self, response_json: dict[str, Any] | None) -> str:
+        """Extract the provider's reason from a failed generation response."""
+        if not response_json:
+            return ""
+        error = response_json.get("error")
+        if isinstance(error, dict):
+            reason = str(error.get("message") or error.get("error") or "")
+            if reason:
+                return reason
+        elif error:
+            return str(error)
+        return super()._extract_error_message(response_json)
+
+    def _set_safe_defaults(self) -> None:
+        """Set safe default values for outputs."""
+        self.parameter_output_values["generation_id"] = ""
+        self.parameter_output_values["provider_response"] = None
+        self.parameter_output_values["video"] = None
+        self.parameter_output_values["last_frame_url"] = None
+
+    @staticmethod
+    def _extract_status(response_json: dict[str, Any] | None) -> str | None:
+        """Extract task status from response."""
+        if not response_json:
+            return None
+        task_status = response_json.get("task_status")
+        if isinstance(task_status, str):
+            return task_status
+        return None
