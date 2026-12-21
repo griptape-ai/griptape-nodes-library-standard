@@ -137,7 +137,6 @@ class TestModelConfig:
 
         assert config.provider == expected_provider
         assert isinstance(model, expected_model)
-        # The OpenAI client stores a trailing slash on base_url and the Anthropic one does not.
         assert str(model.client.base_url).rstrip("/") == expected_url
 
 
