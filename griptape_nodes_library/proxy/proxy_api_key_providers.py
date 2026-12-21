@@ -174,6 +174,7 @@ _NODE_PROVIDER_CONFIGS = {
     "GrokImageGeneration": GROK,
     "GrokVideoEdit": GROK,
     "GrokVideoGeneration": GROK,
+    "HappyWanVideoGeneration": DASHSCOPE,
     "KlingImageToVideoGeneration": KLING,
     "KlingMotionControl": KLING,
     "KlingOmniVideoGeneration": KLING,
