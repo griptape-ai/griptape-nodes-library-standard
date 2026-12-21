@@ -133,7 +133,7 @@ class TestModelConfig:
         monkeypatch.setattr(models, "_secret", lambda name: "k" if name == "P_KEY" else None)
 
         config = model_config_for_engine_provider(provider, "m")
-        model = models.build_model(config)
+        model: Any = models.build_model(config)
 
         assert config.provider == expected_provider
         assert isinstance(model, expected_model)
