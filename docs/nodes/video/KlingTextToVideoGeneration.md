@@ -1,6 +1,6 @@
 ---
 description: Generates a video from a text prompt using Kling AI models, with multi-shot support on Kling v3.
-when_to_use: Use it when you want a clip from a description and want to choose between the Kling 4.0, v3, v2.6 and v2.5 Turbo models.
+when_to_use: Use it when you want a clip from a description and want to choose between the Kling 4.5, 4.0, v3, v2.6 and v2.5 Turbo models.
 ---
 
 ## When to use it
@@ -20,6 +20,7 @@ The default is `kling-v3`. The controls shown depend on the model.
 
 | Model | Duration | Notes |
 | --- | --- | --- |
+| `kling-4.5` | 3 to 45 s | In preview at Kling. `resolution` 480p or 1080p. Same controls as `kling-4.0`, without HDR. |
 | `kling-4.0` | 3 to 30 s | `resolution` 720p or 1080p. No `mode`, `cfg_scale`, `negative_prompt` or `sound`. |
 | `kling-4.0-flash` | 3 to 20 s | 720p only. Same controls as `kling-4.0`. |
 | `kling-v3` | 3 to 15 s | `mode` `std`, `pro` or `4k`. Multi-shot. |
@@ -30,11 +31,15 @@ Workflows saved with Kling v1.6, v2 Master or v2.1 Master are switched to `kling
 
 ### prompt
 
-Up to 2500 characters on v3, v2.6 and v2.5 Turbo. Kling 4.0 accepts up to 26,000 English characters or 11,000 of other text, in proportion when mixed. A prompt is required, except for v3 in custom multi-shot mode.
+Up to 2500 characters on v3, v2.6 and v2.5 Turbo. Kling 4.0 accepts up to 26,000 English characters or 11,000 of other text, in proportion when mixed. Kling 4.5 accepts twice that: 52,000 or 22,000. A prompt is required, except for v3 in custom multi-shot mode.
 
 ### aspect_ratio
 
-`16:9`, `9:16` or `1:1`. `21:9` is only available on Kling 4.0.
+`16:9`, `9:16` or `1:1`. `21:9` is available on Kling 4.0 and 4.5. `4:3`, `3:4` and `adaptive` are only available on Kling 4.5. `adaptive` uses the ratio your prompt asks for, or `16:9` if it names none.
+
+### resolution
+
+Kling 4.0 and 4.5 only. On Kling 4.5, `480p` costs about a quarter of `1080p`, so use it to try a prompt before rendering at full size.
 
 ### multi_shot, shot_type and shots
 
@@ -49,7 +54,7 @@ Kling v2.6 only. It is only shown in `pro` mode and is reset to `off` in `std` m
 
 ### negative_prompt and cfg_scale
 
-Not available on Kling 4.0. `cfg_scale` runs from 0 to 1. Higher values follow the prompt more strictly and give the model less freedom.
+Not available on Kling 4.0 or 4.5. `cfg_scale` runs from 0 to 1. Higher values follow the prompt more strictly and give the model less freedom.
 
 ### kling_video_id
 

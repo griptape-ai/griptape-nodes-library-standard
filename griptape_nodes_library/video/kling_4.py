@@ -1,9 +1,10 @@
-"""Shared request and response handling for Kling 4.0 and Kling 4.0 Flash.
+"""Shared request and response handling for Kling 4.0, Kling 4.0 Flash and Kling 4.5.
 
-Kling 4.0 uses a different API from v1-v3: the request body is `contents[]` (prompt,
+They use a different API from v1-v3: the request body is `contents[]` (prompt,
 images, videos, elements, voices), `settings` (resolution, aspect ratio, duration,
 audio) and `options`, and the completed task reports its videos in `outputs[]`.
 https://kling.ai/document-api/api/video/4-0/video-omni
+https://kling.ai/document-api/api/video/4-5-preview/text-to-video
 """
 
 from __future__ import annotations
@@ -19,7 +20,11 @@ if TYPE_CHECKING:
 KLING_4_0 = "kling-4.0"
 KLING_4_0_FLASH = "kling-4.0-flash"
 KLING_4_MODELS = (KLING_4_0, KLING_4_0_FLASH)
+# Griptape's id for Kling 4.5, which Griptape Cloud maps to the name Kling serves it under. Kling's
+# preview name stays out of it, so workflows saved during the preview keep working after it.
+KLING_4_5 = "kling-4.5"
 
+RESOLUTION_480P = "480p"
 RESOLUTION_720P = "720p"
 RESOLUTION_1080P = "1080p"
 RESOLUTION_4K = "4k"
@@ -28,12 +33,8 @@ DYNAMIC_RANGE_HDR = "hdr"
 DYNAMIC_RANGES = [DYNAMIC_RANGE_SDR, DYNAMIC_RANGE_HDR]
 ASPECT_RATIO_ADAPTIVE = "adaptive"
 GENERATED_ASPECT_RATIOS = ["16:9", "9:16", "1:1", "21:9"]
+KLING_4_5_ASPECT_RATIOS = [*GENERATED_ASPECT_RATIOS, "4:3", "3:4", ASPECT_RATIO_ADAPTIVE]
 AUDIO_MODES = ["native", "original"]
-
-# Kling's prompt limit: English-only 26,000 characters, otherwise 11,000, and mixed
-# text must satisfy english / 26000 + other / 11000 <= 1.
-MAX_ENGLISH_PROMPT_CHARS = 26_000
-MAX_OTHER_PROMPT_CHARS = 11_000
 
 MAX_IMAGES = 10
 MAX_ELEMENTS = 7
@@ -44,6 +45,7 @@ MAX_REFERENCES = 15
 MIN_DURATION_SECONDS = 3
 KLING_4_0_MAX_DURATION_SECONDS = 30
 KLING_4_0_FLASH_MAX_DURATION_SECONDS = 20
+KLING_4_5_MAX_DURATION_SECONDS = 45
 
 
 @dataclass(frozen=True)
@@ -51,8 +53,13 @@ class Kling4Capabilities:
     resolutions: list[str]
     default_resolution: str
     max_duration: int
-    supports_keyframes: bool
+    supports_middle_frames: bool
+    supports_end_frame: bool
     supports_voices: bool
+    # English-only and non-English prompt limits. Mixed text must satisfy
+    # english / max_english_prompt_chars + other / max_other_prompt_chars <= 1.
+    max_english_prompt_chars: int = 26_000
+    max_other_prompt_chars: int = 11_000
     # Resolutions Kling can render in HDR (`settings.dynamic_range: "hdr"`), for an extra per-second fee.
     hdr_resolutions: tuple[str, ...] = ()
 
@@ -66,7 +73,8 @@ KLING_4_CAPABILITIES: dict[str, Kling4Capabilities] = {
         resolutions=[RESOLUTION_720P, RESOLUTION_1080P, RESOLUTION_4K],
         default_resolution=RESOLUTION_1080P,
         max_duration=KLING_4_0_MAX_DURATION_SECONDS,
-        supports_keyframes=True,
+        supports_middle_frames=True,
+        supports_end_frame=True,
         supports_voices=True,
         hdr_resolutions=(RESOLUTION_1080P, RESOLUTION_4K),
     ),
@@ -74,8 +82,19 @@ KLING_4_CAPABILITIES: dict[str, Kling4Capabilities] = {
         resolutions=[RESOLUTION_720P],
         default_resolution=RESOLUTION_720P,
         max_duration=KLING_4_0_FLASH_MAX_DURATION_SECONDS,
-        supports_keyframes=False,
+        supports_middle_frames=False,
+        supports_end_frame=False,
         supports_voices=False,
+    ),
+    KLING_4_5: Kling4Capabilities(
+        resolutions=[RESOLUTION_480P, RESOLUTION_1080P],
+        default_resolution=RESOLUTION_1080P,
+        max_duration=KLING_4_5_MAX_DURATION_SECONDS,
+        supports_middle_frames=False,
+        supports_end_frame=True,
+        supports_voices=False,
+        max_english_prompt_chars=52_000,
+        max_other_prompt_chars=22_000,
     ),
 }
 
@@ -84,15 +103,17 @@ def is_kling_4(model_id: str) -> bool:
     return model_id in KLING_4_CAPABILITIES
 
 
-def prompt_length_error(prompt: str) -> str | None:
+def prompt_length_error(model_id: str, prompt: str) -> str | None:
     """Kling's mixed-language prompt limit, or None when the prompt fits."""
+    capabilities = KLING_4_CAPABILITIES[model_id]
+    max_english, max_other = capabilities.max_english_prompt_chars, capabilities.max_other_prompt_chars
     english = sum(1 for char in prompt if char.isascii())
     other = len(prompt) - english
-    if english / MAX_ENGLISH_PROMPT_CHARS + other / MAX_OTHER_PROMPT_CHARS <= 1:
+    if english / max_english + other / max_other <= 1:
         return None
     return (
-        f"'prompt' is too long for Kling 4.0: up to {MAX_ENGLISH_PROMPT_CHARS:,} English characters or "
-        f"{MAX_OTHER_PROMPT_CHARS:,} other characters, proportionally when mixed "
+        f"'prompt' is too long for {model_id}: up to {max_english:,} English characters or "
+        f"{max_other:,} other characters, proportionally when mixed "
         f"(got {english:,} English and {other:,} other)."
     )
 
@@ -190,12 +211,12 @@ def resolution_error(model_id: str, resolution: Any) -> str | None:
 def validate_common(
     model_id: str, *, prompt: Any, resolution: Any, duration: Any, dynamic_range: Any = None
 ) -> list[ValueError]:
-    """The checks every Kling 4.0 node shares: a prompt within Kling's limit, resolution, HDR and duration."""
+    """The checks every Kling 4 node shares: a prompt within Kling's limit, resolution, HDR and duration."""
     errors: list[ValueError] = []
     text = str(prompt or "").strip()
     if not text:
         errors.append(ValueError("A prompt is required to generate video. Enter one in 'prompt'."))
-    length_error = prompt_length_error(text)
+    length_error = prompt_length_error(model_id, text)
     if length_error:
         errors.append(ValueError(length_error))
     error = resolution_error(model_id, resolution)

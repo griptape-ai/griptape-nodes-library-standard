@@ -87,6 +87,12 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
     # Model capability definitions
     # modes: [] means no mode selection (model has a single fixed quality tier)
     MODEL_CAPABILITIES: ClassVar[dict[str, Any]] = {
+        kling_4.KLING_4_5: {
+            "modes": [],
+            "durations": kling_4.KLING_4_CAPABILITIES[kling_4.KLING_4_5].durations,
+            "aspect_ratios": kling_4.KLING_4_5_ASPECT_RATIOS,
+            "supports_sound": False,
+        },
         kling_4.KLING_4_0: {
             "modes": [],
             "durations": kling_4.KLING_4_CAPABILITIES[kling_4.KLING_4_0].durations,
@@ -136,6 +142,7 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
             node=self,
             parameter=model_name_param,
             model_choices=[
+                kling_4.KLING_4_5,
                 kling_4.KLING_4_0,
                 kling_4.KLING_4_0_FLASH,
                 "kling-v3",
@@ -252,9 +259,12 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
             ParameterString(
                 name="aspect_ratio",
                 default_value="16:9",
-                tooltip="Aspect ratio of the generated video frame (width:height). 21:9 is Kling 4.0 only.",
+                tooltip=(
+                    "Aspect ratio of the generated video frame (width:height). 21:9 needs Kling 4.0 or 4.5; "
+                    "4:3, 3:4 and adaptive need Kling 4.5. Adaptive follows a ratio named in the prompt, else 16:9."
+                ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
-                traits={Options(choices=kling_4.GENERATED_ASPECT_RATIOS)},
+                traits={Options(choices=kling_4.KLING_4_5_ASPECT_RATIOS)},
             )
 
             ParameterInt(
@@ -268,9 +278,18 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
             ParameterString(
                 name="resolution",
                 default_value=kling_4.RESOLUTION_1080P,
-                tooltip="Output resolution (Kling 4.0 models). Kling 4.0 Flash is 720p only.",
+                tooltip="Output resolution (Kling 4.0 and 4.5). Kling 4.0 Flash is 720p only. 480p on Kling 4.5 is a cheaper render.",
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
-                traits={Options(choices=[kling_4.RESOLUTION_720P, kling_4.RESOLUTION_1080P, kling_4.RESOLUTION_4K])},
+                traits={
+                    Options(
+                        choices=[
+                            kling_4.RESOLUTION_480P,
+                            kling_4.RESOLUTION_720P,
+                            kling_4.RESOLUTION_1080P,
+                            kling_4.RESOLUTION_4K,
+                        ]
+                    )
+                },
                 ui_options={"hide": True},
             )
 
@@ -376,7 +395,7 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
         self._update_aspect_ratio_choices(capabilities.get("aspect_ratios", ["16:9", "9:16", "1:1"]))
 
         if kling_4.is_kling_4(model_id):
-            # Kling 4.0 has no mode, cfg scale or negative prompt; it is priced by resolution.
+            # Kling 4 models have no mode, cfg scale or negative prompt; they are priced by resolution.
             self.hide_parameter_by_name(["mode", "cfg_scale", "negative_prompt", "sound"])
             self._update_resolution_choices(model_id)
             self._hide_multi_shot_inputs()
@@ -748,7 +767,7 @@ class KlingTextToVideoGeneration(GriptapeProxyNode):
     async def _parse_result(self, result_json: dict[str, Any], generation_id: str) -> None:
         """Save the hosted video and record Kling's own id for it.
 
-        Kling 4.0 reports the id in `data[].outputs[]`; v1-v3 in `data.task_result.videos[]`.
+        Kling 4 models report the id in `data[].outputs[]`; v1-v3 in `data.task_result.videos[]`.
         """
         video_id = kling_4.kling_video_id(result_json)
         if video_id:
