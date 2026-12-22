@@ -245,7 +245,7 @@ class TopazHyperion(TopazVideoBase):
         source = await self._inspect_source(video)
         source_payload = await self._source_payload(source)
 
-        # Topaz renders at the source size whatever this says.
+        # Topaz renders at the source size whatever this says, but charges for this size.
         output: dict[str, Any] = {
             "resolution": source_payload["resolution"],
             "videoEncoder": encoding.video_encoder,

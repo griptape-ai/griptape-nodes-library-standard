@@ -1088,15 +1088,14 @@ def test_loading_a_precise_2_6_workflow_shows_its_own_sharpness() -> None:
 
 
 @pytest.mark.asyncio
-async def test_starlight_2_7_has_no_frame_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_starlight_2_7_rejects_clips_over_the_frame_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     node = _node()
     node.set_parameter_value("video", "{inputs}/clip.mp4")
     _stub_probe(monkeypatch, _metadata(nb_frames=MAX_STARLIGHT_FRAMES + 1))
     _stub_public_url(node, monkeypatch)
 
-    payload = await node._build_payload()
-
-    assert payload["source"]["frameCount"] == MAX_STARLIGHT_FRAMES + 1
+    with pytest.raises(ValueError, match="over Starlight's"):
+        await node._build_payload()
 
 
 def test_starlight_2_7_reaches_dci_4k() -> None:

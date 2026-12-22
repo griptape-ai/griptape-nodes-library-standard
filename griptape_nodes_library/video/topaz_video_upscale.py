@@ -70,8 +70,8 @@ ASTRA_FILTER_PARAMS = ("prompt", "creativity", "sharp")
 # https://developer.topazlabs.com/video-models/starlight/starlight-precise-2.6
 SHARPNESS_MODELS = frozenset({"Starlight Precise 2.6"})
 
-# Topaz caps a Starlight Precise job at 9000 frames, and documents no cap for Starlight
-# 2.7. The proxy clamps the *billed* volume to match, so exceeding it does not overcharge -- but Topaz still rejects the job, and
+# Topaz caps a Starlight job at 9000 frames. The proxy clamps the *billed* volume to
+# match, so exceeding it does not overcharge -- but Topaz still rejects the job, and
 # failing here is cheaper than discovering it after the upload.
 MAX_STARLIGHT_FRAMES = 9000
 
@@ -582,7 +582,7 @@ class TopazVideoUpscale(TopazVideoBase):
         source_height = source.metadata.dimensions.height
 
         max_frames = self._max_frames()
-        if max_frames is not None and source.frame_count > max_frames:
+        if source.frame_count > max_frames:
             msg = (
                 f"The input video has {source.frame_count} frames, over {self._family()}'s "
                 f"{max_frames}-frame limit{self._frame_cap_hint()}. Trim or split the video first."
@@ -655,11 +655,10 @@ class TopazVideoUpscale(TopazVideoBase):
                 msg = f"Unknown model family: {family!r}"
                 raise ValueError(msg)
 
-    def _max_frames(self) -> int | None:
-        """The most frames Topaz accepts in one job, or None if it documents no cap."""
+    def _max_frames(self) -> int:
         match self._family():
             case TopazVideoFamily.STARLIGHT:
-                return None if self._is_starlight_2_7() else MAX_STARLIGHT_FRAMES
+                return MAX_STARLIGHT_FRAMES
             case TopazVideoFamily.ASTRA:
                 return MAX_ASTRA_FRAMES_WITH_PROMPT if self._has_prompt() else MAX_ASTRA_FRAMES
             case family:
