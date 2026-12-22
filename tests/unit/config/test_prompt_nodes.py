@@ -5,6 +5,9 @@ from typing import TYPE_CHECKING, Any, cast
 import httpx
 import pytest
 from griptape_nodes.node_library.library_registry import LibraryRegistry
+from griptape_nodes.retained_mode.events.connection_events import CreateConnectionRequest
+from griptape_nodes.retained_mode.events.flow_events import CreateFlowRequest
+from griptape_nodes.retained_mode.events.node_events import CreateNodeRequest
 from griptape_nodes.traits.options import Options
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.bedrock import BedrockConverseModel
@@ -18,6 +21,7 @@ from griptape_nodes_library.llm.models import build_model
 
 if TYPE_CHECKING:
     from griptape_nodes.exe_types.node_types import BaseNode
+    from griptape_nodes.retained_mode.engine import Engine
 
 LIBRARY_NAME = "Griptape Nodes Library"
 
@@ -230,6 +234,31 @@ def test_blank_model_fails_before_the_run(node_type: str, blank: str | None) -> 
     exceptions = node.validate_before_workflow_run()
     assert exceptions is not None
     assert "No model is set" in str(exceptions[0])
+    with pytest.raises(ValueError, match="No model is set"):
+        node.process()
+
+
+@pytest.mark.parametrize("node_type", CUSTOM_MODEL_NODES)
+def test_blank_connected_model_is_checked_when_the_node_runs(griptape_nodes: Engine, node_type: str) -> None:
+    """The engine validates every node before any runs, so a connected model may still be waiting on its value."""
+    griptape_nodes.context_manager.push_workflow(workflow_name="connected_model")
+    for request in (
+        CreateFlowRequest(parent_flow_name=None, flow_name="ControlFlow_1", set_as_new_context=True),
+        CreateNodeRequest(node_type="MergeTexts", node_name="Upstream"),
+        CreateNodeRequest(node_type=node_type, node_name="Prompt"),
+        CreateConnectionRequest(
+            source_node_name="Upstream",
+            source_parameter_name="output",
+            target_node_name="Prompt",
+            target_parameter_name="model",
+        ),
+    ):
+        result = griptape_nodes.handle_request(request)
+        assert result.succeeded(), result.result_details
+    node = griptape_nodes.node_manager.get_node_by_name("Prompt")
+    assert not node.get_parameter_value("model")
+
+    assert node.validate_before_workflow_run() is None
     with pytest.raises(ValueError, match="No model is set"):
         node.process()
 

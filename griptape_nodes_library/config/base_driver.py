@@ -5,6 +5,11 @@ from typing import Any
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
 from griptape_nodes.exe_types.node_types import DataNode
 from griptape_nodes.exe_types.param_components.model_access_component import ModelAccessComponent
+from griptape_nodes.retained_mode.events.parameter_events import (
+    GetConnectionsForParameterRequest,
+    GetConnectionsForParameterResultSuccess,
+)
+from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 
 from griptape_nodes_library.utils.node_error_utils import missing_secret_error
 from griptape_nodes_library.utils.secret_utils import get_secret
@@ -184,6 +189,13 @@ class BaseDriver(DataNode):
         model = None if self._model_access is None else self._model_access.selected_value
         return model is None or (isinstance(model, str) and not model.strip())
 
+    def _is_model_connected(self) -> bool:
+        """Whether something is connected to the model, so a blank one is still waiting on its value."""
+        result = GriptapeNodes.handle_request(
+            GetConnectionsForParameterRequest(parameter_name="model", node_name=self.name, broadcast_result=False)
+        )
+        return isinstance(result, GetConnectionsForParameterResultSuccess) and result.has_incoming_connections()
+
     def _raise_if_model_denied(self) -> None:
         """Fail closed rather than hand a downstream node a driver the license denies.
 
@@ -207,7 +219,8 @@ class BaseDriver(DataNode):
         if self._model_access is None:
             return None
         if self._is_model_blank():
-            return [ValueError(NO_MODEL_MESSAGE)]
+            # `process` checks again, once a connected model has its value.
+            return None if self._is_model_connected() else [ValueError(NO_MODEL_MESSAGE)]
         message = self._model_access.selection_denial_message()
         if message is None:
             return None
