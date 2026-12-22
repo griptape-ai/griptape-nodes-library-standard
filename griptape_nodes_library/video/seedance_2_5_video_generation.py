@@ -360,7 +360,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         - task (str): One of the five Seedance 2.5 task types (default: Text to Video)
         - mode (str): Normal, Draft, or Final (default: Normal; Normal only for 2.6 and Flash)
         - draft_task_id (str): Completed provider Draft task ID, required in Final mode
-        - resolution (str): Output resolution (default: 720p, options: 480p, 720p, 1080p, 4k; Flash: 480p, 720p)
+        - resolution (str): Output resolution (default: 720p, options: 480p, 720p, 1080p, 4k; Flash: 480p, 720p; 2.6: 720p, 1080p, 4k)
         - final_resolution (str): Final mode output resolution (default: 1080p, options: 1080p, 4k)
         - ratio (str): Output aspect ratio (default: adaptive)
         - duration (int): Video duration in seconds (4-30, or -1 to let the model choose)
