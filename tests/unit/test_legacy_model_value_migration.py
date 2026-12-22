@@ -120,8 +120,6 @@ EXPLICIT_LEGACY_VALUES: dict[str, dict[str, str]] = {
         "claude-3-5-sonnet-latest": "claude-sonnet-4-6",
         "claude-3-5-opus-latest": "claude-opus-4-7",
         "claude-3-5-haiku-latest": "claude-haiku-4-5",
-        "claude-haiku-4-5-20251001": "claude-haiku-4-5",
-        "claude-opus-4-6": "claude-opus-4-7",
     },
     "GriptapeCloudPrompt": {
         "claude-3-7-sonnet": "claude-sonnet-5",
@@ -323,6 +321,22 @@ def test_specific_historical_values_migrate(node_type: str) -> None:
             f"{node_type}: legacy value {legacy_value!r} migrated to {migrated!r}, expected {canonical_value!r}"
         )
         assert canonical_value in offered_names
+
+
+@pytest.mark.parametrize(
+    ("node_type", "saved_model"),
+    [
+        ("AnthropicPrompt", "claude-haiku-4-5-20251001"),
+        ("AnthropicPrompt", "claude-opus-4-6"),
+        ("CoherePrompt", "command-r-plus"),
+    ],
+)
+def test_unlisted_model_the_provider_still_serves_is_kept(node_type: str, saved_model: str) -> None:
+    node = _create_node(node_type)
+
+    node.set_parameter_value("model", saved_model)
+
+    assert node.get_parameter_value("model") == saved_model
 
 
 @pytest.mark.parametrize("saved_model", ["kling-v1", "kling-v1-5", "kling-v2-1"])
