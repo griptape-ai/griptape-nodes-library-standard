@@ -63,8 +63,8 @@ FLASH_MAX_REFERENCE_AUDIO = 5
 FLASH_MAX_TOTAL_REFERENCE_ASSETS = 20
 FLASH_RESOLUTION_CHOICES = ("480p", "720p")
 
-# Seedance 2.6 drops 480p (no Draft mode to render it for) but is otherwise full-sized: same
-# reference caps as Seedance 2.5.
+# Seedance 2.6 has no 480p and no Draft mode; its reference caps are the same as
+# Seedance 2.5's.
 SEEDANCE_2_6_RESOLUTION_CHOICES = ("720p", "1080p", "4k")
 
 MIN_DURATION = 4
