@@ -214,6 +214,7 @@ class TestOpenAIResponses:
         monkeypatch: pytest.MonkeyPatch,
         model: str,
         *,
+        max_tokens: int = 256,
         toolsets: Sequence[AbstractToolset[Any]] = (),
         history: list[ModelMessage] | None = None,
     ) -> tuple[str, dict[str, Any], Any]:
@@ -271,7 +272,7 @@ class TestOpenAIResponses:
             provider=ModelProvider.OPENAI,
             model=model,
             api_key="k",
-            settings={"temperature": 0.1, "top_p": 0.9, "max_tokens": 256},
+            settings={"temperature": 0.1, "top_p": 0.9, "max_tokens": max_tokens},
         )
         result = run_agent(build_agent(config, toolsets=toolsets), "hi", message_history=history)
         return requests[0].url.path, json.loads(requests[0].content), result.output
@@ -283,6 +284,11 @@ class TestOpenAIResponses:
         assert output == "ok"
         assert body["store"] is False
         assert (body["max_output_tokens"], body["temperature"], body["top_p"]) == (256, 0.1, 0.9)
+
+    def test_max_tokens_is_raised_to_the_responses_minimum(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _path, body, _output = self._run(monkeypatch, "gpt-4.1", max_tokens=5)
+
+        assert body["max_output_tokens"] == 16
 
     @pytest.mark.parametrize("model", ["gpt-5.6-sol", "gpt-6.2-sol"])
     def test_reasoning_models_take_tools(self, monkeypatch: pytest.MonkeyPatch, model: str) -> None:
