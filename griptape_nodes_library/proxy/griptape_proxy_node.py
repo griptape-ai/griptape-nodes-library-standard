@@ -6,10 +6,12 @@ import logging
 import os
 import re
 import threading
+import time
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from contextvars import ContextVar
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -35,6 +37,7 @@ from griptape_nodes.utils.budget_refusal import log_line as budget_log_line
 from griptape_nodes_library.proxy.hosted_artifacts import (
     HostedArtifact,
     HostedArtifactError,
+    HostedArtifactUnavailableError,
     artifact_download_headers,
     fetch_hosted_artifacts,
 )
@@ -81,6 +84,15 @@ HTTP_CLIENT_ERROR_MAX = 500
 HTTP_REDIRECT_MIN = 300
 # Short delay before the single retry on a transient download failure.
 DOWNLOAD_RETRY_DELAY_SECONDS = 1.0
+# How long a run keeps starting new attempts to retrieve a completed generation's media. Griptape Cloud can
+# host media some time after the generation completes, so this is minutes rather than seconds.
+HOSTED_MEDIA_WAIT_SECONDS = 120
+HOSTED_MEDIA_RETRY_INITIAL_DELAY_SECONDS = 5
+HOSTED_MEDIA_RETRY_MAX_DELAY_SECONDS = 20
+# True while a run parses its result. Refresh runs on its own thread, where this is False: it
+# blocks its caller, so it checks once. A node attribute would leak from a run into a Refresh
+# clicked during that run.
+_waits_for_hosted_media: ContextVar[bool] = ContextVar("waits_for_hosted_media", default=False)
 # The proxy accepts cancellation only while a generation is still QUEUED; it answers
 # 400 once the work has been dispatched to the provider.
 HTTP_BAD_REQUEST = 400
@@ -1269,11 +1281,14 @@ class GriptapeProxyNode(SuccessFailureNode, ABC):
         # Parse model-specific result. A subclass that can't use the result reports it with
         # _set_status_results instead of raising, so check for that too.
         self._execution_succeeded = None
+        wait_token = _waits_for_hosted_media.set(True)
         try:
             await self._parse_result(result_json, generation_id)
         except Exception as e:
             self._handle_result_parsing_error(e)
             return
+        finally:
+            _waits_for_hosted_media.reset(wait_token)
         if self._execution_succeeded is False:
             self._handle_failure_exception(
                 GenerationIncompleteError(self._failure_details(), fields=error_fields(generation_id=generation_id))
@@ -1515,8 +1530,9 @@ class GriptapeProxyNode(SuccessFailureNode, ABC):
             The matching artifact.
 
         Raises:
-            HostedArtifactError: If no such artifact is hosted, or if position is
-                negative.
+            HostedArtifactUnavailableError: If no such artifact is hosted yet.
+            HostedArtifactError: If the artifact can't be located for any other reason,
+                or if position is negative.
             ValueError: If no credential is available to authenticate the read.
         """
         if position < 0:
@@ -1543,7 +1559,9 @@ class GriptapeProxyNode(SuccessFailureNode, ABC):
 
         hosted = ", ".join(f"{artifact.index}:{artifact.kind}" for artifact in artifacts) or "none"
         msg = f"Generation {generation_id} hosts no {wanted} at position {position} (hosted artifacts: {hosted})."
-        raise HostedArtifactError(msg)
+        # Direct-download links come from the finished result, so a missing one stays missing.
+        error_type = HostedArtifactError if self._direct_download_enabled() else HostedArtifactUnavailableError
+        raise error_type(msg)
 
     def _artifact_request(self, artifact: HostedArtifact) -> tuple[dict[str, str] | None, bool]:
         """The ``(headers, follow_redirects)`` to download ``artifact`` with.
@@ -1593,7 +1611,8 @@ class GriptapeProxyNode(SuccessFailureNode, ABC):
 
         On success sets ``output_param`` to the artifact ``artifact_factory``
         produces and reports success. On a retrieval or write failure clears that
-        parameter and reports failure: a generation that completed (and was billed)
+        parameter and reports failure. A run first keeps starting new attempts for
+        ``HOSTED_MEDIA_WAIT_SECONDS``. A generation that completed (and was billed)
         upstream but whose media cannot be retrieved is a failure, not a success.
         A failure in ``artifact_factory`` itself is not caught here and propagates
         to the caller.
@@ -1617,14 +1636,33 @@ class GriptapeProxyNode(SuccessFailureNode, ABC):
         Raises:
             Exception: If ``artifact_factory`` raises.
         """
+        refresh_hint = (
+            "Click the refresh icon on 'generation_status' to try again. Running the node again "
+            "starts a new generation, which is billed separately."
+        )
         try:
-            artifact = await self._hosted_artifact(generation_id, kind=kind, position=position)
-            saved = await self._save_artifact_to_project(artifact, generation_id, output_file=output_file)
+            saved = await self._retrieve_generated_media(
+                generation_id, kind=kind, position=position, output_file=output_file
+            )
+        except asyncio.CancelledError:
+            self._set_safe_defaults()
+            # Some nodes' safe defaults clear the ID, which Refresh reads.
+            self.parameter_output_values["generation_id"] = generation_id
+            self._set_status_results(
+                was_successful=False,
+                result_details=(
+                    f"The generation finished, but the run was cancelled before the {media_kind} was saved."
+                    f"\n\n{refresh_hint}"
+                ),
+            )
+            raise
         except Exception as e:
             self.parameter_output_values[output_param] = None
             self._set_status_results(
                 was_successful=False,
-                result_details=(f"The generation finished, but the {media_kind} could not be retrieved: {e}"),
+                result_details=(
+                    f"The generation finished, but the {media_kind} could not be retrieved: {e}\n\n{refresh_hint}"
+                ),
             )
             return False
 
@@ -1635,6 +1673,41 @@ class GriptapeProxyNode(SuccessFailureNode, ABC):
             result_details=f"{media_kind.capitalize()} {action} successfully and saved as {saved.name}.",
         )
         return True
+
+    async def _retrieve_generated_media(
+        self, generation_id: str, *, kind: str | None, position: int, output_file: ProjectFileParameter | None
+    ) -> File:
+        """Locate and save one hosted artifact, retrying during a run while it is unavailable.
+
+        Raises:
+            Exception: If the media can't be saved and retrying can't help, or the wait ran out.
+        """
+        deadline = time.monotonic() + HOSTED_MEDIA_WAIT_SECONDS
+        delay = HOSTED_MEDIA_RETRY_INITIAL_DELAY_SECONDS
+        while True:
+            try:
+                artifact = await self._hosted_artifact(generation_id, kind=kind, position=position)
+                return await self._save_artifact_to_project(artifact, generation_id, output_file=output_file)
+            except Exception as e:
+                if (
+                    not _waits_for_hosted_media.get()
+                    or not self._is_transient_media_error(e)
+                    or self.is_cancellation_requested
+                    or time.monotonic() + delay > deadline
+                ):
+                    raise
+                self._log(f"Media of generation {generation_id} is not available, retrying in {delay}s: {e}")
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, HOSTED_MEDIA_RETRY_MAX_DELAY_SECONDS)
+            # List again: the media may be hosted by now, and an artifact URL is short-lived.
+            self._hosted_artifact_lists.pop(generation_id, None)
+
+    @staticmethod
+    def _is_transient_media_error(error: Exception) -> bool:
+        """Whether retrieving the media again later could succeed."""
+        if isinstance(error, httpx.HTTPStatusError):
+            return error.response.is_server_error
+        return isinstance(error, HostedArtifactUnavailableError | httpx.TransportError)
 
     async def _save_artifact_to_project(
         self, artifact: HostedArtifact, generation_id: str, *, output_file: ProjectFileParameter | None = None
