@@ -5050,6 +5050,8 @@
               "openai_gpt_6_2_sol",
               "openai_gpt_6_1_sol",
               "openai_gpt_6_1_terra",
+              "gtc_gpt_6_sol",
+              "gtc_gpt_6_luna",
               "gtc_gpt_5_6_sol",
               "gtc_gpt_5_6_terra",
               "gtc_gpt_5_6_luna",

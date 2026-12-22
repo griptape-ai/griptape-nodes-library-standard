@@ -9,7 +9,7 @@ from griptape_nodes.traits.options import Options
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.bedrock import BedrockConverseModel
 from pydantic_ai.models.cohere import CohereModel
-from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 
 from griptape_nodes_library.config.prompt.base_prompt import TOP_P_TOOLTIP, BasePrompt
 from griptape_nodes_library.config.prompt.openai_prompt import DEFAULT_MODEL as OPENAI_DEFAULT_MODEL
@@ -63,7 +63,7 @@ def _process(node: BaseNode) -> ModelConfig:
             "OPENAI_API_KEY",
             None,
             {"temperature": 0.1, "top_p": 0.9},
-            OpenAIChatModel,
+            OpenAIResponsesModel,
         ),
         (
             "AnthropicPrompt",
