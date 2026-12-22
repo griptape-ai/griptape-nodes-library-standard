@@ -9,6 +9,7 @@ from griptape.artifacts.video_url_artifact import VideoUrlArtifact
 from griptape_nodes.exe_types.core_types import ParameterList
 from griptape_nodes.traits.options import Options
 
+from griptape_nodes_library.media.public_urls import PublicListItemUrl
 from griptape_nodes_library.proxy import ArtifactKind
 from griptape_nodes_library.video import happywan_video_generation
 from griptape_nodes_library.video.happywan_video_generation import (
@@ -73,7 +74,6 @@ def _prime_node(name: str = "HappyWanPrime") -> HappyWanVideoGeneration:
 def _mock_prepare_media(monkeypatch: pytest.MonkeyPatch, url_by_kind: dict[str, str] | None = None) -> mock.AsyncMock:
     default_urls = {
         "image": "data:image/png;base64,aGk=",
-        "video": "data:video/mp4;base64,aGk=",
         "audio": "data:audio/mpeg;base64,aGk=",
     }
     urls = {**default_urls, **(url_by_kind or {})}
@@ -436,7 +436,6 @@ async def test_payload_includes_reference_media_in_order(monkeypatch: pytest.Mon
         monkeypatch,
         {
             "image": "data:image/png;base64,aW1n",
-            "video": "data:video/mp4;base64,dmlk",
             "audio": "data:audio/mpeg;base64,YXVk",
         },
     )
@@ -451,7 +450,7 @@ async def test_payload_includes_reference_media_in_order(monkeypatch: pytest.Mon
 
     assert payload["input"]["media"] == [
         {"type": "reference_image", "url": "data:image/png;base64,aW1n"},
-        {"type": "reference_video", "url": "data:video/mp4;base64,dmlk"},
+        {"type": "reference_video", "url": "https://example.com/a.mp4"},
         {"type": "reference_audio", "url": "data:audio/mpeg;base64,YXVk"},
     ]
     assert payload["parameters"]["reference_task_type"] == ReferenceTaskType.REFERENCE
@@ -467,7 +466,45 @@ async def test_edit_payload_locks_ratio_and_duration(monkeypatch: pytest.MonkeyP
     assert payload["parameters"]["reference_task_type"] == ReferenceTaskType.EDIT
     assert payload["parameters"]["ratio"] == "adaptive"
     assert payload["parameters"]["duration"] == SMART_DURATION
-    assert payload["input"]["media"] == [{"type": "reference_video", "url": "data:video/mp4;base64,aGk="}]
+    assert payload["input"]["media"] == [{"type": "reference_video", "url": "https://public.example/reference.mp4"}]
+
+
+@pytest.mark.parametrize("run_fails", [False, True])
+@pytest.mark.asyncio
+async def test_reference_videos_are_uploaded_and_deleted_after_the_run(
+    monkeypatch: pytest.MonkeyPatch, *, run_fails: bool
+) -> None:
+    async def fake_upload(self: PublicListItemUrl) -> str:
+        return f"https://storage.example/{self._value.value}"
+
+    delete = mock.AsyncMock()
+    monkeypatch.setattr(PublicListItemUrl, "aget_public_url_for_parameter", fake_upload)
+    monkeypatch.setattr(PublicListItemUrl, "adelete_uploaded_artifact", delete)
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "reference them")
+    node.set_parameter_value("task_type", ReferenceTaskType.REFERENCE)
+    _set_parameter_list_values(node, "reference_videos", [VideoUrlArtifact("a.mp4"), VideoUrlArtifact("b.mp4")])
+    payloads = []
+
+    async def build_then_run() -> None:
+        payloads.append(await node._build_payload())
+        if run_fails:
+            msg = "generation failed"
+            raise RuntimeError(msg)
+
+    monkeypatch.setattr(node, "_process_generation", build_then_run)
+
+    if run_fails:
+        with pytest.raises(RuntimeError, match="generation failed"):
+            await node.aprocess()
+    else:
+        await node.aprocess()
+
+    assert payloads[0]["input"]["media"] == [
+        {"type": "reference_video", "url": "https://storage.example/a.mp4"},
+        {"type": "reference_video", "url": "https://storage.example/b.mp4"},
+    ]
+    assert delete.await_count == 2
 
 
 @pytest.mark.asyncio

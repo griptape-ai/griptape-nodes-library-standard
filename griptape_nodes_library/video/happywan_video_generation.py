@@ -22,6 +22,12 @@ from griptape_nodes.traits.options import Options
 from griptape_nodes.utils.artifact_normalization import normalize_artifact_input, normalize_artifact_list
 
 from griptape_nodes_library.media import MediaKind, prepare_media_data_uri
+from griptape_nodes_library.media.public_urls import (
+    PublicListItemUrl,
+    adelete_uploaded_artifacts,
+    gather_limited,
+    public_list_item_helpers,
+)
 from griptape_nodes_library.proxy import ArtifactKind, GriptapeProxyNode
 
 logger = logging.getLogger("griptape_nodes")
@@ -71,6 +77,8 @@ REFERENCE_VIDEOS_PARAMETER = "reference_videos"
 REFERENCE_AUDIO_PARAMETER = "reference_audio"
 REFERENCE_PARAMETERS = (REFERENCE_IMAGES_PARAMETER, REFERENCE_VIDEOS_PARAMETER, REFERENCE_AUDIO_PARAMETER)
 FRAME_PARAMETERS = ("first_frame", "last_frame")
+
+VIDEO_UPLOAD_DISCLAIMER = "The HappyWan service utilizes this URL to access the reference video."
 
 STATUS_PENDING = "PENDING"
 STATUS_RUNNING = "RUNNING"
@@ -270,22 +278,33 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
                 max_items=MAX_REFERENCE_IMAGES,
             )
         )
-        self.add_parameter(
-            ParameterList(
-                name=REFERENCE_VIDEOS_PARAMETER,
-                input_types=["VideoUrlArtifact", "str"],
-                type="VideoUrlArtifact",
-                default_value=[],
-                tooltip=(
-                    f"Optional reference videos (up to {MAX_REFERENCE_VIDEOS}, 45s combined). Required for "
-                    "the edit and extend task types -- the video being edited or extended."
-                ),
-                allowed_modes={ParameterMode.INPUT},
-                ui_options={"display_name": "Reference Videos", "expander": True, "hide_property": True},
-                child_prefix="Reference Video",
-                max_items=MAX_REFERENCE_VIDEOS,
-            )
+        reference_videos = ParameterList(
+            name=REFERENCE_VIDEOS_PARAMETER,
+            input_types=["VideoUrlArtifact", "str"],
+            type="VideoUrlArtifact",
+            default_value=[],
+            tooltip=(
+                f"Optional reference videos (up to {MAX_REFERENCE_VIDEOS}, 45s combined). Required for "
+                "the edit and extend task types -- the video being edited or extended."
+            ),
+            allowed_modes={ParameterMode.INPUT},
+            ui_options={"display_name": "Reference Videos", "expander": True, "hide_property": True},
+            child_prefix="Reference Video",
+            max_items=MAX_REFERENCE_VIDEOS,
         )
+        self.add_parameter(reference_videos)
+        reference_videos.set_badge(
+            variant="cloud-upload",
+            title="Media Upload",
+            message=(
+                f"The {self.name} node requires public URLs for the parameter: {REFERENCE_VIDEOS_PARAMETER}.\n\n"
+                f"{VIDEO_UPLOAD_DISCLAIMER}\n"
+                "Executing this node will generate short lived, public URLs for the videos, which will be "
+                "cleaned up after execution.\n"
+            ),
+            hide_clear_button=False,
+        )
+        self._reference_video_helpers: list[PublicListItemUrl] = []
         self.add_parameter(
             ParameterList(
                 name=REFERENCE_AUDIO_PARAMETER,
@@ -717,6 +736,14 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
             )
             raise ValueError(msg)
 
+    async def aprocess(self) -> None:
+        try:
+            await super().aprocess()
+        finally:
+            helpers = self._reference_video_helpers
+            self._reference_video_helpers = []
+            await adelete_uploaded_artifacts(helpers, node_name=self.name)
+
     async def _build_payload(self) -> dict[str, Any]:
         """Build the request payload for the HappyWan API."""
         params = self._get_parameters()
@@ -733,10 +760,18 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
             await self._append_media(
                 media, reference_image, kind="image", media_type="reference_image", label=f"'Reference Images' item {i}"
             )
-        for i, reference_video in enumerate(params[REFERENCE_VIDEOS_PARAMETER], start=1):
-            await self._append_media(
-                media, reference_video, kind="video", media_type="reference_video", label=f"'Reference Videos' item {i}"
-            )
+        # The API takes images and audio as base64, but a reference video only as a URL. Kept on the
+        # node so aprocess deletes these uploads, including after a failed run.
+        self._reference_video_helpers = public_list_item_helpers(
+            self,
+            params[REFERENCE_VIDEOS_PARAMETER],
+            name=REFERENCE_VIDEOS_PARAMETER,
+            disclaimer_message=VIDEO_UPLOAD_DISCLAIMER,
+        )
+        video_urls = await gather_limited(
+            [helper.aget_public_url_for_parameter() for helper in self._reference_video_helpers]
+        )
+        media.extend({"type": "reference_video", "url": video_url} for video_url in video_urls)
         for i, reference_audio in enumerate(params[REFERENCE_AUDIO_PARAMETER], start=1):
             await self._append_media(
                 media, reference_audio, kind="audio", media_type="reference_audio", label=f"'Reference Audio' item {i}"
