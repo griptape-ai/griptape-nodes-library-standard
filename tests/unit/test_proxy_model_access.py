@@ -113,6 +113,7 @@ NODE_MODEL_CASES: list[tuple[str, str, str, str]] = [
     ("LTXVideoExtend", "gtc_ltx_2_pro", "ltx-2-pro", "model"),
     ("LTXVideoRetake", "gtc_ltx_2_3_pro", "ltx-2-3-pro", "model"),  # only declared model
     ("LTXVideoToVideoHDR", "gtc_ltx_2_3_pro", "ltx-2-3-pro", "model"),
+    ("TopazHyperion", "gtc_topaz_video_hbd_1", "topaz-video-hbd-1", "model"),
 ]
 
 

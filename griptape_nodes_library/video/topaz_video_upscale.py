@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-import asyncio
 import logging
-import math
 from enum import StrEnum
-from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from griptape.artifacts.video_url_artifact import VideoUrlArtifact
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
@@ -19,25 +15,26 @@ from griptape_nodes.exe_types.param_types.parameter_float import ParameterFloat
 from griptape_nodes.exe_types.param_types.parameter_int import ParameterInt
 from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
 from griptape_nodes.exe_types.param_types.parameter_video import ParameterVideo
-from griptape_nodes.files.file import FileLoadError
 from griptape_nodes.traits.options import Options
 from griptape_nodes.traits.slider import Slider
 
-from griptape_nodes_library.media import coerce_media_url_or_data_uri, resolve_media_location
-from griptape_nodes_library.proxy import ArtifactKind, GriptapeProxyNode
-from griptape_nodes_library.utils.ffmpeg_utils import VideoMetadata, extract_video_metadata_structured
+from griptape_nodes_library.proxy import ArtifactKind
+from griptape_nodes_library.video.topaz_video_base import TopazVideoBase
 
 logger = logging.getLogger("griptape_nodes")
 
 __all__ = ["TopazVideoUpscale"]
 
 MODEL_MAPPING = {
+    "Starlight 2.7": "topaz-video-sl-2.7",
     "Starlight Precise 2.6": "topaz-video-slp-2.6",
     "Starlight Precise 2.5": "topaz-video-slp-2.5",
     "Astra 2": "topaz-video-ast-2",
 }
 
-DEFAULT_MODEL = "Starlight Precise 2.6"
+STARLIGHT_2_7 = "Starlight 2.7"
+
+DEFAULT_MODEL = STARLIGHT_2_7
 
 
 class TopazVideoFamily(StrEnum):
@@ -54,9 +51,10 @@ class TopazVideoFamily(StrEnum):
 
 # Kept as a second table rather than folded into MODEL_MAPPING: a flat
 # `display name -> api id` MODEL_MAPPING is the convention across every video node in
-# this library, and reshaping it here would cost more than it buys for three entries.
+# this library, and reshaping it here would cost more than it buys for four entries.
 # `test_every_model_has_a_registered_family` guards the two against drifting.
 MODEL_FAMILIES = {
+    STARLIGHT_2_7: TopazVideoFamily.STARLIGHT,
     "Starlight Precise 2.6": TopazVideoFamily.STARLIGHT,
     "Starlight Precise 2.5": TopazVideoFamily.STARLIGHT,
     "Astra 2": TopazVideoFamily.ASTRA,
@@ -66,13 +64,14 @@ MODEL_FAMILIES = {
 # top level of the payload. Starlight accepts none of them.
 ASTRA_FILTER_PARAMS = ("prompt", "creativity", "sharp")
 
-# Starlight models that accept a `sharpness` filter. A property of the version rather
-# than the family: Topaz documents it for Precise 2.6 and not for 2.5.
+# Starlight models that accept a decimal `sharpness` filter. A property of the version
+# rather than the family: Topaz documents it for Precise 2.6 and not for 2.5. Starlight
+# 2.7's is a whole number on a different scale, so it has its own `sharpness_level`.
 # https://developer.topazlabs.com/video-models/starlight/starlight-precise-2.6
 SHARPNESS_MODELS = frozenset({"Starlight Precise 2.6"})
 
-# Topaz caps a Starlight job at 9000 frames. The proxy clamps the *billed* volume to
-# match, so exceeding it does not overcharge -- but Topaz still rejects the job, and
+# Topaz caps a Starlight Precise job at 9000 frames, and documents no cap for Starlight
+# 2.7. The proxy clamps the *billed* volume to match, so exceeding it does not overcharge -- but Topaz still rejects the job, and
 # failing here is cheaper than discovering it after the upload.
 MAX_STARLIGHT_FRAMES = 9000
 
@@ -81,31 +80,13 @@ MAX_ASTRA_FRAMES = 9000
 # it *bills*; the job still reaches Topaz, which rejects it.
 MAX_ASTRA_FRAMES_WITH_PROMPT = 450
 
-# Topaz's source.container enum is exactly mp4/mov/mkv:
-# https://developer.topazlabs.com/reference/api-endpoints/video/create-request.md
-#
-# ffprobe's format_name can't tell these apart -- mp4 and mov both report
-# "mov,mp4,m4a,3gp,3g2,mj2", and mkv and webm both report "matroska,webm" (which
-# isn't even a valid Topaz value) -- so container is derived from the file
-# extension (or, for a data URI, the MIME subtype) instead. See _derive_container.
-CONTAINER_BY_TOKEN: dict[str, str] = {
-    "mp4": "mp4",
-    "m4v": "mp4",
-    "mov": "mov",
-    "qt": "mov",
-    "quicktime": "mov",
-    "mkv": "mkv",
-    "matroska": "mkv",
-    "x-matroska": "mkv",
-}
-
-# Assumed when the input carries no extension or MIME subtype at all -- see
-# _derive_container for why that case is not an error.
-DEFAULT_CONTAINER = "mp4"
-
-# Topaz's documented hard output ceiling for Starlight:
+# Topaz's documented hard output ceiling for Starlight Precise:
 # https://docs.topazlabs.com/video-ai/project-starlight
 STARLIGHT_MAX_OUTPUT_PIXELS = 3840 * 2160
+
+# Starlight 2.7's ceiling is per side rather than by area, so it reaches DCI 4K (4096x2160).
+# https://developer.topazlabs.com/video-models/upscaling-and-enhancement/generative/starlight-2.7.md
+STARLIGHT_2_7_MAX_SIDE = 4096
 
 # Topaz publishes a hard output ceiling for Starlight and none for Astra, and the proxy
 # enforces neither -- so Astra maps to None rather than to an invented limit that would
@@ -125,13 +106,13 @@ class ResizeMode(StrEnum):
     PERCENTAGE = "percentage"
 
 
-class TopazVideoUpscale(GriptapeProxyNode):
-    """Upscale a video with Topaz Starlight Precise or Astra 2 via the Griptape Cloud model proxy.
+class TopazVideoUpscale(TopazVideoBase):
+    """Upscale a video with Topaz Starlight or Astra 2 via the Griptape Cloud model proxy.
 
     Both families share the source probing and the resize modes. Astra additionally
     accepts three creative controls (prompt, creativity, sharp), which are shown
-    only while an Astra model is selected. Starlight Precise 2.6 accepts a sharpness
-    control, shown only while that model is selected.
+    only while an Astra model is selected. Starlight 2.7 and Precise 2.6 each accept a
+    sharpness control on a scale of their own, shown only while that model is selected.
 
     Inputs:
         - video (VideoUrlArtifact): source video to upscale (sent as a base64 data URI)
@@ -149,18 +130,34 @@ class TopazVideoUpscale(GriptapeProxyNode):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.category = "video"
-        self.description = "Upscale a video using Topaz Starlight Precise or Astra 2 via the Griptape model proxy."
+        self.description = "Upscale a video using Topaz Starlight or Astra 2 via the Griptape model proxy."
 
         # INPUTS / PROPERTIES
 
         model_param = ParameterString(
             name="model",
             default_value=DEFAULT_MODEL,
-            tooltip="Topaz video model to upscale with. Astra adds creative controls; Starlight Precise 2.6 adds sharpness.",
+            tooltip="Topaz video model to upscale with. Astra adds creative controls; Starlight 2.7 and Precise 2.6 add sharpness.",
             allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
             traits={Options(choices=list(MODEL_MAPPING.keys()))},
         )
         self.add_parameter(model_param)
+
+        # Starlight 2.7 only. 5 is Topaz's own default.
+        self.add_parameter(
+            ParameterInt(
+                name="sharpness_level",
+                default_value=5,
+                tooltip=(
+                    "Starlight 2.7 only. How much sharpening the model applies: 1 gives a softer, "
+                    "natural look, 5 the sharpest detail. 3 is about the same as 1.0 on Starlight Precise 2.6."
+                ),
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                slider=True,
+                min_val=1,
+                max_val=5,
+            )
+        )
 
         # Starlight Precise 2.6 only. 5.0 is Topaz's own default, so leaving the slider
         # alone produces the same output as not sending the field.
@@ -172,6 +169,7 @@ class TopazVideoUpscale(GriptapeProxyNode):
                 "1.0 gives a softer, natural look, 5.0 the sharpest generative detail."
             ),
             allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+            hide=True,
         )
         sharpness_param.add_trait(Slider(min_val=1.0, max_val=5.0))
         self.add_parameter(sharpness_param)
@@ -247,7 +245,7 @@ class TopazVideoUpscale(GriptapeProxyNode):
             allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
             hide=True,
         )
-        target_size_param.add_trait(Slider(min_val=2, max_val=3840))
+        target_size_param.add_trait(Slider(min_val=2, max_val=STARLIGHT_2_7_MAX_SIDE))
         self.add_parameter(target_size_param)
 
         target_width_param = ParameterInt(
@@ -257,7 +255,7 @@ class TopazVideoUpscale(GriptapeProxyNode):
             allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
             hide=True,
         )
-        target_width_param.add_trait(Slider(min_val=2, max_val=3840))
+        target_width_param.add_trait(Slider(min_val=2, max_val=STARLIGHT_2_7_MAX_SIDE))
         self.add_parameter(target_width_param)
 
         target_height_param = ParameterInt(
@@ -267,7 +265,7 @@ class TopazVideoUpscale(GriptapeProxyNode):
             allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
             hide=True,
         )
-        target_height_param.add_trait(Slider(min_val=2, max_val=2160))
+        target_height_param.add_trait(Slider(min_val=2, max_val=STARLIGHT_2_7_MAX_SIDE))
         self.add_parameter(target_height_param)
 
         percentage_param = ParameterInt(
@@ -322,17 +320,6 @@ class TopazVideoUpscale(GriptapeProxyNode):
         self._update_prompt_badge()
         self._update_limit_badge()
 
-    # -- lifecycle ---------------------------------------------------------
-
-    async def aprocess(self) -> None:
-        try:
-            await super().aprocess()
-        finally:
-            # Only once polling has finished: Topaz fetches the source from this
-            # URL when the job starts, so deleting it any earlier would pull the
-            # video out from under a queued job.
-            await self._public_video_url_parameter.adelete_uploaded_artifact()
-
     # -- model routing -----------------------------------------------------
 
     def _get_api_model_id(self) -> str:
@@ -353,6 +340,9 @@ class TopazVideoUpscale(GriptapeProxyNode):
             msg = f"No model family is registered for {model_name!r}."
             raise ValueError(msg)
         return family
+
+    def _is_starlight_2_7(self) -> bool:
+        return (self.get_parameter_value("model") or DEFAULT_MODEL) == STARLIGHT_2_7
 
     def _supports_sharpness(self) -> bool:
         return (self.get_parameter_value("model") or DEFAULT_MODEL) in SHARPNESS_MODELS
@@ -442,6 +432,11 @@ class TopazVideoUpscale(GriptapeProxyNode):
         else:
             self.hide_parameter_by_name("sharpness")
 
+        if self._is_starlight_2_7():
+            self.show_parameter_by_name("sharpness_level")
+        else:
+            self.hide_parameter_by_name("sharpness_level")
+
     def _update_prompt_badge(self) -> None:
         """State Astra's prompt-dependent frame cap while the graph is still being wired.
 
@@ -473,8 +468,24 @@ class TopazVideoUpscale(GriptapeProxyNode):
                 ),
             )
 
+    def _output_limit_problem(self, width: int, height: int) -> str | None:
+        """How ``width`` x ``height`` exceeds the selected model's output ceiling, or None if it fits."""
+        if self._is_starlight_2_7():
+            if max(width, height) <= STARLIGHT_2_7_MAX_SIDE:
+                return None
+            return f"{width}x{height} is over {STARLIGHT_2_7}'s {STARLIGHT_2_7_MAX_SIDE}-pixel hard limit on each side"
+
+        # Astra maps to None here: Topaz publishes no output ceiling for it and the
+        # proxy enforces none, so there is nothing to check against.
+        family = self._family()
+        max_pixels = MAX_OUTPUT_PIXELS[family]
+        pixels = width * height
+        if max_pixels is None or pixels <= max_pixels:
+            return None
+        return f"{width}x{height} is {pixels:,} pixels, over {family}'s {max_pixels:,}-pixel (3840x2160) hard limit"
+
     def _update_limit_badge(self) -> None:
-        """Warn when the requested output exceeds the family's hard pixel ceiling.
+        """Warn when the requested output exceeds the model's hard ceiling.
 
         Only width-and-height mode can be checked here: it is the one mode whose output
         pixel count follows from numbers already on the node. The other modes scale off
@@ -485,110 +496,27 @@ class TopazVideoUpscale(GriptapeProxyNode):
         if param is None:
             return
 
-        family = self._family()
-        max_pixels = MAX_OUTPUT_PIXELS[family]
         mode = self.get_parameter_value("resize_mode") or ResizeMode.PERCENTAGE
         width = self.get_parameter_value("target_width") or 0
         height = self.get_parameter_value("target_height") or 0
 
         # `mode` arrives from the UI as a plain string, so compare by value, not identity.
-        if mode != ResizeMode.WIDTH_HEIGHT or max_pixels is None or width <= 0 or height <= 0:
+        if mode != ResizeMode.WIDTH_HEIGHT or width <= 0 or height <= 0:
             param.clear_badge()
             return
 
-        pixels = width * height
-        if pixels <= max_pixels:
+        problem = self._output_limit_problem(width, height)
+        if problem is None:
             param.clear_badge()
             return
 
         param.set_badge(
             variant="error",
             title="Exceeds Topaz's output limit",
-            message=(
-                f"{width}x{height} is {pixels:,} pixels, over {family}'s "
-                f"{max_pixels:,}-pixel (3840x2160) hard limit. The node will fail "
-                "rather than submit this to Topaz."
-            ),
+            message=f"{problem}. The node will fail rather than submit this to Topaz.",
         )
 
-    # -- source probing ----------------------------------------------------
-
-    def _probe_source(self, video_input: Any) -> VideoMetadata:
-        """Resolve the input to a local path and probe it with ffprobe.
-
-        Resolving through ``File`` first is what makes ``{inputs}/clip.mp4`` macro
-        paths work; handing the raw value to ffprobe silently fails for those.
-        """
-        video_url = coerce_media_url_or_data_uri(video_input, kind="video")
-        if not video_url:
-            msg = "Could not read the video connected to 'input video'."
-            raise ValueError(msg)
-
-        try:
-            resolved_path = resolve_media_location(video_url)
-        except FileLoadError as e:
-            msg = f"Could not resolve the video path {video_url!r}: {e}"
-            raise ValueError(msg) from e
-
-        return extract_video_metadata_structured(str(resolved_path))
-
-    def _derive_container(self, video_input: Any) -> str:
-        """Map the input video to Topaz's exact ``source.container`` enum (mp4/mov/mkv).
-
-        Deliberately independent of ``_probe_source``/``VideoMetadata``: it only needs
-        the raw parameter value, and calling the same cheap, pure
-        ``coerce_media_url_or_data_uri`` helper here keeps this check from being
-        silently bypassed by tests that stub ``_probe_source`` wholesale.
-
-        Strict about a wrong answer, lenient about no answer. A recognizable but
-        unsupported token (``.webm``, ``.avi``) raises, because that input really is
-        wrong and failing here costs nothing. A *missing* token -- a raw storage key, a
-        signed URL that strips the filename -- carries no signal either way, so it falls
-        back to ``DEFAULT_CONTAINER`` rather than reject a URL that Topaz would
-        likely have accepted.
-        """
-        video_url = coerce_media_url_or_data_uri(video_input, kind="video") or ""
-        if video_url.startswith("data:"):
-            header = video_url.removeprefix("data:").split(",", 1)[0]
-            token = header.split(";", 1)[0].split("/", 1)[-1].lower()
-        else:
-            token = Path(urlsplit(video_url).path).suffix.lstrip(".").lower()
-
-        container = CONTAINER_BY_TOKEN.get(token)
-        if container is not None:
-            return container
-
-        if token:
-            msg = (
-                f"Topaz only accepts mp4, mov, or mkv source video, but got {token!r}. Convert the video and try again."
-            )
-            raise ValueError(msg)
-
-        logger.warning(
-            "%s could not determine a container for %s (no extension or MIME subtype); assuming %s.",
-            self.name,
-            video_url,
-            DEFAULT_CONTAINER,
-        )
-        return DEFAULT_CONTAINER
-
-    @staticmethod
-    def _frame_count(metadata: VideoMetadata) -> int:
-        """Derive the source frame count, which the proxy requires and never defaults.
-
-        ffprobe omits ``nb_frames`` for plenty of ordinary MP4s, so fall back to
-        duration x frame rate rather than letting the request 400 downstream.
-        """
-        nb_frames = metadata.frame_details.optional_nb_frames
-        if nb_frames and nb_frames > 0:
-            return nb_frames
-
-        duration = metadata.file_details.optional_duration
-        frame_rate = metadata.frame_details.frame_rate
-        if duration and duration > 0 and frame_rate > 0:
-            return math.ceil(duration * frame_rate)
-
-        return 0
+    # -- output size -------------------------------------------------------
 
     @staticmethod
     def _to_even(value: int) -> int:
@@ -634,14 +562,9 @@ class TopazVideoUpscale(GriptapeProxyNode):
                 msg = f"Unknown resize mode: {mode!r}"
                 raise ValueError(msg)
 
-        # Astra maps to None here: Topaz publishes no output ceiling for it and the
-        # proxy enforces none, so there is nothing to check against.
-        max_pixels = MAX_OUTPUT_PIXELS[self._family()]
-        if max_pixels is not None and width * height > max_pixels:
-            msg = (
-                f"The output size {width}x{height} is over Topaz's "
-                f"{max_pixels:,}-pixel (3840x2160) hard limit. Choose a smaller size."
-            )
+        problem = self._output_limit_problem(width, height)
+        if problem is not None:
+            msg = f"The output size {problem}. Choose a smaller size."
             raise ValueError(msg)
 
         return width, height
@@ -654,68 +577,36 @@ class TopazVideoUpscale(GriptapeProxyNode):
             msg = "Connect a video to 'input video' to upscale."
             raise ValueError(msg)
 
-        container = self._derive_container(video)
-
-        # ffprobe is synchronous and can take a moment on a long clip; keep it off
-        # the event loop.
-        metadata = await asyncio.to_thread(self._probe_source, video)
-
-        source_width = metadata.dimensions.width
-        source_height = metadata.dimensions.height
-
-        frame_count = self._frame_count(metadata)
-        if frame_count <= 0:
-            msg = (
-                "The node could not determine the frame count of the input video. "
-                "Topaz requires it, and neither nb_frames nor duration x frame rate was "
-                "available from the file."
-            )
-            raise ValueError(msg)
+        source = await self._inspect_source(video)
+        source_width = source.metadata.dimensions.width
+        source_height = source.metadata.dimensions.height
 
         max_frames = self._max_frames()
-        if frame_count > max_frames:
+        if max_frames is not None and source.frame_count > max_frames:
             msg = (
-                f"The input video has {frame_count} frames, over {self._family()}'s "
+                f"The input video has {source.frame_count} frames, over {self._family()}'s "
                 f"{max_frames}-frame limit{self._frame_cap_hint()}. Trim or split the video first."
             )
             raise ValueError(msg)
 
         output_width, output_height = self._output_resolution(source_width, source_height)
 
-        # Upload after probing: the probe needs the original local path, and there
-        # is no point paying for an upload if the file turns out to be unusable.
-        video_url = await self._public_video_url_parameter.aget_public_url_for_parameter()
-        if not video_url:
-            msg = "The node could not produce a public URL for the input video."
-            raise ValueError(msg)
-
-        source: dict[str, Any] = {
-            "container": container,
-            "frameCount": frame_count,
-            "frameRate": metadata.frame_details.frame_rate,
-            "resolution": {"width": source_width, "height": source_height},
-            # Topaz fetches the video from this URL itself. `provider` is required and
-            # must be one of r2/s3/web-url -- it labels the transport, not the host, so
-            # `web-url` is correct for the Azure Blob SAS URL the upload hands back.
-            "external": {"provider": "web-url", "presignedUrl": video_url},
-        }
-        if metadata.file_details.optional_duration:
-            source["duration"] = metadata.file_details.optional_duration
-        if metadata.file_details.optional_file_size:
-            source["size"] = metadata.file_details.optional_file_size
+        # Uploaded last: there is no point paying for an upload if the clip or the
+        # requested size turns out to be unusable.
+        source_payload = await self._source_payload(source)
 
         logger.info(
             "%s upscaling %dx%d (%d frames) to %dx%d",
             self.name,
             source_width,
             source_height,
-            frame_count,
+            source.frame_count,
             output_width,
             output_height,
         )
 
         payload: dict[str, Any] = {
-            "source": source,
+            "source": source_payload,
             "output": {"resolution": {"width": output_width, "height": output_height}},
         }
 
@@ -740,6 +631,8 @@ class TopazVideoUpscale(GriptapeProxyNode):
         """
         match self._family():
             case TopazVideoFamily.STARLIGHT:
+                if self._is_starlight_2_7():
+                    return [{"sharpness": int(self.get_parameter_value("sharpness_level"))}]
                 if not self._supports_sharpness():
                     return None
                 return [{"sharpness": float(self.get_parameter_value("sharpness"))}]
@@ -762,10 +655,11 @@ class TopazVideoUpscale(GriptapeProxyNode):
                 msg = f"Unknown model family: {family!r}"
                 raise ValueError(msg)
 
-    def _max_frames(self) -> int:
+    def _max_frames(self) -> int | None:
+        """The most frames Topaz accepts in one job, or None if it documents no cap."""
         match self._family():
             case TopazVideoFamily.STARLIGHT:
-                return MAX_STARLIGHT_FRAMES
+                return None if self._is_starlight_2_7() else MAX_STARLIGHT_FRAMES
             case TopazVideoFamily.ASTRA:
                 return MAX_ASTRA_FRAMES_WITH_PROMPT if self._has_prompt() else MAX_ASTRA_FRAMES
             case family:
@@ -789,17 +683,3 @@ class TopazVideoUpscale(GriptapeProxyNode):
             kind=ArtifactKind.VIDEO,
             action="upscaled",
         )
-
-    def _handle_payload_build_error(self, e: Exception) -> None:
-        if isinstance(e, ValueError):
-            self._set_safe_defaults()
-            self._set_status_results(was_successful=False, result_details=str(e))
-            self._handle_failure_exception(e)
-            return
-
-        super()._handle_payload_build_error(e)
-
-    def _set_safe_defaults(self) -> None:
-        self.parameter_output_values["generation_id"] = ""
-        self.parameter_output_values["provider_response"] = None
-        self.parameter_output_values["video_output"] = None

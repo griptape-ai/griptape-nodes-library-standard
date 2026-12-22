@@ -21,6 +21,8 @@ from griptape_nodes_library.video.topaz_video_upscale import (
     MODEL_FAMILIES,
     MODEL_MAPPING,
     SHARPNESS_MODELS,
+    STARLIGHT_2_7,
+    STARLIGHT_2_7_MAX_SIDE,
     STARLIGHT_MAX_OUTPUT_PIXELS,
     ResizeMode,
     TopazVideoUpscale,
@@ -74,6 +76,13 @@ def _astra_node(name: str = "TopazVideoUpscale") -> TopazVideoUpscale:
     """A node switched to Astra through the normal setter, so the UI reactions fire."""
     node = _node(name)
     node.set_parameter_value("model", ASTRA_MODEL)
+    return node
+
+
+def _precise_node(name: str = "TopazVideoUpscale") -> TopazVideoUpscale:
+    """A node switched to Starlight Precise 2.6, which has the frame cap and the area ceiling."""
+    node = _node(name)
+    node.set_parameter_value("model", STARLIGHT_MODEL)
     return node
 
 
@@ -350,7 +359,7 @@ async def test_build_payload_rejects_underivable_frame_count(monkeypatch: pytest
 
 @pytest.mark.asyncio
 async def test_build_payload_rejects_clips_over_the_frame_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    node = _node()
+    node = _precise_node()
     node.set_parameter_value("video", "{inputs}/clip.mp4")
     _stub_probe(monkeypatch, _metadata(nb_frames=MAX_STARLIGHT_FRAMES + 1))
     _stub_public_url(node, monkeypatch)
@@ -364,7 +373,7 @@ async def test_rejected_input_is_never_uploaded(monkeypatch: pytest.MonkeyPatch)
     # Uploading costs a round trip and cloud storage, so the cheap local checks
     # have to run first. A clip over the frame cap must be rejected before it is
     # ever sent anywhere.
-    node = _node()
+    node = _precise_node()
     node.set_parameter_value("video", "{inputs}/clip.mp4")
     _stub_probe(monkeypatch, _metadata(nb_frames=MAX_STARLIGHT_FRAMES + 1))
 
@@ -505,8 +514,15 @@ def test_model_id_is_the_full_prefixed_route() -> None:
     assert node._get_api_model_id() == "topaz-video-slp-2.5"
 
 
-def test_default_model_is_the_newer_starlight() -> None:
-    assert _node()._get_api_model_id() == "topaz-video-slp-2.6"
+def test_default_model_is_the_newest_starlight() -> None:
+    assert _node()._get_api_model_id() == "topaz-video-sl-2.7"
+
+
+def test_loading_a_saved_precise_2_6_workflow_keeps_its_model() -> None:
+    node = _node()
+    node.set_parameter_value("model", STARLIGHT_MODEL, initial_setup=True)
+
+    assert node._get_api_model_id() == "topaz-video-slp-2.6"
 
 
 def test_every_mapped_model_is_prefixed() -> None:
@@ -614,10 +630,7 @@ def test_an_output_within_the_limit_carries_no_badge() -> None:
 
 
 def test_width_and_height_over_hard_cap_shows_error_badge(monkeypatch: pytest.MonkeyPatch) -> None:
-    # target_width/target_height are themselves capped at 3840/2160, so their product
-    # can never exceed STARLIGHT_MAX_OUTPUT_PIXELS through normal UI values -- force it
-    # to exercise the defensive badge branch anyway.
-    node = _node()
+    node = _precise_node()
     node.set_parameter_value("resize_mode", ResizeMode.WIDTH_HEIGHT)
     _force_values(node, monkeypatch, target_width=3840, target_height=3840)
 
@@ -633,7 +646,7 @@ def test_width_and_height_over_hard_cap_shows_error_badge(monkeypatch: pytest.Mo
 
 def test_returning_under_the_cap_clears_the_error_badge(monkeypatch: pytest.MonkeyPatch) -> None:
     # A badge that survives the edit that fixed it is worse than no badge at all.
-    node = _node()
+    node = _precise_node()
     node.set_parameter_value("resize_mode", ResizeMode.WIDTH_HEIGHT)
     _force_values(node, monkeypatch, target_width=3840, target_height=3840)
     node._update_limit_badge()
@@ -827,7 +840,7 @@ async def test_astra_prompt_cap_rejects_before_uploading(monkeypatch: pytest.Mon
 async def test_starlights_frame_cap_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     # Astra's prompt-dependent cap must not leak into Starlight, which has no prompt
     # at all and keeps its flat 9000.
-    node = _node()
+    node = _precise_node()
     node.set_parameter_value("video", "{inputs}/clip.mp4")
     _stub_probe(monkeypatch, _metadata(nb_frames=MAX_STARLIGHT_FRAMES))
     _stub_public_url(node, monkeypatch)
@@ -886,7 +899,7 @@ def test_astra_has_no_ceiling_so_an_oversized_output_raises_no_badge(monkeypatch
 def test_switching_to_astra_clears_starlights_limit_badge(monkeypatch: pytest.MonkeyPatch) -> None:
     # The ceiling belongs to the family, so the badge has to follow a model change and
     # not just a size change.
-    node = _node()
+    node = _precise_node()
     node.set_parameter_value("resize_mode", ResizeMode.WIDTH_HEIGHT)
     _force_values(node, monkeypatch, target_width=3840, target_height=3840)
     node._update_limit_badge()
@@ -979,14 +992,14 @@ def test_selecting_astra_does_not_disturb_the_resize_fields() -> None:
 
 @pytest.mark.asyncio
 async def test_starlight_2_6_sends_the_default_sharpness(monkeypatch: pytest.MonkeyPatch) -> None:
-    payload = await _build(monkeypatch, _node())
+    payload = await _build(monkeypatch, _precise_node())
 
     assert payload["filters"] == [{"sharpness": 5.0}]
 
 
 @pytest.mark.asyncio
 async def test_starlight_2_6_sharpness_reaches_the_filter_as_a_float(monkeypatch: pytest.MonkeyPatch) -> None:
-    node = _node()
+    node = _precise_node()
     node.set_parameter_value("sharpness", 2)
 
     payload = await _build(monkeypatch, node)
@@ -1006,11 +1019,11 @@ def test_every_sharpness_model_is_mapped() -> None:
     assert set(SHARPNESS_MODELS) <= set(MODEL_MAPPING)
 
 
-def test_sharpness_is_visible_on_a_fresh_starlight_2_6_node() -> None:
-    assert not _hidden(_node(), "sharpness")
+def test_sharpness_is_visible_for_starlight_2_6() -> None:
+    assert not _hidden(_precise_node(), "sharpness")
 
 
-@pytest.mark.parametrize("model", [PLAIN_STARLIGHT_MODEL, ASTRA_MODEL])
+@pytest.mark.parametrize("model", [STARLIGHT_2_7, PLAIN_STARLIGHT_MODEL, ASTRA_MODEL])
 def test_sharpness_is_hidden_for_models_without_it(model: str) -> None:
     node = _node()
     node.set_parameter_value("model", model)
@@ -1025,10 +1038,88 @@ def test_switching_back_to_starlight_2_6_reveals_sharpness() -> None:
     assert not _hidden(node, "sharpness")
 
 
-@pytest.mark.parametrize("model", [PLAIN_STARLIGHT_MODEL, ASTRA_MODEL])
+@pytest.mark.parametrize("model", [STARLIGHT_2_7, PLAIN_STARLIGHT_MODEL, ASTRA_MODEL])
 def test_loading_a_workflow_hides_sharpness_for_models_without_it(model: str) -> None:
     # Loading restores values with initial_setup, which skips after_value_set.
     node = _node()
     node.set_parameter_value("model", model, initial_setup=True)
 
     assert _hidden(node, "sharpness")
+
+
+# -- Starlight 2.7 -----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_starlight_2_7_sends_the_default_sharpness_level(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = await _build(monkeypatch, _node())
+
+    assert payload["filters"] == [{"sharpness": 5}]
+
+
+@pytest.mark.asyncio
+async def test_starlight_2_7_sharpness_is_a_whole_number(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Topaz documents an integer for 2.7, where Precise 2.6 takes a decimal.
+    node = _node()
+    node.set_parameter_value("sharpness", 2.5)
+    node.set_parameter_value("sharpness_level", 3)
+
+    payload = await _build(monkeypatch, node)
+
+    assert payload["filters"] == [{"sharpness": 3}]
+    assert isinstance(payload["filters"][0]["sharpness"], int)
+
+
+def test_sharpness_level_shows_for_starlight_2_7_only() -> None:
+    node = _node()
+    assert not _hidden(node, "sharpness_level")
+
+    for model in (STARLIGHT_MODEL, PLAIN_STARLIGHT_MODEL, ASTRA_MODEL):
+        node.set_parameter_value("model", model)
+        assert _hidden(node, "sharpness_level"), model
+
+
+def test_loading_a_precise_2_6_workflow_shows_its_own_sharpness() -> None:
+    node = _node()
+    node.set_parameter_value("model", STARLIGHT_MODEL, initial_setup=True)
+
+    assert not _hidden(node, "sharpness")
+    assert _hidden(node, "sharpness_level")
+
+
+@pytest.mark.asyncio
+async def test_starlight_2_7_has_no_frame_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node()
+    node.set_parameter_value("video", "{inputs}/clip.mp4")
+    _stub_probe(monkeypatch, _metadata(nb_frames=MAX_STARLIGHT_FRAMES + 1))
+    _stub_public_url(node, monkeypatch)
+
+    payload = await node._build_payload()
+
+    assert payload["source"]["frameCount"] == MAX_STARLIGHT_FRAMES + 1
+
+
+def test_starlight_2_7_reaches_dci_4k() -> None:
+    node = _node()
+    node.set_parameter_value("resize_mode", ResizeMode.WIDTH_HEIGHT)
+    node.set_parameter_value("target_width", STARLIGHT_2_7_MAX_SIDE)
+    node.set_parameter_value("target_height", 2160)
+
+    assert node._output_resolution(2048, 1080) == (4096, 2160)
+    resize_mode_param = node.get_parameter_by_name("resize_mode")
+    assert resize_mode_param is not None
+    assert resize_mode_param.get_badge() is None
+
+    # The same size is over Starlight Precise's area limit.
+    node.set_parameter_value("model", STARLIGHT_MODEL)
+    assert resize_mode_param.get_badge() is not None
+
+
+@pytest.mark.parametrize("source", [(3840, 1080), (1080, 3840)])
+def test_starlight_2_7_rejects_a_side_over_its_limit(source: tuple[int, int]) -> None:
+    node = _node()
+    node.set_parameter_value("resize_mode", ResizeMode.PERCENTAGE)
+    node.set_parameter_value("percentage", 200)
+
+    with pytest.raises(ValueError, match="4096-pixel hard limit on each side"):
+        node._output_resolution(*source)
