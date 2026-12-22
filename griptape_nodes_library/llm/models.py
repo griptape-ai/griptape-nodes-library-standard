@@ -111,14 +111,20 @@ def _openai_compatible(
     return OpenAIChatModel(config.model, provider=provider, settings=_settings(config), profile=_profile(config))
 
 
+# Responses rejects a smaller `max_output_tokens`.
+_OPENAI_MIN_MAX_TOKENS = 16
+
+
 def _openai_model(config: ModelConfig) -> Model:
     """OpenAI's own API over Responses. Chat Completions rejects tools on its reasoning models."""
     provider = _openai_provider(
         config, base_url=config.base_url or "https://api.openai.com/v1", api_key=_require_key(config)
     )
     # Responses keeps every request on OpenAI's servers unless told not to.
-    settings = cast("ModelSettings", {"openai_store": False, **(_settings(config) or {})})
-    return OpenAIResponsesModel(config.model, provider=provider, settings=settings)
+    settings: dict[str, Any] = {"openai_store": False, **(_settings(config) or {})}
+    if settings.get("max_tokens") is not None:
+        settings["max_tokens"] = max(settings["max_tokens"], _OPENAI_MIN_MAX_TOKENS)
+    return OpenAIResponsesModel(config.model, provider=provider, settings=cast("ModelSettings", settings))
 
 
 # Non-OpenAI hosts get `max_tokens`, as griptape's drivers sent; some reject `max_completion_tokens`.
