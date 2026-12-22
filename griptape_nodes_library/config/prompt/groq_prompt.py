@@ -26,8 +26,8 @@ LEGACY_MODEL_VALUES = {
     "Llama 3 8B 8192": "openai/gpt-oss-20b",
     "Llama 3.1 8B Instant": "llama-3.1-8b-instant",
     "Llama 3.3 70B Versatile": "llama-3.3-70b-versatile",
-    "Llama 4 Maverick 17B 128E Instruct": "openai/gpt-oss-120b",
-    "Llama 4 Scout 17B 16E Instruct": "openai/gpt-oss-120b",
+    "Llama 4 Maverick 17B 128E Instruct": "qwen/qwen3.8-27b",
+    "Llama 4 Scout 17B 16E Instruct": "qwen/qwen3.8-27b",
     "Llama Guard 4 12B": "openai/gpt-oss-safeguard-20b",
     "groq_allam_2_7b": "openai/gpt-oss-20b",
     "groq_deepseek_r1_distill_llama_70b": "openai/gpt-oss-120b",
@@ -36,17 +36,17 @@ LEGACY_MODEL_VALUES = {
     "groq_llama3_8b_8192": "openai/gpt-oss-20b",
     "groq_llama_3_1_8b_instant": "llama-3.1-8b-instant",
     "groq_llama_3_3_70b_versatile": "llama-3.3-70b-versatile",
-    "groq_llama_4_maverick_17b_128e_instruct": "openai/gpt-oss-120b",
-    "groq_llama_4_scout_17b_16e_instruct": "openai/gpt-oss-120b",
+    "groq_llama_4_maverick_17b_128e_instruct": "qwen/qwen3.8-27b",
+    "groq_llama_4_scout_17b_16e_instruct": "qwen/qwen3.8-27b",
     "groq_llama_guard_4_12b": "openai/gpt-oss-safeguard-20b",
-    # Models Groq shut down
+    # Models Groq shut down. Llama 4 read images, so it moves to the listed model that does.
     "allam-2-7b": "openai/gpt-oss-20b",
     "deepseek-r1-distill-llama-70b": "openai/gpt-oss-120b",
     "gemma2-9b-it": "openai/gpt-oss-20b",
     "llama3-70b-8192": "openai/gpt-oss-120b",
     "llama3-8b-8192": "openai/gpt-oss-20b",
-    "meta-llama/llama-4-maverick-17b-128e-instruct": "openai/gpt-oss-120b",
-    "meta-llama/llama-4-scout-17b-16e-instruct": "openai/gpt-oss-120b",
+    "meta-llama/llama-4-maverick-17b-128e-instruct": "qwen/qwen3.8-27b",
+    "meta-llama/llama-4-scout-17b-16e-instruct": "qwen/qwen3.8-27b",
     "meta-llama/llama-guard-4-12b": "openai/gpt-oss-safeguard-20b",
 }
 
