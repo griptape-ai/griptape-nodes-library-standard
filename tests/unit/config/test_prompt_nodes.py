@@ -220,11 +220,12 @@ def test_typed_model_reaches_the_config(node_type: str) -> None:
     assert _process(node).model == "typed-model-1"
 
 
+@pytest.mark.parametrize("blank", ["", "   ", None])
 @pytest.mark.parametrize("node_type", CUSTOM_MODEL_NODES)
-def test_blank_model_fails_before_the_run(node_type: str) -> None:
+def test_blank_model_fails_before_the_run(node_type: str, blank: str | None) -> None:
     node = _create_node(node_type)
 
-    node.set_parameter_value("model", "")
+    node.set_parameter_value("model", blank)
 
     exceptions = node.validate_before_workflow_run()
     assert exceptions is not None

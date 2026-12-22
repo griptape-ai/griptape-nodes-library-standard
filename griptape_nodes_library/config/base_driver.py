@@ -145,7 +145,7 @@ class BaseDriver(DataNode):
                 needed only when the parameter used to store something other than
                 the provider's model id (an old display label, a catalog key).
             allow_custom_values: Offer `model_choices` as suggestions and accept any
-                other model id the user types, checked against the license by name.
+                other model id the user types, checked against the license too.
                 `deprecated_values` still replaces its keys, so map only ids the
                 provider no longer serves.
         """
@@ -179,6 +179,11 @@ class BaseDriver(DataNode):
             return ""
         return self._model_access.selected_value or ""
 
+    def _is_model_blank(self) -> bool:
+        """Whether the model dropdown stores no usable id, such as `None` from an upstream node."""
+        model = None if self._model_access is None else self._model_access.selected_value
+        return model is None or (isinstance(model, str) and not model.strip())
+
     def _raise_if_model_denied(self) -> None:
         """Fail closed rather than hand a downstream node a driver the license denies.
 
@@ -186,7 +191,7 @@ class BaseDriver(DataNode):
         no-ops on the nodes that never installed one.
         """
         if self._model_access is not None:
-            if self._model_access.selected_value == "":
+            if self._is_model_blank():
                 raise ValueError(NO_MODEL_MESSAGE)
             self._model_access.raise_if_selection_denied()
 
@@ -201,7 +206,7 @@ class BaseDriver(DataNode):
         """
         if self._model_access is None:
             return None
-        if self._model_access.selected_value == "":
+        if self._is_model_blank():
             return [ValueError(NO_MODEL_MESSAGE)]
         message = self._model_access.selection_denial_message()
         if message is None:
