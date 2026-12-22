@@ -7,11 +7,18 @@ SERVICE = "Anthropic"
 API_KEY_URL = "https://console.anthropic.com/settings/keys"
 API_KEY_ENV_VAR = "ANTHROPIC_API_KEY"
 MODEL_CHOICES = [
+    "claude-fable-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-opus-5",
+    "claude-sonnet-5",
+    "claude-opus-4-8",
     "claude-opus-4-7",
     "claude-sonnet-4-6",
     "claude-haiku-4-5",
 ]
-DEFAULT_MODEL = MODEL_CHOICES[1]  # claude-sonnet-4-6
+DEFAULT_MODEL = "claude-sonnet-5-5"
 
 # Migrates values saved before the dropdown stored the provider's own model id.
 LEGACY_MODEL_VALUES = {

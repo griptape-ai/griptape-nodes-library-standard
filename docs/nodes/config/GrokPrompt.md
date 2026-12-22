@@ -24,7 +24,7 @@ It talks to xAI directly and needs `GROK_API_KEY` in Settings under API Keys & S
 
 ### model
 
-`grok-3-beta` is the default. The other choices are `grok-3-fast-beta`, `grok-3-mini-beta`, `grok-3-mini-fast-beta` and `grok-2-vision-1212`. Workflows saved with older display names load as the matching model id. Models your license does not permit are flagged, and the run fails if one is selected.
+`grok-4.7` is the default. The other choices are `grok-4.6`, `grok-4.5`, `grok-4.3`, `grok-4.20-0309-reasoning` and `grok-4.20-0309-non-reasoning`. Workflows saved with a Grok 2 or Grok 3 model load as `grok-4.3`. Models your license does not permit are flagged, and the run fails if one is selected.
 
 ### temperature
 
