@@ -45,6 +45,7 @@ __all__ = ["Seedance25VideoGeneration"]
 
 SEEDANCE_2_5_MODEL_ID = "dreamina-seedance-2-5-260628"
 SEEDANCE_2_5_FLASH_MODEL_ID = "dreamina-seedance-2-5-flash-261115"
+SEEDANCE_2_6_MODEL_ID = "dreamina-seedance-2-6-261215"
 
 # Reference asset limits per model, per the BytePlus docs. Each kind has its own cap and the combined
 # count across all three kinds is capped separately. The list inputs are sized to the Seedance 2.5
@@ -61,6 +62,10 @@ FLASH_MAX_REFERENCE_AUDIO = 5
 # their sum. If BytePlus publishes a different total, change it here and the sum test will flag it.
 FLASH_MAX_TOTAL_REFERENCE_ASSETS = 20
 FLASH_RESOLUTION_CHOICES = ("480p", "720p")
+
+# Seedance 2.6 drops 480p (no Draft mode to render it for) but is otherwise full-sized: same
+# reference caps as Seedance 2.5.
+SEEDANCE_2_6_RESOLUTION_CHOICES = ("720p", "1080p", "4k")
 
 MIN_DURATION = 4
 MAX_DURATION = 30
@@ -146,8 +151,18 @@ SEEDANCE_MODEL_CAPABILITIES: dict[str, SeedanceModelCapabilities] = {
         max_total_references=FLASH_MAX_TOTAL_REFERENCE_ASSETS,
         supports_draft=False,
     ),
+    SEEDANCE_2_6_MODEL_ID: SeedanceModelCapabilities(
+        display_name="Seedance 2.6",
+        resolutions=SEEDANCE_2_6_RESOLUTION_CHOICES,
+        max_reference_images=MAX_REFERENCE_IMAGES,
+        max_reference_videos=MAX_REFERENCE_VIDEOS,
+        max_reference_audio=MAX_REFERENCE_AUDIO,
+        max_total_references=MAX_TOTAL_REFERENCE_ASSETS,
+        supports_draft=False,
+    ),
 }
 FLASH_CAPABILITIES = SEEDANCE_MODEL_CAPABILITIES[SEEDANCE_2_5_FLASH_MODEL_ID]
+SEEDANCE_2_6_CAPABILITIES = SEEDANCE_MODEL_CAPABILITIES[SEEDANCE_2_6_MODEL_ID]
 
 
 def _get_model_capabilities(model_id: str) -> SeedanceModelCapabilities:
@@ -312,11 +327,17 @@ def _get_task_constraints(task: str) -> TaskConstraints:
     return TASK_CONSTRAINTS[SeedanceTask.TEXT_TO_VIDEO]
 
 
+# Named and filed for Seedance 2.5, the first model this node offered, but it now serves the whole
+# Seedance line (2.5, 2.5 Flash, 2.6). The class name and file path stay as they are because saved
+# workflows reference them directly; add new models as rows in SEEDANCE_MODEL_CAPABILITIES rather
+# than renaming or splitting this class.
 class Seedance25VideoGeneration(SeedanceProxyNode):
-    """Generate a video using Dreamina Seedance 2.5 or 2.5 Flash via the Griptape Cloud model proxy.
+    """Generate a video using Dreamina Seedance 2.5, 2.5 Flash, or 2.6 via the Griptape Cloud model proxy.
 
-    Flash is the faster, cheaper model. It supports 480p and 720p only, takes fewer references
-    (10 images, 5 videos, 5 audio clips), and has no Draft or Final mode.
+    Seedance 2.6 is the default model: it has no Draft or Final mode and drops 480p, but otherwise
+    matches Seedance 2.5's resolutions, task types, and reference limits. Flash is the faster,
+    cheaper model. It supports 480p and 720p only, takes fewer references (10 images, 5 videos, 5
+    audio clips), and has no Draft or Final mode either.
 
     Seedance 2.5 classifies each request into one of five task types from the media roles and the
     prompt's intent, and locks `ratio`/`duration` per task. The `task` parameter makes that choice
@@ -334,7 +355,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
     - Video Extension: extend a reference video (ratio locked to adaptive)
 
     Inputs:
-        - model_id (str): Seedance 2.5 or Seedance 2.5 Flash (default: Seedance 2.5)
+        - model_id (str): Seedance 2.5, Seedance 2.5 Flash, or Seedance 2.6 (default: Seedance 2.6)
         - prompt (str): Text prompt for the video
         - task (str): One of the five Seedance 2.5 task types (default: Text to Video)
         - mode (str): Normal, Draft, or Final (default: Normal; Normal only for Flash)
@@ -373,13 +394,15 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         # outcome no Final can use. A result that merely failed to save can still be refreshed.
         self._draft_result_lacked_task_id = False
         self.category = "API Nodes"
-        self.description = "Generate video via Seedance 2.5 through Griptape Cloud model proxy"
+        self.description = "Generate video via Seedance through Griptape Cloud model proxy"
 
         model_id_param = ParameterString(
             name="model_id",
-            default_value=SEEDANCE_2_5_MODEL_ID,
+            default_value=SEEDANCE_2_6_MODEL_ID,
             tooltip=(
-                f"Model to use. {FLASH_CAPABILITIES.display_name} is faster and cheaper, supports "
+                f"Model to use. {SEEDANCE_2_6_CAPABILITIES.display_name} is the default; it supports "
+                f"{_join_choices(SEEDANCE_2_6_CAPABILITIES.resolutions)} only and has no Draft or Final mode. "
+                f"{FLASH_CAPABILITIES.display_name} is faster and cheaper, supports "
                 f"{_join_choices(FLASH_CAPABILITIES.resolutions)} only, takes fewer references, and has no "
                 "Draft or Final mode."
             ),
@@ -393,7 +416,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
             node=self,
             parameter=model_id_param,
             model_choices=list(SEEDANCE_MODEL_CAPABILITIES),
-            default_model=SEEDANCE_2_5_MODEL_ID,
+            default_model=SEEDANCE_2_6_MODEL_ID,
         )
 
         self.add_parameter(
@@ -404,7 +427,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                     "Normal generates a video in one step. Draft generates a 480p preview. "
                     "Final generates a 1080p or 4k video from a completed Draft task ID using the same "
                     "organisation and compatible credentials. Each step is billed separately; Draft IDs expire after 14 days. "
-                    f"{FLASH_CAPABILITIES.display_name} supports Normal only."
+                    f"{SEEDANCE_2_6_CAPABILITIES.display_name} and {FLASH_CAPABILITIES.display_name} support Normal only."
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 ui_options={"display_name": "Mode"},
@@ -546,7 +569,9 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                 name="resolution",
                 default_value=DEFAULT_RESOLUTION,
                 tooltip=(
-                    f"Output resolution: {_join_choices(tuple(RESOLUTION_CHOICES))}. {FLASH_CAPABILITIES.display_name} "
+                    f"Output resolution: {_join_choices(tuple(RESOLUTION_CHOICES))}. "
+                    f"{SEEDANCE_2_6_CAPABILITIES.display_name} supports "
+                    f"{_join_choices(SEEDANCE_2_6_CAPABILITIES.resolutions)} only; {FLASH_CAPABILITIES.display_name} "
                     f"supports {_join_choices(FLASH_CAPABILITIES.resolutions)} only. {HEVC_TOOLTIP_NOTE}"
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
