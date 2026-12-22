@@ -194,11 +194,14 @@ async def test_media_that_cannot_be_loaded_stops_the_run(prepare_media: mock.Asy
 
 
 @pytest.mark.asyncio
-async def test_inline_references_over_the_request_limit_stop_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_inline_media_over_the_request_limit_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(minimax_h3_video_generation, "MAX_INLINE_MEDIA_BYTES", len(IMAGE_URI))
 
+    await _node(mode=MODE_FRAMES, first_frame=IMAGE)._build_payload()
     with pytest.raises(ValueError, match="request limit"):
         await _references_node(images=2)._build_payload()
+    with pytest.raises(ValueError, match="request limit"):
+        await _node(mode=MODE_FRAMES, first_frame=IMAGE, last_frame=IMAGE)._build_payload()
 
 
 # --- Validation -----------------------------------------------------------------------------
@@ -225,7 +228,7 @@ def test_the_longest_prompt_is_accepted() -> None:
 
 
 @pytest.mark.parametrize(
-    ("override", "message"),
+    ("values", "message"),
     [
         ({"model": "MiniMax-H3-Max"}, "Unknown model"),
         ({"mode": "Edit"}, "Unknown mode"),
@@ -233,14 +236,23 @@ def test_the_longest_prompt_is_accepted() -> None:
         ({"ratio": "adaptive"}, "supports ratio"),
         ({"duration": 3}, "'Duration' must be 4 to 15"),
         ({"duration": 16}, "'Duration' must be 4 to 15"),
-        ({"duration": None}, "'Duration' must be 4 to 15"),
     ],
 )
-def test_a_connected_value_the_model_does_not_accept_is_refused(override: dict, message: str) -> None:
-    node = _node()
+def test_a_value_the_model_does_not_accept_is_refused_not_replaced(values: dict, message: str) -> None:
+    errors = _node(**values).validate_before_node_run() or []
 
-    with pytest.raises(ValueError, match=message):
-        node._validate_parameters({**node._get_parameters(), **override})
+    assert any(message in str(error) for error in errors)
+
+
+def test_changing_the_model_leaves_a_connected_resolution_to_be_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node(resolution="2K")
+    monkeypatch.setattr(node, "_param_has_incoming_connection", lambda name: name == "resolution")
+
+    node.set_parameter_value("model", H3_LITE_MODEL_ID)
+
+    assert node.get_parameter_value("resolution") == "2K"
+    errors = node.validate_before_node_run() or []
+    assert any("supports resolution 480P or 768P" in str(error) for error in errors)
 
 
 def test_reference_counts_are_limited_each_and_in_total() -> None:

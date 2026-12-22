@@ -135,6 +135,9 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
         - result_details (str): Details about the generation result or any errors
     """
 
+    # 30 minutes at the default interval: a long 2K render can take over 20.
+    DEFAULT_MAX_ATTEMPTS = 360
+
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.category = "API Nodes"
@@ -158,6 +161,7 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
             parameter=model_param,
             model_choices=list(MODEL_CAPABILITIES),
             default_model=H3_MODEL_ID,
+            keep_unlisted_values=True,
         )
 
         self.add_parameter(
@@ -170,7 +174,7 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 ui_options={"display_name": "Mode"},
-                traits={Options(choices=list(MODE_OPTIONS))},
+                traits={Options(choices=list(MODE_OPTIONS), keep_unlisted=True)},
             )
         )
 
@@ -268,7 +272,7 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
                 default_value=DEFAULT_RESOLUTION,
                 tooltip="Output resolution. 2K is MiniMax H3 only; 480P is Highspeed and Lite only.",
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
-                traits={Options(choices=list(MODEL_CAPABILITIES[H3_MODEL_ID].resolutions))},
+                traits={Options(choices=list(MODEL_CAPABILITIES[H3_MODEL_ID].resolutions), keep_unlisted=True)},
             )
 
             ParameterString(
@@ -279,7 +283,7 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
                     "from the references."
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
-                traits={Options(choices=list(RATIO_CHOICES))},
+                traits={Options(choices=list(RATIO_CHOICES), keep_unlisted=True)},
             )
 
             ParameterInt(
@@ -287,7 +291,7 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
                 default_value=DEFAULT_DURATION,
                 tooltip=f"Video duration in seconds ({MIN_DURATION}-{MAX_DURATION}).",
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
-                traits={Options(choices=list(DURATION_CHOICES))},
+                traits={Options(choices=list(DURATION_CHOICES), keep_unlisted=True)},
             )
 
             ParameterBool(
@@ -337,7 +341,11 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
         self._update_parameter_visibility()
 
     def _restrict_option_choices(self, parameter_name: str, choices: list[Any], *, fallback: Any) -> None:
-        """Narrow a parameter's Options to the accepted values, coercing an invalid current value."""
+        """Narrow a parameter's Options to the accepted values, resetting an invalid current value.
+
+        A value from a connection is left for _validate_parameters to report, so a run never uses a
+        setting other than the one connected.
+        """
         parameter = self.get_parameter_by_name(parameter_name)
         if parameter is None:
             return
@@ -353,7 +361,7 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
         parameter.update_ui_options_key("simple_dropdown", choices)
 
         current_value = self.get_parameter_value(parameter_name)
-        if current_value not in choices:
+        if current_value not in choices and not self._param_has_incoming_connection(parameter_name):
             logger.warning(
                 "%s: %r is not available with the current settings, so %s was reset to %r.",
                 self.name,
@@ -515,6 +523,7 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
             for role, label in (("first_frame", "'First Frame'"), ("last_frame", "'Last Frame'")):
                 if params[role]:
                     content.append(await self._inline_item(params[role], kind="image", role=role, label=label))
+            self._validate_inline_size(content[1:])
         elif mode == MODE_REFERENCES:
             content.extend(await self._reference_items(params))
 
@@ -539,13 +548,7 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
             await self._inline_item(value, kind="audio", role="reference_audio", label=f"'Reference Audio' item {i}")
             for i, value in enumerate(params[REFERENCE_AUDIO_PARAMETER], start=1)
         ]
-        inline_bytes = sum(len(item[item["type"]]["url"]) for item in [*items, *audio_items])
-        if inline_bytes > MAX_INLINE_MEDIA_BYTES:
-            msg = (
-                f"The reference images and audio come to {inline_bytes / 1024 / 1024:.0f} MB once encoded, over "
-                f"MiniMax's {MAX_INLINE_MEDIA_BYTES // 1024 // 1024} MB request limit. Use fewer or smaller files."
-            )
-            raise ValueError(msg)
+        self._validate_inline_size([*items, *audio_items])
 
         # Uploaded rather than sent inline, since a video can be too large for the request. Kept on
         # the node so aprocess deletes these uploads, including after a failed run.
@@ -563,6 +566,16 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
             for video_url in video_urls
         )
         return [*items, *audio_items]
+
+    @staticmethod
+    def _validate_inline_size(items: list[dict[str, Any]]) -> None:
+        inline_bytes = sum(len(item[item["type"]]["url"]) for item in items)
+        if inline_bytes > MAX_INLINE_MEDIA_BYTES:
+            msg = (
+                f"The images and audio come to {inline_bytes / 1024 / 1024:.0f} MB once encoded, over MiniMax's "
+                f"{MAX_INLINE_MEDIA_BYTES // 1024 // 1024} MB request limit. Use fewer or smaller files."
+            )
+            raise ValueError(msg)
 
     async def _inline_item(self, value: Any, *, kind: MediaKind, role: str, label: str) -> dict[str, Any]:
         """A content item carrying ``value`` as a data URI."""
