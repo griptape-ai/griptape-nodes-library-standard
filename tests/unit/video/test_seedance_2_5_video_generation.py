@@ -111,11 +111,6 @@ def _2_6_node(name: str = "Seedance25") -> Seedance25VideoGeneration:
 # --- Model id and task selector --------------------------------------------------------------
 
 
-@pytest.mark.skip(
-    reason="HOLD: which model is the default is still being decided (model_id only exists in "
-    "nightly, so almost every saved workflow has no model_id key and falls through to this "
-    "default on load). Re-enable, asserting whichever model wins, once that's settled."
-)
 def test_model_defaults_to_seedance_2_5() -> None:
     node = Seedance25VideoGeneration(name="Seedance25")
     assert node._get_api_model_id() == SEEDANCE_2_5_MODEL_ID
@@ -1603,11 +1598,6 @@ async def test_flash_payload_names_the_flash_model() -> None:
         ),
     ],
 )
-@pytest.mark.skip(
-    reason="HOLD: the no-model_id case's expected model is the same open default-model question "
-    "as test_model_defaults_to_seedance_2_5. model_id only exists in nightly, so this covers "
-    "almost every saved Seedance workflow today — do not resolve without CJ's go-ahead."
-)
 def test_workflow_load_keeps_saved_model_mode_and_resolution(saved: dict, expected: tuple) -> None:
     node = Seedance25VideoGeneration(name="Seedance25")
     for name, value in saved.items():
@@ -1625,8 +1615,9 @@ def test_workflow_load_keeps_saved_model_mode_and_resolution(saved: dict, expect
 SEEDANCE_2_6 = SEEDANCE_MODEL_CAPABILITIES[SEEDANCE_2_6_MODEL_ID]
 
 
-# HOLD: whether 2.6 is actually the shipped default is still being decided (see the skipped
-# test_model_defaults_to_seedance_2_5 above). No test here asserts it either way yet.
+def test_2_6_is_not_the_default() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    assert node.get_parameter_value("model_id") == SEEDANCE_2_5_MODEL_ID
 
 
 def test_2_6_offers_720p_1080p_and_4k_but_not_480p() -> None:

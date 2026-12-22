@@ -334,10 +334,10 @@ def _get_task_constraints(task: str) -> TaskConstraints:
 class Seedance25VideoGeneration(SeedanceProxyNode):
     """Generate a video using Dreamina Seedance 2.5, 2.5 Flash, or 2.6 via the Griptape Cloud model proxy.
 
-    Seedance 2.6 is the default model: it has no Draft or Final mode and drops 480p, but otherwise
-    matches Seedance 2.5's resolutions, task types, and reference limits. Flash is the faster,
-    cheaper model. It supports 480p and 720p only, takes fewer references (10 images, 5 videos, 5
-    audio clips), and has no Draft or Final mode either.
+    Seedance 2.6 has no Draft or Final mode and drops 480p, but otherwise matches Seedance 2.5's
+    resolutions, task types, and reference limits; Seedance 2.5 stays the default. Flash is the
+    faster, cheaper model. It supports 480p and 720p only, takes fewer references (10 images, 5
+    videos, 5 audio clips), and has no Draft or Final mode either.
 
     Seedance 2.5 classifies each request into one of five task types from the media roles and the
     prompt's intent, and locks `ratio`/`duration` per task. The `task` parameter makes that choice
@@ -355,7 +355,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
     - Video Extension: extend a reference video (ratio locked to adaptive)
 
     Inputs:
-        - model_id (str): Seedance 2.5, Seedance 2.5 Flash, or Seedance 2.6 (default: Seedance 2.6)
+        - model_id (str): Seedance 2.5, Seedance 2.5 Flash, or Seedance 2.6 (default: Seedance 2.5)
         - prompt (str): Text prompt for the video
         - task (str): One of the five Seedance 2.5 task types (default: Text to Video)
         - mode (str): Normal, Draft, or Final (default: Normal; Normal only for Flash)
@@ -398,9 +398,9 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
 
         model_id_param = ParameterString(
             name="model_id",
-            default_value=SEEDANCE_2_6_MODEL_ID,
+            default_value=SEEDANCE_2_5_MODEL_ID,
             tooltip=(
-                f"Model to use. {SEEDANCE_2_6_CAPABILITIES.display_name} is the default; it supports "
+                f"Model to use. {SEEDANCE_2_6_CAPABILITIES.display_name} supports "
                 f"{_join_choices(SEEDANCE_2_6_CAPABILITIES.resolutions)} only and has no Draft or Final mode. "
                 f"{FLASH_CAPABILITIES.display_name} is faster and cheaper, supports "
                 f"{_join_choices(FLASH_CAPABILITIES.resolutions)} only, takes fewer references, and has no "
@@ -416,7 +416,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
             node=self,
             parameter=model_id_param,
             model_choices=list(SEEDANCE_MODEL_CAPABILITIES),
-            default_model=SEEDANCE_2_6_MODEL_ID,
+            default_model=SEEDANCE_2_5_MODEL_ID,
         )
 
         self.add_parameter(
