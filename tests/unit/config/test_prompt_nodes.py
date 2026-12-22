@@ -221,6 +221,8 @@ def test_openai_prompt_keeps_unlisted_saved_model() -> None:
         ("CoherePrompt", "command-r-plus", "command-r-plus-08-2024"),
         ("GrokPrompt", "grok-3-beta", "grok-4.3"),
         ("GroqPrompt", "gemma2-9b-it", "openai/gpt-oss-20b"),
+        ("GroqPrompt", "meta-llama/llama-4-scout-17b-16e-instruct", "qwen/qwen3.8-27b"),
+        ("GroqPrompt", "meta-llama/llama-4-maverick-17b-128e-instruct", "qwen/qwen3.8-27b"),
         ("NimPrompt", "deepseek-ai/deepseek-v3.1", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
     ],
 )

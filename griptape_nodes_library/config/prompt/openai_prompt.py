@@ -30,7 +30,7 @@ DEFAULT_MODEL = "gpt-6.2-sol"
 LEGACY_MODEL_VALUES = {
     "gpt-5": "gpt-6.2-sol",
     "gpt-5-mini": "gpt-6.1-terra",
-    "gpt-5-nano": "gpt-5.6-luna",
+    "gpt-5-nano": "gpt-6-luna",
     "gpt-4.1-nano": "gpt-5.6-luna",
 }
 
