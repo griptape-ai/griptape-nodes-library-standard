@@ -330,10 +330,6 @@ class QwenImageEdit(GriptapeProxyNode):
             ...
         }
         """
-        # Extract request_id for generation_id
-        request_id = result_json.get("request_id", result_json.get("id", ""))
-        self.parameter_output_values["generation_id"] = str(request_id)
-
         # Check status_code
         status_code = result_json.get("status_code")
         if status_code and status_code != HTTPStatus.OK:

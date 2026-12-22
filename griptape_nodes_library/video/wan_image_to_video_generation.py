@@ -538,10 +538,6 @@ class WanImageToVideoGeneration(GriptapeProxyNode):
             "orig_prompt": "..."
         }
         """
-        # Extract task_id for generation_id
-        task_id = result_json.get("task_id", "")
-        self.parameter_output_values["generation_id"] = str(task_id)
-
         # Check task status
         task_status = result_json.get("task_status")
         if task_status != "SUCCEEDED":

@@ -37,6 +37,7 @@ __all__ = [
     "ArtifactKind",
     "HostedArtifact",
     "HostedArtifactError",
+    "HostedArtifactUnavailableError",
     "artifact_download_headers",
     "fetch_hosted_artifacts",
 ]
@@ -80,6 +81,10 @@ class HostedArtifactError(NodeError, RuntimeError):
 
     A RuntimeError too, so callers that already catch one still do.
     """
+
+
+class HostedArtifactUnavailableError(HostedArtifactError):
+    """Raised when hosted media is missing or unreadable now, but a later read could succeed."""
 
 
 class ArtifactKind(StrEnum):
@@ -151,8 +156,10 @@ async def fetch_hosted_artifacts(proxy_base: str, generation_id: str, api_key: s
         proxy did not host.
 
     Raises:
-        HostedArtifactError: If the list cannot be read, or if it fails the
-            defense-in-depth check in ``_require_trustworthy_prefix``.
+        HostedArtifactUnavailableError: If the list cannot be read because of a
+            connection error, a timeout, or a 5xx response.
+        HostedArtifactError: If the list cannot be read for any other reason, or if it
+            fails the defense-in-depth check in ``_require_trustworthy_prefix``.
     """
     url = urljoin(proxy_base, f"generations/{generation_id}/artifacts")
     # Reading the list costs nothing; the generation was paid for at submit.
@@ -165,7 +172,8 @@ async def fetch_hosted_artifacts(proxy_base: str, generation_id: str, api_key: s
             payload = response.json()
     except httpx.HTTPStatusError as e:
         msg = f"Griptape Cloud refused to list the generated media (HTTP {e.response.status_code})."
-        raise HostedArtifactError(
+        error_type = HostedArtifactUnavailableError if e.response.is_server_error else HostedArtifactError
+        raise error_type(
             msg,
             fields=error_fields(
                 generation_id=generation_id,
@@ -174,6 +182,9 @@ async def fetch_hosted_artifacts(proxy_base: str, generation_id: str, api_key: s
             ),
             response=error_response(_json_or_none(e.response)),
         ) from e
+    except httpx.TransportError as e:
+        msg = f"Could not list the generated media: {e}"
+        raise HostedArtifactUnavailableError(msg, fields=error_fields(generation_id=generation_id)) from e
     except Exception as e:
         msg = f"Could not list the generated media: {e}"
         raise HostedArtifactError(msg, fields=error_fields(generation_id=generation_id)) from e
