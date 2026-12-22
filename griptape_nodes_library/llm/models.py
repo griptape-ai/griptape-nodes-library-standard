@@ -8,7 +8,7 @@ from griptape_nodes.drivers.cloud_models import model_settings_for
 from griptape_nodes.retained_mode.events.agent_events import ListAgentProvidersRequest, ListAgentProvidersResultSuccess
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 from openai import AsyncOpenAI
-from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.profiles import merge_profile
 from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.ollama import OllamaProvider
@@ -93,14 +93,32 @@ def _anthropic_settings(config: ModelConfig) -> ModelSettings | None:
     return settings
 
 
-def _openai_compatible(config: ModelConfig, *, base_url: str, api_key: str, headers: dict[str, str] | None = None):
+def _openai_provider(
+    config: ModelConfig, *, base_url: str, api_key: str, headers: dict[str, str] | None = None
+) -> OpenAIProvider:
     client_kwargs: dict[str, Any] = {"base_url": base_url.rstrip("/"), "api_key": api_key}
     if headers:
         client_kwargs["default_headers"] = headers
     if config.max_retries is not None:
         client_kwargs["max_retries"] = config.max_retries
-    provider = OpenAIProvider(openai_client=AsyncOpenAI(**client_kwargs))
+    return OpenAIProvider(openai_client=AsyncOpenAI(**client_kwargs))
+
+
+def _openai_compatible(
+    config: ModelConfig, *, base_url: str, api_key: str, headers: dict[str, str] | None = None
+) -> Model:
+    provider = _openai_provider(config, base_url=base_url, api_key=api_key, headers=headers)
     return OpenAIChatModel(config.model, provider=provider, settings=_settings(config), profile=_profile(config))
+
+
+def _openai_model(config: ModelConfig) -> Model:
+    """OpenAI's own API over Responses. Chat Completions rejects tools on its reasoning models."""
+    provider = _openai_provider(
+        config, base_url=config.base_url or "https://api.openai.com/v1", api_key=_require_key(config)
+    )
+    # Responses keeps every request on OpenAI's servers unless told not to.
+    settings = cast("ModelSettings", {"openai_store": False, **(_settings(config) or {})})
+    return OpenAIResponsesModel(config.model, provider=provider, settings=settings)
 
 
 # Non-OpenAI hosts get `max_tokens`, as griptape's drivers sent; some reject `max_completion_tokens`.
@@ -109,7 +127,7 @@ _LEGACY_MAX_TOKENS = OpenAIModelProfile(openai_chat_supports_max_completion_toke
 
 def _profile(config: ModelConfig) -> ModelProfile | None:
     match config.provider:
-        case ModelProvider.OPENAI | ModelProvider.GRIPTAPE_CLOUD:
+        case ModelProvider.GRIPTAPE_CLOUD:
             return None
         case ModelProvider.OLLAMA | ModelProvider.LMSTUDIO:
             return merge_profile(OllamaProvider.model_profile(config.model), _LEGACY_MAX_TOKENS)
@@ -152,8 +170,7 @@ def build_model(config: ModelConfig) -> Model:
                 headers=build_griptape_cloud_headers(api_key, attribution=True),
             )
         case ModelProvider.OPENAI:
-            api_key = _require_key(config)
-            return _openai_compatible(config, base_url=config.base_url or "https://api.openai.com/v1", api_key=api_key)
+            return _openai_model(config)
         case ModelProvider.GROQ | ModelProvider.GROK | ModelProvider.NIM | ModelProvider.OPENAI_COMPATIBLE:
             api_key = _require_key(config) if config.provider != ModelProvider.OPENAI_COMPATIBLE else None
             base_url = config.base_url or DEFAULT_BASE_URLS.get(config.provider)
