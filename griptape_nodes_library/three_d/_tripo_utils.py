@@ -613,14 +613,14 @@ _OPTIONS: tuple[_Option, ...] = (
         "Smart Low Poly",
         TripoCapability.SMART_LOW_POLY,
         GEOMETRY_GROUP,
-        "Clean, hand-built style topology with a low polygon count. Complex inputs may fail.",
+        "Clean, hand-built style topology with a low polygon count (costs more). Complex inputs may fail.",
     ),
     _switch(
         "generate_parts",
         "Generate Parts",
         TripoCapability.GENERATE_PARTS,
         GEOMETRY_GROUP,
-        "Split the model into separate editable parts. Turn off Texture first. "
+        "Split the model into separate editable parts (costs more). Turn off Texture first. "
         "Smart Low Poly can't be combined with it.",
     ),
     _switch(
