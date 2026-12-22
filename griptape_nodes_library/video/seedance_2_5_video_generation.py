@@ -109,7 +109,7 @@ class GenerationMode(StrEnum):
 
 @dataclass(frozen=True)
 class SeedanceModelCapabilities:
-    """What one Seedance 2.5 series model accepts, per the BytePlus model docs.
+    """What one model this node offers accepts, per the BytePlus model docs.
 
     Args:
         display_name: The model's name in error messages and tooltips.
@@ -327,10 +327,8 @@ def _get_task_constraints(task: str) -> TaskConstraints:
     return TASK_CONSTRAINTS[SeedanceTask.TEXT_TO_VIDEO]
 
 
-# Named and filed for Seedance 2.5, the first model this node offered, but it now serves every
-# Seedance model. The class name and file path stay as they are because saved workflows reference
-# them directly; add new models as rows in SEEDANCE_MODEL_CAPABILITIES rather than renaming or
-# splitting this class.
+# The class name is not accurate: this node serves every model in SEEDANCE_MODEL_CAPABILITIES, not
+# only Seedance 2.5. Do not rename the class, because saved workflows look the node up by it.
 class Seedance25VideoGeneration(SeedanceProxyNode):
     """Generate a video using Dreamina Seedance 2.5, 2.5 Flash, or 2.6 via the Griptape Cloud model proxy.
 
@@ -357,7 +355,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
     Inputs:
         - model_id (str): Seedance 2.5, Seedance 2.5 Flash, or Seedance 2.6 (default: Seedance 2.5)
         - prompt (str): Text prompt for the video
-        - task (str): One of the five Seedance 2.5 task types (default: Text to Video)
+        - task (str): One of the five Seedance task types (default: Text to Video)
         - mode (str): Normal, Draft, or Final (default: Normal; Normal only for 2.6 and Flash)
         - draft_task_id (str): Completed provider Draft task ID, required in Final mode
         - resolution (str): Output resolution (default: 720p, options: 480p, 720p, 1080p, 4k; Flash: 480p, 720p; 2.6: 720p, 1080p, 4k)
@@ -394,7 +392,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         # outcome no Final can use. A result that merely failed to save can still be refreshed.
         self._draft_result_lacked_task_id = False
         self.category = "API Nodes"
-        self.description = "Generate video via Seedance through Griptape Cloud model proxy"
+        self.description = "Generate video via Seedance 2.5 or 2.6 through Griptape Cloud model proxy"
 
         model_id_param = ParameterString(
             name="model_id",
@@ -450,7 +448,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                 name="task",
                 default_value=SeedanceTask.TEXT_TO_VIDEO,
                 tooltip=(
-                    "Which Seedance 2.5 task to run. The provider infers this from the media roles and the "
+                    "Which Seedance task to run. The provider infers this from the media roles and the "
                     "prompt, and locks aspect ratio and duration per task, so choosing it here keeps the "
                     "settings and inputs consistent with what the provider accepts."
                 ),
@@ -553,7 +551,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                 tooltip=(
                     f"Optional reference audio (up to {MAX_REFERENCE_AUDIO} clips, or "
                     f"{FLASH_CAPABILITIES.max_reference_audio} for Flash; "
-                    "2-30s each and no more than 30s combined). URLs, asset:// IDs, or base64/data URIs are supported. Seedance 2.5 accepts "
+                    "2-30s each and no more than 30s combined). URLs, asset:// IDs, or base64/data URIs are supported. Seedance accepts "
                     "audio without any image or video."
                 ),
                 allowed_modes={ParameterMode.INPUT},
@@ -1173,7 +1171,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                 )
             else:
                 msg = (
-                    f"Seedance 2.5 supports duration between {MIN_DURATION}-{MAX_DURATION} seconds "
+                    f"Seedance supports duration between {MIN_DURATION}-{MAX_DURATION} seconds "
                     f"or {SMART_DURATION} to let the model choose, got {duration}."
                 )
             raise ValueError(msg)
@@ -1207,7 +1205,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         return SUPPORTS_PRIVATE_ASSETS
 
     async def _build_payload(self) -> dict[str, Any]:
-        """Build the request payload for the Seedance 2.5 API."""
+        """Build the request payload for the Seedance API."""
         params = self._get_parameters()
         self._validate_parameters(params)
         if params["mode"] == GenerationMode.FINAL:
@@ -1353,7 +1351,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         if not coerced_url:
             msg = (
                 f"{label} only supports public URLs, uploaded asset URLs, or asset:// IDs. "
-                "Seedance 2.5 does not accept video base64."
+                "Seedance does not accept video base64."
             )
             raise ValueError(msg)
         return coerced_url

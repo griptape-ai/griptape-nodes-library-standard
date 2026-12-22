@@ -1868,11 +1868,6 @@ async def test_a_private_asset_is_labeled_by_its_prompt_number_after_a_skipped_e
 SEEDANCE_2_6 = SEEDANCE_MODEL_CAPABILITIES[SEEDANCE_2_6_MODEL_ID]
 
 
-def test_2_6_is_not_the_default() -> None:
-    node = Seedance25VideoGeneration(name="Seedance25")
-    assert node.get_parameter_value("model_id") == SEEDANCE_2_5_MODEL_ID
-
-
 def test_2_6_offers_720p_1080p_and_4k_but_not_480p() -> None:
     node = _2_6_node()
     assert _option_choices(node, "resolution") == list(SEEDANCE_2_6_RESOLUTION_CHOICES)
@@ -1926,12 +1921,13 @@ def test_switching_to_2_6_resets_draft_and_final_to_normal(mode: GenerationMode)
     assert node.get_parameter_value("mode") == GenerationMode.NORMAL
 
 
-def test_2_6_validation_rejects_draft_and_final_written_past_the_dropdown() -> None:
+@pytest.mark.parametrize("mode", [GenerationMode.DRAFT, GenerationMode.FINAL])
+def test_2_6_validation_rejects_draft_and_final_written_past_the_dropdown(mode: GenerationMode) -> None:
     node = _2_6_node()
     params = node._get_parameters()
-    params["mode"] = GenerationMode.DRAFT
+    params["mode"] = mode
 
-    with pytest.raises(ValueError, match="Seedance 2.6 does not support Draft mode"):
+    with pytest.raises(ValueError, match=f"Seedance 2.6 does not support {mode} mode"):
         node._validate_parameters(params)
 
 

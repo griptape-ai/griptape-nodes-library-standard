@@ -100,8 +100,6 @@ NODE_MODEL_CASES: list[tuple[str, str, str, str]] = [
     ("SeedanceVideoGeneration", "gtc_seedance_1_0_pro_fast", "seedance-1-0-pro-fast-251015", "model_id"),
     ("Seedance20VideoGeneration", "gtc_seedance_2_0_fast", "dreamina-seedance-2-0-fast-260128", "model_id"),
     ("Seedance25VideoGeneration", "gtc_seedance_2_5_flash", "dreamina-seedance-2-5-flash-261115", "model_id"),
-    # A second row for the same node, covering the newly added Seedance 2.6: Seedance 2.5 stays
-    # the default, so 2.6 is safely non-default and free to use as this test's denied id too.
     ("Seedance25VideoGeneration", "gtc_seedance_2_6", "dreamina-seedance-2-6-261215", "model_id"),
     ("GrokVideoGeneration", "gtc_grok_imagine_video", "grok-imagine-video", "model"),  # only declared model
     ("GrokVideoEdit", "gtc_grok_imagine_video", "grok-imagine-video", "model"),  # only declared model
