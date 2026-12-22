@@ -12,7 +12,7 @@ You need three secrets saved in Settings: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCES
 
 ### model
 
-A text field. It starts at `us.anthropic.claude-opus-5-5`, and you can type any Bedrock model ID. Claude 4.x and later and DeepSeek R1 need the `us.` prefix because they are only available through cross-region inference profiles. Older Claude 3 IDs, and listed Claude IDs without the prefix, are replaced with the current equivalent and a notice tells you to save the workflow.
+A text field that suggests common models. It starts at `us.anthropic.claude-opus-5-5`, and you can type any Bedrock model ID. Claude 4.x and later and DeepSeek R1 need the `us.` prefix because they are only available through cross-region inference profiles. Older Claude 3 IDs, and listed Claude IDs without the prefix, are replaced with the current equivalent and a notice tells you to save the workflow. A model your license does not permit is flagged, and the run fails if it is selected.
 
 ### max_tokens
 

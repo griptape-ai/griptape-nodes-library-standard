@@ -21,8 +21,6 @@ DEFAULT_MODEL = MODEL_CHOICES[0]
 LEGACY_MODEL_VALUES = {
     "Command R+": "command-r-plus-08-2024",
     "cohere_command_r_plus": "command-r-plus-08-2024",
-    # Closed to new Cohere customers
-    "command-r-plus": "command-r-plus-08-2024",
 }
 
 
@@ -31,7 +29,10 @@ class CoherePrompt(BasePrompt):
         super().__init__(**kwargs)
 
         self._install_model_access(
-            model_choices=MODEL_CHOICES, default_model=DEFAULT_MODEL, deprecated_values=LEGACY_MODEL_VALUES
+            model_choices=MODEL_CHOICES,
+            default_model=DEFAULT_MODEL,
+            deprecated_values=LEGACY_MODEL_VALUES,
+            allow_custom_values=True,
         )
 
         self._replace_param_by_name(

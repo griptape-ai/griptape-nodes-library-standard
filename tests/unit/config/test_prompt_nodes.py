@@ -199,26 +199,52 @@ def test_openai_prompt_builds_without_credentials(monkeypatch: pytest.MonkeyPatc
     assert node.get_parameter_value("model") == OPENAI_DEFAULT_MODEL
 
 
-def test_openai_prompt_keeps_unlisted_saved_model() -> None:
-    node = _create_node("OpenAiPrompt")
-    node.set_parameter_value("model", "gpt-3.5-turbo", initial_setup=True)
+CUSTOM_MODEL_NODES = [
+    "AmazonBedrockPrompt",
+    "AnthropicPrompt",
+    "CoherePrompt",
+    "GrokPrompt",
+    "GroqPrompt",
+    "NimPrompt",
+    "OpenAiPrompt",
+]
+
+
+@pytest.mark.parametrize("node_type", CUSTOM_MODEL_NODES)
+def test_typed_model_reaches_the_config(node_type: str) -> None:
+    node = _create_node(node_type)
+
+    node.set_parameter_value("model", "typed-model-1")
+
+    assert node.validate_before_workflow_run() is None
+    assert _process(node).model == "typed-model-1"
+
+
+@pytest.mark.parametrize("node_type", CUSTOM_MODEL_NODES)
+def test_blank_model_fails_before_the_run(node_type: str) -> None:
+    node = _create_node(node_type)
+
+    node.set_parameter_value("model", "")
 
     exceptions = node.validate_before_workflow_run()
-
-    assert node.get_parameter_value("model") == "gpt-3.5-turbo"
     assert exceptions is not None
-    assert len(exceptions) == 1
-    assert "'gpt-3.5-turbo'" in str(exceptions[0])
-    assert "not permitted" not in str(exceptions[0])
-    with pytest.raises(RuntimeError, match="gpt-3.5-turbo"):
+    assert "No model is set" in str(exceptions[0])
+    with pytest.raises(ValueError, match="No model is set"):
         node.process()
+
+
+def test_typed_model_that_is_still_served_is_not_replaced() -> None:
+    node = _create_node("AnthropicPrompt")
+
+    node.set_parameter_value("model", "claude-opus-4-6")
+
+    assert node.get_parameter_value("model") == "claude-opus-4-6"
 
 
 @pytest.mark.parametrize(
     ("node_type", "retired", "replacement"),
     [
         ("OpenAiPrompt", "gpt-5", "gpt-6.2-sol"),
-        ("CoherePrompt", "command-r-plus", "command-r-plus-08-2024"),
         ("GrokPrompt", "grok-3-beta", "grok-4.3"),
         ("GroqPrompt", "gemma2-9b-it", "openai/gpt-oss-20b"),
         ("NimPrompt", "deepseek-ai/deepseek-v3.1", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
