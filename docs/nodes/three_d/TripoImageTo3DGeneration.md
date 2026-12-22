@@ -42,6 +42,7 @@ Which versions offer each option:
 | Option | Versions |
 | --- | --- |
 | `texture`, `pbr`, `texture_quality`, `texture_alignment` | all except v1.4 |
+| `texture_quality` set to `extreme` | all except H3.5 and v1.4 |
 | `geometry_quality` | H3.5, H3 v3.1 and H3 v3.0 |
 | `face_limit` | P1 and P2 |
 | `quad` | P2 |
@@ -52,6 +53,10 @@ Which versions offer each option:
 ### texture
 
 Turns surface textures on or off. While it is off, `pbr`, `texture_quality`, `texture_alignment`, `delight`, `orientation` and `texture_seed` are hidden and are not sent, and the node sends `pbr` as off. Tripo's docs say it turns `texture` back on whenever `pbr` is on, so a hidden `pbr` is never left on.
+
+### texture_quality
+
+`standard`, `detailed` (HD textures) or `extreme` (8K textures). `detailed` and `extreme` cost more credits. H3.5 failed when probed with `extreme`, so it does not offer that choice there. Switching a node to H3.5 resets `extreme` to `standard`.
 
 ### texture_alignment
 

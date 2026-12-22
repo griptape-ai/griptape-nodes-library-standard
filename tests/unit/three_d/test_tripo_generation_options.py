@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from griptape_nodes.exe_types.core_types import Parameter
+from griptape_nodes.traits.options import Options
 
 from griptape_nodes_library.three_d._tripo_utils import TripoEndpoint
 from griptape_nodes_library.three_d.tripo_image_to_3d_generation import TripoImageTo3DGeneration
@@ -321,3 +322,45 @@ async def test_texture_off_sends_pbr_off_and_leaves_out_the_texture_only_fields(
     for name in ("texture_quality", "texture_alignment", "delight", "orientation", "texture_seed"):
         assert name not in payload, name
     assert payload["model_seed"] == 4
+
+
+def _quality_choices(node: Any) -> list[str]:
+    parameter = node.get_parameter_by_name("texture_quality")
+    return parameter.find_elements_by_type(Options)[0].choices
+
+
+# Probed live on text_to_model: every textured version but H3.5 took texture_quality=extreme.
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+@pytest.mark.parametrize(
+    ("model_version", "extreme"), [(P2, True), (P1, True), (H3_5, False), (H3_1, True), (H3_0, True)]
+)
+def test_extreme_texture_is_offered_only_where_the_version_accepts_it(
+    endpoint: TripoEndpoint, model_version: str, *, extreme: bool
+) -> None:
+    node = _node(endpoint, model_version)
+
+    assert ("extreme" in _quality_choices(node)) is extreme
+    assert {"standard", "detailed"} <= set(_quality_choices(node))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+async def test_extreme_texture_is_sent_when_chosen(endpoint: TripoEndpoint) -> None:
+    payload = await _node(endpoint, H3_1, texture_quality="extreme")._build_payload()
+
+    assert payload["texture_quality"] == "extreme"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+async def test_switching_to_a_version_without_extreme_texture_resets_it(endpoint: TripoEndpoint) -> None:
+    node = _node(endpoint, H3_1, texture_quality="extreme")
+
+    node.set_parameter_value("model_version", H3_5)
+    payload = await node._build_payload()
+
+    assert node.get_parameter_value("texture_quality") == "standard"
+    assert payload["texture_quality"] == "standard"
+
+    node.set_parameter_value("model_version", H3_1)
+    assert "extreme" in _quality_choices(node)

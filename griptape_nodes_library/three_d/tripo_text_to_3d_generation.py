@@ -6,34 +6,27 @@ from typing import Any
 
 from griptape_nodes.exe_types.core_types import ParameterMode
 from griptape_nodes.exe_types.param_components.project_file_parameter import ProjectFileParameter
-from griptape_nodes.exe_types.param_types.parameter_bool import ParameterBool
 from griptape_nodes.exe_types.param_types.parameter_dict import ParameterDict
 from griptape_nodes.exe_types.param_types.parameter_image import ParameterImage
 from griptape_nodes.exe_types.param_types.parameter_string import ParameterString
 from griptape_nodes.exe_types.param_types.parameter_three_d import Parameter3D
-from griptape_nodes.traits.options import Options
 
 from griptape_nodes_library.proxy import GriptapeProxyNode
 from griptape_nodes_library.three_d._tripo_utils import (
     DEFAULT_MODEL_VERSION,
-    DEFAULT_TEXTURE_QUALITY,
-    GEOMETRY_GROUP,
-    TEXTURE_GROUP,
     TripoCapability,
     TripoEndpoint,
     add_generation_option_fields,
-    add_geometry_option_parameters,
-    add_mesh_topology_fields,
-    add_mesh_topology_parameters,
+    add_geometry_fields,
+    add_geometry_parameters,
     add_model_version_parameter,
     add_option_groups,
     add_texture_fields,
-    add_texture_option_parameters,
-    in_group,
+    add_texture_parameters,
     parse_tripo_task_result,
     supports,
     update_generation_option_visibility,
-    update_mesh_topology_visibility,
+    update_geometry_visibility,
     update_texture_visibility,
 )
 
@@ -44,11 +37,6 @@ __all__ = ["TripoTextTo3DGeneration"]
 
 TRIPO_MODEL_ID = "tripo-text-to-3d"
 TRIPO_ENDPOINT = TripoEndpoint.TEXT
-
-TEXTURE_QUALITY_OPTIONS = ["standard", "detailed"]
-
-GEOMETRY_QUALITY_OPTIONS = ["standard", "detailed"]
-DEFAULT_GEOMETRY_QUALITY = "standard"
 
 
 class TripoTextTo3DGeneration(GriptapeProxyNode):
@@ -68,8 +56,8 @@ class TripoTextTo3DGeneration(GriptapeProxyNode):
         - smart_low_poly (bool): Clean hand-built style topology (H3 v3.1 and v3.0)
         - generate_parts (bool): Split the model into separate parts (H3 v3.1 and v3.0, texture and PBR off)
         - auto_size (bool): Scale to real-world meters (P1, P2, H3 v3.1 and v3.0)
-        - model_seed (int): Seed for a repeatable mesh, empty for random (all except v1.4)
-        - texture_seed (int): Seed for a repeatable texture, empty for random (all except v1.4)
+        - model_seed (int): Seed for a repeatable mesh, -1 for random (all except v1.4)
+        - texture_seed (int): Seed for a repeatable texture, -1 for random (all except v1.4)
 
     Outputs:
         - generation_id (str): Generation ID from the proxy
@@ -107,64 +95,9 @@ class TripoTextTo3DGeneration(GriptapeProxyNode):
         add_model_version_parameter(self, TRIPO_ENDPOINT)
         add_option_groups(self)
 
-        self.add_parameter(
-            in_group(
-                ParameterBool(
-                    name="texture",
-                    default_value=True,
-                    tooltip="Generate surface textures (costs more when enabled)",
-                    allow_output=False,
-                    ui_options={"display_name": "Texture"},
-                ),
-                TEXTURE_GROUP,
-            )
-        )
+        add_texture_parameters(self, TRIPO_ENDPOINT)
 
-        self.add_parameter(
-            in_group(
-                ParameterBool(
-                    name="pbr",
-                    default_value=True,
-                    tooltip="Produce a PBR material.",
-                    allow_output=False,
-                    ui_options={"display_name": "PBR"},
-                ),
-                TEXTURE_GROUP,
-            )
-        )
-
-        self.add_parameter(
-            in_group(
-                ParameterString(
-                    name="texture_quality",
-                    default_value=DEFAULT_TEXTURE_QUALITY,
-                    tooltip="Texture quality. 'detailed' = HD textures (costs more).",
-                    allow_output=False,
-                    traits={Options(choices=TEXTURE_QUALITY_OPTIONS)},
-                    ui_options={"display_name": "Texture Quality"},
-                ),
-                TEXTURE_GROUP,
-            )
-        )
-
-        add_texture_option_parameters(self, TRIPO_ENDPOINT)
-
-        self.add_parameter(
-            in_group(
-                ParameterString(
-                    name="geometry_quality",
-                    default_value=DEFAULT_GEOMETRY_QUALITY,
-                    tooltip="Geometry quality (H3 line only: H3.5, v3.1 and v3.0). 'detailed' costs more.",
-                    allow_output=False,
-                    traits={Options(choices=GEOMETRY_QUALITY_OPTIONS)},
-                    ui_options={"display_name": "Geometry Quality"},
-                ),
-                GEOMETRY_GROUP,
-            )
-        )
-
-        add_mesh_topology_parameters(self)
-        add_geometry_option_parameters(self, TRIPO_ENDPOINT)
+        add_geometry_parameters(self, TRIPO_ENDPOINT)
 
         self.add_parameter(
             ParameterDict(
@@ -223,13 +156,8 @@ class TripoTextTo3DGeneration(GriptapeProxyNode):
         else:
             self.hide_parameter_by_name("negative_prompt")
 
-        if supports(TRIPO_ENDPOINT, model_version, TripoCapability.GEOMETRY_QUALITY):
-            self.show_parameter_by_name("geometry_quality")
-        else:
-            self.hide_parameter_by_name("geometry_quality")
-
         update_generation_option_visibility(self, TRIPO_ENDPOINT, model_version)
-        update_mesh_topology_visibility(self, TRIPO_ENDPOINT, model_version)
+        update_geometry_visibility(self, TRIPO_ENDPOINT, model_version)
 
     def after_value_set(self, parameter: Any, value: Any) -> None:
         if parameter.name == "model_version":
@@ -260,11 +188,8 @@ class TripoTextTo3DGeneration(GriptapeProxyNode):
             if negative_prompt:
                 payload["negative_prompt"] = negative_prompt
 
-        if supports(TRIPO_ENDPOINT, model_version, TripoCapability.GEOMETRY_QUALITY):
-            payload["geometry_quality"] = self.get_parameter_value("geometry_quality") or DEFAULT_GEOMETRY_QUALITY
-
         add_generation_option_fields(self, TRIPO_ENDPOINT, model_version, payload)
-        add_mesh_topology_fields(self, TRIPO_ENDPOINT, model_version, payload)
+        add_geometry_fields(self, TRIPO_ENDPOINT, model_version, payload)
 
         return payload
 

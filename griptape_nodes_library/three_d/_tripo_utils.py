@@ -18,6 +18,8 @@ from griptape_nodes_library.proxy import ArtifactKind
 from griptape_nodes_library.three_d.three_d_artifact import ThreeDUrlArtifact
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from griptape_nodes_library.proxy import GriptapeProxyNode
 
 logger = logging.getLogger("griptape_nodes")
@@ -36,7 +38,8 @@ class TripoCapability(StrEnum):
 
     ``TEXTURE`` covers the ``texture`` / ``pbr`` / ``texture_quality`` trio, which
     Tripo documents and accepts as a set rather than individually. ``SEED`` covers
-    ``model_seed`` and ``texture_seed`` the same way.
+    ``model_seed`` and ``texture_seed`` the same way. ``EXTREME_TEXTURE`` is the 8K
+    ``texture_quality`` value, which H3.5 rejects although it takes the other two.
     """
 
     TEXTURE = "texture"
@@ -51,6 +54,7 @@ class TripoCapability(StrEnum):
     AUTO_SIZE = "auto_size"
     ORIENTATION = "orientation"
     SEED = "seed"
+    EXTREME_TEXTURE = "extreme_texture"
 
 
 @dataclass(frozen=True)
@@ -87,6 +91,7 @@ _ENDPOINT_CAPABILITIES: dict[TripoEndpoint, frozenset[TripoCapability]] = {
             TripoCapability.GENERATE_PARTS,
             TripoCapability.AUTO_SIZE,
             TripoCapability.SEED,
+            TripoCapability.EXTREME_TEXTURE,
         }
     ),
     TripoEndpoint.IMAGE: frozenset(
@@ -102,6 +107,7 @@ _ENDPOINT_CAPABILITIES: dict[TripoEndpoint, frozenset[TripoCapability]] = {
             TripoCapability.AUTO_SIZE,
             TripoCapability.ORIENTATION,
             TripoCapability.SEED,
+            TripoCapability.EXTREME_TEXTURE,
         }
     ),
     TripoEndpoint.MULTIVIEW: frozenset(
@@ -117,6 +123,7 @@ _ENDPOINT_CAPABILITIES: dict[TripoEndpoint, frozenset[TripoCapability]] = {
             TripoCapability.AUTO_SIZE,
             TripoCapability.ORIENTATION,
             TripoCapability.SEED,
+            TripoCapability.EXTREME_TEXTURE,
         }
     ),
 }
@@ -159,6 +166,7 @@ MODEL_VERSIONS: tuple[TripoModelVersion, ...] = (
                 TripoCapability.ORIENTATION,
                 TripoCapability.AUTO_SIZE,
                 TripoCapability.SEED,
+                TripoCapability.EXTREME_TEXTURE,
             }
         ),
     ),
@@ -177,6 +185,7 @@ MODEL_VERSIONS: tuple[TripoModelVersion, ...] = (
                 TripoCapability.ORIENTATION,
                 TripoCapability.AUTO_SIZE,
                 TripoCapability.SEED,
+                TripoCapability.EXTREME_TEXTURE,
             }
         ),
     ),
@@ -217,6 +226,7 @@ MODEL_VERSIONS: tuple[TripoModelVersion, ...] = (
                 TripoCapability.AUTO_SIZE,
                 TripoCapability.ORIENTATION,
                 TripoCapability.SEED,
+                TripoCapability.EXTREME_TEXTURE,
             }
         ),
     ),
@@ -237,6 +247,7 @@ MODEL_VERSIONS: tuple[TripoModelVersion, ...] = (
                 TripoCapability.AUTO_SIZE,
                 TripoCapability.ORIENTATION,
                 TripoCapability.SEED,
+                TripoCapability.EXTREME_TEXTURE,
             }
         ),
     ),
@@ -502,110 +513,244 @@ def add_mesh_topology_fields(
 DEFAULT_ORIENTATION = "default"
 ORIENTATION_OPTIONS = [DEFAULT_ORIENTATION, "align_image"]
 
-# Options that only mean something while texture is on. They hide with it and are not sent
-# without it. Tripo also forces texture on whenever pbr is on, so pbr is sent off with texture.
-_TEXTURE_SIDE = frozenset({"delight", "orientation", "texture_seed"})
+EXTREME_TEXTURE_QUALITY = "extreme"
+TEXTURE_QUALITY_OPTIONS = ["standard", "detailed", EXTREME_TEXTURE_QUALITY]
+TEXTURE_ALIGNMENT_OPTIONS = ["original_image", "geometry"]
 
-# Off-by-default switches: parameter name, label, capability, tooltip. Tripo reads an omitted
-# field as false, so a switch is only sent when on, which keeps a version that predates it
-# from ever seeing the field.
-_SWITCHES: tuple[tuple[str, str, TripoCapability, str], ...] = (
-    ("delight", "Delight", TripoCapability.DELIGHT, "Remove lighting and shadows baked into the texture."),
-    (
+GEOMETRY_QUALITY_OPTIONS = ["standard", "detailed"]
+DEFAULT_GEOMETRY_QUALITY = "standard"
+
+# -1 means random. A seed cannot be left empty: ParameterInt turns a cleared field into 0,
+# which would then be sent as a real seed.
+RANDOM_SEED = -1
+
+
+@dataclass(frozen=True)
+class _Option:
+    """One optional request field, in one place: its group, the versions that take it, how to
+    build its parameter, and what to send for a value.
+
+    ``to_payload`` returns the value to send, or None to leave the field out. Tripo reads an
+    omitted field as its default, so an option is only sent once it has been changed, which
+    keeps a version that predates it from ever seeing the field. Options in the Texture group
+    are also left out while ``texture`` is off.
+    """
+
+    name: str
+    capability: TripoCapability
+    group: str
+    build: Callable[[], Parameter]
+    to_payload: Callable[[Any], Any]
+
+
+def _switch(name: str, label: str, capability: TripoCapability, group: str, tooltip: str) -> _Option:
+    return _Option(
+        name=name,
+        capability=capability,
+        group=group,
+        build=lambda: ParameterBool(
+            name=name,
+            default_value=False,
+            tooltip=tooltip,
+            allow_output=False,
+            hide=True,
+            ui_options={"display_name": label},
+        ),
+        to_payload=lambda value: True if value else None,
+    )
+
+
+def _seed(name: str, label: str, group: str, tooltip: str) -> _Option:
+    return _Option(
+        name=name,
+        capability=TripoCapability.SEED,
+        group=group,
+        build=lambda: ParameterInt(
+            name=name,
+            default_value=RANDOM_SEED,
+            tooltip=tooltip,
+            allow_output=False,
+            hide=True,
+            ui_options={"display_name": label},
+        ),
+        to_payload=lambda value: int(value) if value is not None and value != RANDOM_SEED else None,
+    )
+
+
+# In display order: the Texture group first, then Geometry. Keep the model seed and change the
+# texture seed to re-texture the same mesh.
+_OPTIONS: tuple[_Option, ...] = (
+    _switch(
+        "delight",
+        "Delight",
+        TripoCapability.DELIGHT,
+        TEXTURE_GROUP,
+        "Remove lighting and shadows baked into the texture.",
+    ),
+    _Option(
+        name="orientation",
+        capability=TripoCapability.ORIENTATION,
+        group=TEXTURE_GROUP,
+        build=lambda: ParameterString(
+            name="orientation",
+            default_value=DEFAULT_ORIENTATION,
+            tooltip="'align_image' rotates the model to line up with the original image.",
+            allow_output=False,
+            hide=True,
+            traits={Options(choices=ORIENTATION_OPTIONS)},
+            ui_options={"display_name": "Orientation"},
+        ),
+        to_payload=lambda value: value if value and value != DEFAULT_ORIENTATION else None,
+    ),
+    _seed(
+        "texture_seed",
+        "Texture Seed",
+        TEXTURE_GROUP,
+        "Seed for the texture. -1 for random. Keep Model Seed fixed to re-texture the same mesh.",
+    ),
+    _switch(
         "smart_low_poly",
         "Smart Low Poly",
         TripoCapability.SMART_LOW_POLY,
+        GEOMETRY_GROUP,
         "Clean, hand-built style topology with a low polygon count. Complex inputs may fail.",
     ),
-    (
+    _switch(
         "generate_parts",
         "Generate Parts",
         TripoCapability.GENERATE_PARTS,
+        GEOMETRY_GROUP,
         "Split the model into separate editable parts. Turn off Texture first. "
         "Smart Low Poly can't be combined with it.",
     ),
-    ("auto_size", "Auto Size", TripoCapability.AUTO_SIZE, "Scale the model to its real-world size in meters."),
-)
-
-# -1 means random. It cannot be left empty: ParameterInt turns a cleared field into 0, which would
-# then be sent as a real seed. Keep the model seed and change the texture seed to re-texture the same mesh.
-RANDOM_SEED = -1
-_SEEDS: tuple[tuple[str, str, str], ...] = (
-    (
+    _switch(
+        "auto_size",
+        "Auto Size",
+        TripoCapability.AUTO_SIZE,
+        GEOMETRY_GROUP,
+        "Scale the model to its real-world size in meters.",
+    ),
+    _seed(
         "model_seed",
         "Model Seed",
+        GEOMETRY_GROUP,
         "Seed for the shape. -1 for random. The same seed and input give the same mesh.",
-    ),
-    (
-        "texture_seed",
-        "Texture Seed",
-        "Seed for the texture. -1 for random. Keep Model Seed fixed to re-texture the same mesh.",
     ),
 )
 
 
-def _add_generation_options(node: GriptapeProxyNode, endpoint: TripoEndpoint, *, texture_side: bool) -> None:
-    offered = _ENDPOINT_CAPABILITIES[endpoint]
-    group = TEXTURE_GROUP if texture_side else GEOMETRY_GROUP
-    for name, label, capability, tooltip in _SWITCHES:
-        if capability in offered and (name in _TEXTURE_SIDE) is texture_side:
-            node.add_parameter(
-                in_group(
-                    ParameterBool(
-                        name=name,
-                        default_value=False,
-                        tooltip=tooltip,
-                        allow_output=False,
-                        hide=True,
-                        ui_options={"display_name": label},
-                    ),
-                    group,
-                )
-            )
-    if texture_side and TripoCapability.ORIENTATION in offered:
+def _options_in(group: str, endpoint: TripoEndpoint) -> list[_Option]:
+    """The options of ``group`` this endpoint has a parameter for."""
+    return [
+        option for option in _OPTIONS if option.group == group and option.capability in _ENDPOINT_CAPABILITIES[endpoint]
+    ]
+
+
+def add_texture_parameters(node: GriptapeProxyNode, endpoint: TripoEndpoint) -> None:
+    """Add the whole Texture group: ``texture``, ``pbr``, quality, alignment where the endpoint
+    has a source image, and the texture options.
+
+    Choices and defaults live here, so a change to them is made once for all three nodes.
+    """
+    node.add_parameter(
+        in_group(
+            ParameterBool(
+                name="texture",
+                default_value=True,
+                tooltip="Generate surface textures (costs more when enabled)",
+                allow_output=False,
+                ui_options={"display_name": "Texture"},
+            ),
+            TEXTURE_GROUP,
+        )
+    )
+    node.add_parameter(
+        in_group(
+            ParameterBool(
+                name="pbr",
+                default_value=True,
+                tooltip="Produce a PBR material.",
+                allow_output=False,
+                ui_options={"display_name": "PBR"},
+            ),
+            TEXTURE_GROUP,
+        )
+    )
+    node.add_parameter(
+        in_group(
+            ParameterString(
+                name="texture_quality",
+                default_value=DEFAULT_TEXTURE_QUALITY,
+                tooltip="Texture quality. 'detailed' = HD textures, 'extreme' = 8K textures (both cost more).",
+                allow_output=False,
+                traits={Options(choices=TEXTURE_QUALITY_OPTIONS)},
+                ui_options={"display_name": "Texture Quality"},
+            ),
+            TEXTURE_GROUP,
+        )
+    )
+    if TripoCapability.TEXTURE_ALIGNMENT in _ENDPOINT_CAPABILITIES[endpoint]:
         node.add_parameter(
             in_group(
                 ParameterString(
-                    name="orientation",
-                    default_value=DEFAULT_ORIENTATION,
-                    tooltip="'align_image' rotates the model to line up with the original image.",
+                    name="texture_alignment",
+                    default_value=DEFAULT_TEXTURE_ALIGNMENT,
+                    tooltip=(
+                        "Whether to align textures to the original image or the generated geometry. "
+                        "Only meaningful when texture is enabled."
+                    ),
                     allow_output=False,
-                    hide=True,
-                    traits={Options(choices=ORIENTATION_OPTIONS)},
-                    ui_options={"display_name": "Orientation"},
+                    traits={Options(choices=TEXTURE_ALIGNMENT_OPTIONS)},
+                    ui_options={"display_name": "Texture Alignment"},
                 ),
-                group,
+                TEXTURE_GROUP,
             )
         )
-    if TripoCapability.SEED in offered:
-        for name, label, tooltip in _SEEDS:
-            if (name in _TEXTURE_SIDE) is texture_side:
-                node.add_parameter(
-                    in_group(
-                        ParameterInt(
-                            name=name,
-                            default_value=RANDOM_SEED,
-                            tooltip=tooltip,
-                            allow_output=False,
-                            hide=True,
-                            ui_options={"display_name": label},
-                        ),
-                        group,
-                    )
-                )
+    for option in _options_in(TEXTURE_GROUP, endpoint):
+        node.add_parameter(in_group(option.build(), TEXTURE_GROUP))
 
 
-def add_texture_option_parameters(node: GriptapeProxyNode, endpoint: TripoEndpoint) -> None:
-    """Add delight, orientation and the texture seed, hidden until a version supports them.
+def add_geometry_parameters(node: GriptapeProxyNode, endpoint: TripoEndpoint) -> None:
+    """Add the whole Geometry group: ``geometry_quality``, ``quad``, ``face_limit`` and the geometry
+    options, each hidden until a version supports it.
 
-    Call this right after the texture parameters so the group reads together.
+    Choices and defaults live here, so a change to them is made once for all three nodes.
     """
-    _add_generation_options(node, endpoint, texture_side=True)
+    node.add_parameter(
+        in_group(
+            ParameterString(
+                name="geometry_quality",
+                default_value=DEFAULT_GEOMETRY_QUALITY,
+                tooltip="Geometry quality (H3 line only: H3.5, v3.1 and v3.0). 'detailed' costs more.",
+                allow_output=False,
+                traits={Options(choices=GEOMETRY_QUALITY_OPTIONS)},
+                ui_options={"display_name": "Geometry Quality"},
+            ),
+            GEOMETRY_GROUP,
+        )
+    )
+    add_mesh_topology_parameters(node)
+    for option in _options_in(GEOMETRY_GROUP, endpoint):
+        node.add_parameter(in_group(option.build(), GEOMETRY_GROUP))
 
 
-def add_geometry_option_parameters(node: GriptapeProxyNode, endpoint: TripoEndpoint) -> None:
-    """Add smart low poly, generate parts, auto size and the model seed, hidden until a version supports them."""
-    _add_generation_options(node, endpoint, texture_side=False)
+def update_geometry_visibility(node: GriptapeProxyNode, endpoint: TripoEndpoint, model_version: str) -> None:
+    """Show ``geometry_quality``, ``quad`` and ``face_limit`` where the version supports them."""
+    _set_visible(node, "geometry_quality", visible=supports(endpoint, model_version, TripoCapability.GEOMETRY_QUALITY))
+    update_mesh_topology_visibility(node, endpoint, model_version)
+
+
+def add_geometry_fields(
+    node: GriptapeProxyNode, endpoint: TripoEndpoint, model_version: str, payload: dict[str, Any]
+) -> None:
+    """Add ``geometry_quality``, ``quad`` and ``face_limit`` where the version supports them.
+
+    Raises:
+        ValueError: If ``face_limit`` is outside P2's documented range for the chosen topology.
+    """
+    if supports(endpoint, model_version, TripoCapability.GEOMETRY_QUALITY):
+        payload["geometry_quality"] = node.get_parameter_value("geometry_quality") or DEFAULT_GEOMETRY_QUALITY
+    add_mesh_topology_fields(node, endpoint, model_version, payload)
 
 
 def _set_visible(node: GriptapeProxyNode, name: str, *, visible: bool) -> None:
@@ -619,8 +764,28 @@ def _is_textured(node: GriptapeProxyNode, endpoint: TripoEndpoint, model_version
     return supports(endpoint, model_version, TripoCapability.TEXTURE) and bool(node.get_parameter_value("texture"))
 
 
+def _texture_quality_choices(endpoint: TripoEndpoint, model_version: str) -> list[str]:
+    extreme = supports(endpoint, model_version, TripoCapability.EXTREME_TEXTURE)
+    return [choice for choice in TEXTURE_QUALITY_OPTIONS if extreme or choice != EXTREME_TEXTURE_QUALITY]
+
+
+def _narrow_texture_quality(node: GriptapeProxyNode, endpoint: TripoEndpoint, model_version: str) -> None:
+    """Offer only the ``texture_quality`` values this version accepts, resetting one it does not."""
+    parameter = node.get_parameter_by_name("texture_quality")
+    if parameter is None:
+        return
+    choices = _texture_quality_choices(endpoint, model_version)
+    parameter.find_elements_by_type(Options)[0].choices = choices
+    # A saved workflow replays ui_options into the stored dict, where "simple_dropdown" shadows the
+    # trait's choices, so the key is written too (it also notifies the UI).
+    parameter.update_ui_options_key("simple_dropdown", choices)
+    if node.get_parameter_value("texture_quality") not in choices:
+        node.set_parameter_value("texture_quality", DEFAULT_TEXTURE_QUALITY)
+
+
 def update_texture_visibility(node: GriptapeProxyNode, endpoint: TripoEndpoint, model_version: str) -> None:
     """Show ``texture`` where the version has it, and ``pbr``, quality and alignment only while it is on."""
+    _narrow_texture_quality(node, endpoint, model_version)
     textured = _is_textured(node, endpoint, model_version)
     _set_visible(node, "texture", visible=supports(endpoint, model_version, TripoCapability.TEXTURE))
     _set_visible(node, "pbr", visible=textured)
@@ -652,20 +817,22 @@ def add_texture_fields(
         payload["pbr"] = textured and bool(node.get_parameter_value("pbr"))
     if not textured:
         return
-    payload["texture_quality"] = node.get_parameter_value("texture_quality") or DEFAULT_TEXTURE_QUALITY
+    quality = node.get_parameter_value("texture_quality")
+    payload["texture_quality"] = (
+        quality if quality in _texture_quality_choices(endpoint, model_version) else DEFAULT_TEXTURE_QUALITY
+    )
     if supports(endpoint, model_version, TripoCapability.TEXTURE_ALIGNMENT):
         payload["texture_alignment"] = node.get_parameter_value("texture_alignment") or DEFAULT_TEXTURE_ALIGNMENT
 
 
 def update_generation_option_visibility(node: GriptapeProxyNode, endpoint: TripoEndpoint, model_version: str) -> None:
     textured = _is_textured(node, endpoint, model_version)
-    options = [(name, capability) for name, _, capability, _ in _SWITCHES]
-    options.append(("orientation", TripoCapability.ORIENTATION))
-    options.extend((name, TripoCapability.SEED) for name, _, _ in _SEEDS)
-    for name, capability in options:
-        if capability in _ENDPOINT_CAPABILITIES[endpoint]:
-            visible = supports(endpoint, model_version, capability) and (textured or name not in _TEXTURE_SIDE)
-            _set_visible(node, name, visible=visible)
+    for option in _OPTIONS:
+        if option.capability in _ENDPOINT_CAPABILITIES[endpoint]:
+            visible = supports(endpoint, model_version, option.capability) and (
+                textured or option.group != TEXTURE_GROUP
+            )
+            _set_visible(node, option.name, visible=visible)
 
 
 def add_generation_option_fields(
@@ -673,28 +840,21 @@ def add_generation_option_fields(
 ) -> None:
     """Add each option the version supports and the user changed from Tripo's default.
 
-    Call this after ``texture`` is in ``payload``: the texture-side options are left out
+    Call this after ``texture`` is in ``payload``: the Texture group's options are left out
     without it, and ``generate_parts`` is checked against it.
 
     Raises:
         ValueError: If ``generate_parts`` is on with texture on, or with smart low poly.
     """
-    skipped = frozenset() if payload.get("texture") else _TEXTURE_SIDE
-
-    for name, _, capability, _ in _SWITCHES:
-        if name not in skipped and supports(endpoint, model_version, capability) and node.get_parameter_value(name):
-            payload[name] = True
-
-    if "orientation" not in skipped and supports(endpoint, model_version, TripoCapability.ORIENTATION):
-        orientation = node.get_parameter_value("orientation")
-        if orientation and orientation != DEFAULT_ORIENTATION:
-            payload["orientation"] = orientation
-
-    if supports(endpoint, model_version, TripoCapability.SEED):
-        for name, _, _ in _SEEDS:
-            seed = node.get_parameter_value(name)
-            if name not in skipped and seed is not None and seed != RANDOM_SEED:
-                payload[name] = int(seed)
+    textured = bool(payload.get("texture"))
+    for option in _OPTIONS:
+        if not supports(endpoint, model_version, option.capability):
+            continue
+        if option.group == TEXTURE_GROUP and not textured:
+            continue
+        value = option.to_payload(node.get_parameter_value(option.name))
+        if value is not None:
+            payload[option.name] = value
 
     if payload.get("generate_parts"):
         # Tripo rejects parts with texture on (code 1004) and silently drops them when smart
