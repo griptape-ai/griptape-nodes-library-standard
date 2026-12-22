@@ -291,6 +291,20 @@ def test_legacy_dropdown_value_migrates_and_resolves_denial_at_runtime(
     assert node._model_access.selection_denial() is None
 
 
+def test_topaz_hyperion_shows_bit_depth_controls_when_hdr_is_denied(
+    authorization_hook: Callable[[AuthorizationHook], None],
+) -> None:
+    """A denied default moves a new node to Bit-Depth, whose controls must then be visible."""
+    authorization_hook(_deny_hook(CheckpointAction.OFFER_MODEL, "gtc_topaz_video_hyp_3"))
+
+    node = _create_node("TopazHyperion")
+
+    assert node.get_parameter_value("model") == "topaz-video-hbd-1"
+    quant_strength = node.get_parameter_by_name("quant_strength")
+    assert quant_strength is not None
+    assert quant_strength.ui_options.get("hide") is not True
+
+
 def test_topaz_image_enhance_operation_has_no_model_access() -> None:
     """TopazImageEnhance's `operation` dropdown does not install `ModelAccessComponent`.
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
@@ -40,9 +41,9 @@ DEFAULT_MODEL = STARLIGHT_2_7
 class TopazVideoFamily(StrEnum):
     """Which Topaz video model family a selection belongs to.
 
-    The frame cap, the creative controls and the output ceiling are all properties of
-    the family rather than of the individual version. The values are the display
-    spelling so they interpolate straight into badge and error prose.
+    The frame cap and the creative controls are properties of the family rather than of
+    the individual version. The output ceiling is not: see ``OUTPUT_LIMITS``. The values
+    are the display spelling so they interpolate straight into error prose.
     """
 
     STARLIGHT = "Starlight"
@@ -88,12 +89,23 @@ STARLIGHT_MAX_OUTPUT_PIXELS = 3840 * 2160
 # https://developer.topazlabs.com/video-models/upscaling-and-enhancement/generative/starlight-2.7.md
 STARLIGHT_2_7_MAX_SIDE = 4096
 
+
+@dataclass(frozen=True)
+class OutputLimit:
+    """A model's hard output ceiling: a total area, a length for each side, or neither."""
+
+    max_pixels: int | None = None
+    max_side: int | None = None
+
+
 # Topaz publishes a hard output ceiling for Starlight and none for Astra, and the proxy
-# enforces neither -- so Astra maps to None rather than to an invented limit that would
+# enforces neither -- so Astra has no limit here rather than an invented one that would
 # reject jobs Topaz may well accept.
-MAX_OUTPUT_PIXELS: dict[TopazVideoFamily, int | None] = {
-    TopazVideoFamily.STARLIGHT: STARLIGHT_MAX_OUTPUT_PIXELS,
-    TopazVideoFamily.ASTRA: None,
+OUTPUT_LIMITS: dict[str, OutputLimit] = {
+    STARLIGHT_2_7: OutputLimit(max_side=STARLIGHT_2_7_MAX_SIDE),
+    "Starlight Precise 2.6": OutputLimit(max_pixels=STARLIGHT_MAX_OUTPUT_PIXELS),
+    "Starlight Precise 2.5": OutputLimit(max_pixels=STARLIGHT_MAX_OUTPUT_PIXELS),
+    "Astra 2": OutputLimit(),
 }
 
 
@@ -470,19 +482,20 @@ class TopazVideoUpscale(TopazVideoBase):
 
     def _output_limit_problem(self, width: int, height: int) -> str | None:
         """How ``width`` x ``height`` exceeds the selected model's output ceiling, or None if it fits."""
-        if self._is_starlight_2_7():
-            if max(width, height) <= STARLIGHT_2_7_MAX_SIDE:
-                return None
-            return f"{width}x{height} is over {STARLIGHT_2_7}'s {STARLIGHT_2_7_MAX_SIDE}-pixel hard limit on each side"
+        model_name = self.get_parameter_value("model") or DEFAULT_MODEL
+        limit = OUTPUT_LIMITS[model_name]
 
-        # Astra maps to None here: Topaz publishes no output ceiling for it and the
-        # proxy enforces none, so there is nothing to check against.
-        family = self._family()
-        max_pixels = MAX_OUTPUT_PIXELS[family]
+        if limit.max_side is not None and max(width, height) > limit.max_side:
+            return f"{width}x{height} is over {model_name}'s {limit.max_side}-pixel hard limit on each side"
+
         pixels = width * height
-        if max_pixels is None or pixels <= max_pixels:
-            return None
-        return f"{width}x{height} is {pixels:,} pixels, over {family}'s {max_pixels:,}-pixel (3840x2160) hard limit"
+        if limit.max_pixels is not None and pixels > limit.max_pixels:
+            return (
+                f"{width}x{height} is {pixels:,} pixels, over {model_name}'s "
+                f"{limit.max_pixels:,}-pixel (3840x2160) hard limit"
+            )
+
+        return None
 
     def _update_limit_badge(self) -> None:
         """Warn when the requested output exceeds the model's hard ceiling.

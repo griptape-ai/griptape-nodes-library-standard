@@ -199,6 +199,9 @@ class TopazHyperion(TopazVideoBase):
         )
 
         self.set_initial_node_size(height=400)
+        # A license that denies the default model moves a new node to Bit-Depth before its
+        # controls exist, so they are still hidden here.
+        self._update_control_visibility()
 
     # -- UI reactions ------------------------------------------------------
 

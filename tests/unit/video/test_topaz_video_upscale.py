@@ -20,6 +20,7 @@ from griptape_nodes_library.video.topaz_video_upscale import (
     MAX_STARLIGHT_FRAMES,
     MODEL_FAMILIES,
     MODEL_MAPPING,
+    OUTPUT_LIMITS,
     SHARPNESS_MODELS,
     STARLIGHT_2_7,
     STARLIGHT_2_7_MAX_SIDE,
@@ -541,6 +542,10 @@ def test_every_model_has_a_registered_family() -> None:
     # MODEL_FAMILIES is a second table beside MODEL_MAPPING, so drift between them is
     # the failure mode. _family() raises on a miss; this catches it at test time.
     assert MODEL_FAMILIES.keys() == MODEL_MAPPING.keys()
+
+
+def test_every_model_has_an_output_limit() -> None:
+    assert OUTPUT_LIMITS.keys() == MODEL_MAPPING.keys()
 
 
 # -- result parsing -----------------------------------------------------------
