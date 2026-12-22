@@ -56,10 +56,14 @@ def resolve_api_key(config: ModelConfig) -> str | None:
         return config.api_key or resolve_cloud_api_key() or None
     if config.api_key:
         return config.api_key
-    secret_name = config.api_key_secret or DEFAULT_API_KEY_SECRETS.get(config.provider)
+    return _secret(_api_key_secret_name(config))
+
+
+def _api_key_secret_name(config: ModelConfig) -> str | None:
+    secret_name = config.api_key_secret
     if secret_name is None and config.options.get(ENGINE_PROVIDER_OPTION):
         secret_name = _engine_provider_secret(str(config.options[ENGINE_PROVIDER_OPTION]))
-    return _secret(secret_name)
+    return secret_name or DEFAULT_API_KEY_SECRETS.get(config.provider)
 
 
 def _engine_provider_secret(provider_name: str) -> str | None:
@@ -174,12 +178,22 @@ def build_model(config: ModelConfig) -> Model:
             raise ValueError(msg)
 
 
+def _anthropic_base_url(base_url: str | None) -> str | None:
+    if not base_url:
+        return None
+    trimmed = base_url.rstrip("/")
+    # The SDK appends /v1 itself, so a base_url ending in /v1 would POST to /v1/v1/messages and 404.
+    if trimmed.endswith("/v1"):
+        trimmed = trimmed[: -len("/v1")]
+    return trimmed or None
+
+
 def _anthropic_model(config: ModelConfig) -> Model:
     from anthropic import AsyncAnthropic
     from pydantic_ai.models.anthropic import AnthropicModel
     from pydantic_ai.providers.anthropic import AnthropicProvider
 
-    client_kwargs: dict[str, Any] = {"api_key": _require_key(config), "base_url": config.base_url}
+    client_kwargs: dict[str, Any] = {"api_key": _require_key(config), "base_url": _anthropic_base_url(config.base_url)}
     if config.max_retries is not None:
         client_kwargs["max_retries"] = config.max_retries
     provider = AnthropicProvider(anthropic_client=AsyncAnthropic(**client_kwargs))
@@ -240,7 +254,7 @@ def _bedrock_client(config: ModelConfig) -> Any:
 def _require_key(config: ModelConfig) -> str:
     api_key = resolve_api_key(config)
     if not api_key:
-        secret = config.api_key_secret or DEFAULT_API_KEY_SECRETS.get(config.provider, "API key")
+        secret = _api_key_secret_name(config) or "API key"
         msg = (
             f"{secret} is not set. Model '{config.model}' on provider '{config.provider}' needs it. "
             "Add it in Settings → API Keys & Secrets, then run the node again."
