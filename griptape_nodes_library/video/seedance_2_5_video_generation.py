@@ -327,10 +327,10 @@ def _get_task_constraints(task: str) -> TaskConstraints:
     return TASK_CONSTRAINTS[SeedanceTask.TEXT_TO_VIDEO]
 
 
-# Named and filed for Seedance 2.5, the first model this node offered, but it now serves the whole
-# Seedance line (2.5, 2.5 Flash, 2.6). The class name and file path stay as they are because saved
-# workflows reference them directly; add new models as rows in SEEDANCE_MODEL_CAPABILITIES rather
-# than renaming or splitting this class.
+# Named and filed for Seedance 2.5, the first model this node offered, but it now serves every
+# Seedance model. The class name and file path stay as they are because saved workflows reference
+# them directly; add new models as rows in SEEDANCE_MODEL_CAPABILITIES rather than renaming or
+# splitting this class.
 class Seedance25VideoGeneration(SeedanceProxyNode):
     """Generate a video using Dreamina Seedance 2.5, 2.5 Flash, or 2.6 via the Griptape Cloud model proxy.
 
