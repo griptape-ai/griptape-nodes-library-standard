@@ -31,7 +31,7 @@ Workflows saved with Kling v1, v1.5, v1.6, v2 Master, v2.1 or v2.1 Master are sw
 
 ### image and image_tail
 
-`image` is the start frame and `image_tail` is the end frame. Kling v3, v2.6 and v2.5 Turbo need at least one of them. Kling 4.0 and 4.5 need the start frame. On v3, v2.6 and v2.5 Turbo an end frame needs `pro` mode, and the node stops with a message in `std` or `4k`. Kling 4.0 Flash takes no end frame.
+`image` is the start frame and `image_tail` is the end frame. Kling v3, v2.6 and v2.5 Turbo need at least one of them. Kling 4.0 and 4.5 need the start frame. On v3, v2.6 and v2.5 Turbo an end frame needs `pro` mode, and the node stops with a message in `std` or `4k`. Kling 4.0 Flash takes no end frame. On Kling 4.5, refer to the frames in the prompt as `@frame_1` (start) and `@frame_2` (end).
 
 ### resolution
 
