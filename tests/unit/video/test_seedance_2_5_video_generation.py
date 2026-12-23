@@ -283,6 +283,25 @@ def test_resolution_choices_do_not_depend_on_the_task(task: SeedanceTask) -> Non
 # --- Validation: media matches task ----------------------------------------------------------
 
 
+@pytest.mark.parametrize("model_id", list(SEEDANCE_MODEL_CAPABILITIES))
+@pytest.mark.parametrize("prompt", ["", "   "])
+def test_text_to_video_requires_a_prompt(model_id: str, prompt: str) -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("model_id", model_id)
+    node.set_parameter_value("prompt", prompt)
+
+    with pytest.raises(ValueError, match="needs a prompt"):
+        node._validate_parameters(node._get_parameters())
+
+
+def test_first_last_frame_does_not_require_a_prompt() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("task", SeedanceTask.FIRST_LAST_FRAME)
+    node.set_parameter_value("first_frame", ImageUrlArtifact("https://example.com/first.png"))
+
+    node._validate_parameters(node._get_parameters())
+
+
 def test_text_to_video_rejects_reference_inputs() -> None:
     node = Seedance25VideoGeneration(name="Seedance25")
     _set_parameter_list_values(node, "reference_videos", [VideoUrlArtifact("https://public.example/reference.mp4")])
@@ -493,6 +512,7 @@ def test_unsupported_resolution_arriving_over_a_connection_is_rejected(resolutio
 @pytest.mark.parametrize("resolution", RESOLUTION_CHOICES)
 def test_every_offered_resolution_passes_validation(resolution: str) -> None:
     node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("prompt", "A fox runs through a forest")
     node.set_parameter_value("resolution", resolution)
 
     node._validate_parameters(node._get_parameters())
@@ -1428,6 +1448,7 @@ def test_flash_replaces_high_resolution_arriving_over_a_connection_and_warns(
     # A connected value goes through set_parameter_value just as an editor edit does, so the dropdown
     # swaps it for its first choice. That swap has to be reported rather than silent.
     node = _flash_node()
+    node.set_parameter_value("prompt", "A fox runs through a forest")
     with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
         node.set_parameter_value("resolution", resolution)
 
@@ -1501,6 +1522,7 @@ def test_flash_replaces_draft_and_final_arriving_over_a_connection_and_warns(
     mode: GenerationMode, caplog: pytest.LogCaptureFixture
 ) -> None:
     node = _flash_node()
+    node.set_parameter_value("prompt", "A fox runs through a forest")
     with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
         node.set_parameter_value("mode", mode)
 

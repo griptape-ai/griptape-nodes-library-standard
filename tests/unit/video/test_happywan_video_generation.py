@@ -315,6 +315,15 @@ async def test_edit_requires_a_reference_video(monkeypatch: pytest.MonkeyPatch) 
         await node._build_payload()
 
 
+@pytest.mark.parametrize("task_type", [ReferenceTaskType.EDIT, ReferenceTaskType.EXTEND])
+def test_edit_and_extend_without_media_ask_for_a_video(task_type: ReferenceTaskType) -> None:
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "a cat")
+    node.set_parameter_value("task_type", task_type)
+    with pytest.raises(ValueError, match="requires at least one reference video"):
+        node._validate_parameters(node._get_parameters())
+
+
 @pytest.mark.asyncio
 async def test_extend_requires_a_reference_video(monkeypatch: pytest.MonkeyPatch) -> None:
     _mock_prepare_media(monkeypatch)

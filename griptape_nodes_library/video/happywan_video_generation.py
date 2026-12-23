@@ -624,16 +624,16 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
                     "frame inputs."
                 )
                 raise ValueError(msg)
-            if not has_references:
-                msg = (
-                    f"The {task_type} task type requires at least one reference image, video, or audio "
-                    f"input. Connect a reference, or switch 'Task Type' to {ReferenceTaskType.AUTO}."
-                )
-                raise ValueError(msg)
             if task_type in REFERENCE_VIDEO_REQUIRED_TASKS and not params.get(REFERENCE_VIDEOS_PARAMETER):
                 msg = (
                     f"The {task_type} task type requires at least one reference video -- the video to "
                     f"{task_type}. Connect a video to 'Reference Videos', or switch 'Task Type'."
+                )
+                raise ValueError(msg)
+            if not has_references:
+                msg = (
+                    f"The {task_type} task type requires at least one reference image, video, or audio "
+                    f"input. Connect a reference, or switch 'Task Type' to {ReferenceTaskType.AUTO}."
                 )
                 raise ValueError(msg)
             if task_type in REFERENCE_VIDEO_REQUIRED_TASKS and (
