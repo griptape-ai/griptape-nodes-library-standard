@@ -43,9 +43,6 @@ LEGACY_MODEL_VALUES = {
     "claude-3-5-sonnet-latest": "claude-sonnet-4-6",
     "claude-3-5-opus-latest": "claude-opus-4-7",
     "claude-3-5-haiku-latest": "claude-haiku-4-5",
-    # Superseded current-generation models
-    "claude-haiku-4-5-20251001": "claude-haiku-4-5",
-    "claude-opus-4-6": "claude-opus-4-7",
 }
 
 
@@ -54,7 +51,10 @@ class AnthropicPrompt(BasePrompt):
         super().__init__(**kwargs)
 
         self._install_model_access(
-            model_choices=MODEL_CHOICES, default_model=DEFAULT_MODEL, deprecated_values=LEGACY_MODEL_VALUES
+            model_choices=MODEL_CHOICES,
+            default_model=DEFAULT_MODEL,
+            deprecated_values=LEGACY_MODEL_VALUES,
+            allow_custom_values=True,
         )
 
         self._replace_param_by_name(

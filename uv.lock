@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.12.*"
 
 [[package]]
@@ -501,22 +501,6 @@ wheels = [
 ]
 
 [[package]]
-name = "fastapi"
-version = "0.135.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "annotated-doc" },
-    { name = "pydantic" },
-    { name = "starlette" },
-    { name = "typing-extensions" },
-    { name = "typing-inspection" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/e7/7b/f8e0211e9380f7195ba3f3d40c292594fd81ba8ec4629e3854c353aaca45/fastapi-0.135.1.tar.gz", hash = "sha256:d04115b508d936d254cea545b7312ecaa58a7b3a0f84952535b4c9afae7668cd", size = 394962, upload-time = "2026-03-01T18:18:29.369Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/e4/72/42e900510195b23a56bde950d26a51f8b723846bfcaa0286e90287f0422b/fastapi-0.135.1-py3-none-any.whl", hash = "sha256:46e2fc5745924b7c840f71ddd277382af29ce1cdb7d5eab5bf697e3fb9999c9e", size = 116999, upload-time = "2026-03-01T18:18:30.831Z" },
-]
-
-[[package]]
 name = "fastavro"
 version = "1.12.1"
 source = { registry = "https://pypi.org/simple" }
@@ -673,14 +657,13 @@ loaders-pdf = [
 
 [[package]]
 name = "griptape-nodes-engine"
-version = "0.116.0"
+version = "0.121.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
     { name = "asyncio-thread-runner" },
     { name = "attrs" },
     { name = "cattrs" },
-    { name = "fastapi" },
     { name = "fileseq" },
     { name = "griptape" },
     { name = "httpx" },
@@ -704,14 +687,13 @@ dependencies = [
     { name = "tomlkit" },
     { name = "truststore" },
     { name = "uv" },
-    { name = "uvicorn" },
     { name = "watchfiles" },
     { name = "websockets" },
     { name = "xdg-base-dirs" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7b/0c/ee3c0ee83f8e7266378d9354bbc323ab1cdd5d0e19d137b631074bd2d34a/griptape_nodes_engine-0.116.0.tar.gz", hash = "sha256:a9f56a835076b16dc4fddef062ae4bbd7c680f2260e3850ffa5f89b2538a6338", size = 1862850, upload-time = "2026-12-09T20:29:13.668Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e9/6a/8ae48269ae84fe005dd645cb127ebf7b6a6fe8244b00347049c06dcc104a/griptape_nodes_engine-0.121.1.tar.gz", hash = "sha256:15471df3ba4d95cfc75910aba3e1b07a3e28d04ed54d0818ac45e28d86ea7aad", size = 1927846, upload-time = "2026-12-23T14:26:07.398Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0d/17/650a5b71d09024d4b77c71d79f67790b2201283fa8a0f0588aa36094bd7f/griptape_nodes_engine-0.116.0-py3-none-any.whl", hash = "sha256:55f000f0e1d8de946c1a136cef30c502a8beaeff73f762b2ad943c313fd4ed5f", size = 2175183, upload-time = "2026-12-09T20:29:11.893Z" },
+    { url = "https://files.pythonhosted.org/packages/f4/82/a84c20684400921537e0ff4ad0c9df7906d21218b41e08ab5d493f15d24f/griptape_nodes_engine-0.121.1-py3-none-any.whl", hash = "sha256:794611326a0eb534e0fa13f7f653b2c2bd66ce7c454ba00c88394ee94fe3bd60", size = 2242988, upload-time = "2026-12-23T14:26:05.903Z" },
 ]
 
 [[package]]
@@ -774,7 +756,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "griptape-nodes-engine", specifier = ">=0.116.0" },
+    { name = "griptape-nodes-engine", specifier = ">=0.121.1" },
     { name = "lxml-stubs", specifier = ">=0.5.1" },
     { name = "pyright", specifier = ">=1.1.396" },
     { name = "pytest" },

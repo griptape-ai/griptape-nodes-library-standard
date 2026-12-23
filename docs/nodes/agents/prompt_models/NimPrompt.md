@@ -13,7 +13,7 @@ You need an NVIDIA API key saved as `NVIDIA_API_KEY`. The workflow will not run 
 
 ### model
 
-The default is `nvidia/nemotron-3.5-super-vl-120b-a12b`. Workflows saved with a model NVIDIA no longer serves load with a current one. Models your license denies are marked in the list, and running the node with one selected fails.
+The default is `nvidia/nemotron-3.5-super-vl-120b-a12b`. Workflows saved with a model NVIDIA no longer serves load with a current one. You can also type any other model id your key can use; if the provider rejects it, the run fails with the provider's error. Models your license denies are marked in the list, and running the node with one selected fails.
 
 ### top_p
 

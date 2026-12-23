@@ -77,7 +77,10 @@ class NimPrompt(BasePrompt):
         super().__init__(**kwargs)
 
         self._install_model_access(
-            model_choices=MODEL_CHOICES, default_model=DEFAULT_MODEL, deprecated_values=LEGACY_MODEL_VALUES
+            model_choices=MODEL_CHOICES,
+            default_model=DEFAULT_MODEL,
+            deprecated_values=LEGACY_MODEL_VALUES,
+            allow_custom_values=True,
         )
 
         self.remove_parameter_element_by_name("seed")

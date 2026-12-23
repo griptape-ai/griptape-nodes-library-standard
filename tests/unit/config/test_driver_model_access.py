@@ -49,6 +49,7 @@ type AuthorizationHook = Callable[[AuthorizationCheckpoint], CheckpointDenial | 
 # confuse these assertions. GrokImage declares exactly one model, so its only
 # choice is necessarily also its default.
 NODE_MODEL_CASES: list[tuple[str, str, str]] = [
+    ("AmazonBedrockPrompt", "bedrock_claude_haiku_4_5", "us.anthropic.claude-haiku-4-5-20251001-v1:0"),
     ("AnthropicPrompt", "gtc_claude_haiku_4_5", "claude-haiku-4-5"),
     ("CoherePrompt", "cohere_command_r7b_12_2024", "command-r7b-12-2024"),
     # `gtc_claude_sonnet_4_6` is AnthropicPrompt's catalog id, not one this node
@@ -194,6 +195,36 @@ def test_validation_reports_denial_instead_of_missing_api_key(
     assert exceptions is not None
     assert any(isinstance(exception, RuntimeError) and "is not permitted" in str(exception) for exception in exceptions)
     assert not any(isinstance(exception, MissingSecretError) for exception in exceptions)
+
+
+def test_allowlist_refuses_a_typed_model_it_does_not_name(
+    authorization_hook: Callable[[AuthorizationHook], None],
+) -> None:
+    def allow_only_haiku(checkpoint: AuthorizationCheckpoint) -> CheckpointDenial | None:
+        if checkpoint.subject_id == "gtc_claude_haiku_4_5":
+            return None
+        return CheckpointDenial(failures=(CheckpointFailure(detail="not on the allowlist"),))
+
+    node = _create_node("AnthropicPrompt")
+    authorization_hook(allow_only_haiku)
+    node.set_parameter_value("model", "claude-typed")
+
+    with pytest.raises(RuntimeError, match="'claude-typed' is not permitted"):
+        node.process()
+
+
+def test_provider_rule_covers_a_typed_model(authorization_hook: Callable[[AuthorizationHook], None]) -> None:
+    def deny_anthropic(checkpoint: AuthorizationCheckpoint) -> CheckpointDenial | None:
+        if checkpoint.attributes.get("provider_id") == "anthropic":
+            return CheckpointDenial(failures=(CheckpointFailure(detail="provider blocked"),))
+        return None
+
+    node = _create_node("AnthropicPrompt")
+    authorization_hook(deny_anthropic)
+    node.set_parameter_value("model", "claude-typed")
+
+    with pytest.raises(RuntimeError, match="'claude-typed' is not permitted"):
+        node.process()
 
 
 def test_validation_does_not_report_an_unrelated_error_as_a_denial(monkeypatch: pytest.MonkeyPatch) -> None:

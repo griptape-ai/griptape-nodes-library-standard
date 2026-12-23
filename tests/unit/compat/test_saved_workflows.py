@@ -305,18 +305,15 @@ async def test_prompt_config_feeds_agent(node_type: str, compat_engine: CompatEn
     assert out("show", "text") == out("a2", "output")
 
 
-async def test_openai_prompt_keeps_unlisted_saved_model(compat_engine: CompatEnv, tmp_path) -> None:
+async def test_openai_prompt_runs_unlisted_saved_model(compat_engine: CompatEnv, tmp_path) -> None:
     path = tmp_path / "prompt_OpenAiPrompt.py"
     path.write_text(rewrite_pickled_strings(fixture_source("prompt_OpenAiPrompt"), {"gpt-4.1": "gpt-3.5-turbo"}))
     await load(path)
 
     config = node("config")
-    exceptions = config.validate_before_workflow_run()
 
     assert config.get_parameter_value("model") == "gpt-3.5-turbo"
-    assert exceptions is not None
-    assert len(exceptions) == 1
-    assert "'gpt-3.5-turbo'" in str(exceptions[0])
+    assert config._validate_model_selection() is None
 
 
 class TestMcpAndAgentTools:

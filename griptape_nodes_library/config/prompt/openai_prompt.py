@@ -39,13 +39,11 @@ class OpenAiPrompt(BasePrompt):
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
 
-        # A saved workflow can name any model the account could see, not only these. Keep it,
-        # and fail the run naming it rather than run the default in its place.
         self._install_model_access(
             model_choices=MODEL_CHOICES,
             default_model=DEFAULT_MODEL,
             deprecated_values=LEGACY_MODEL_VALUES,
-            keep_unlisted_values=True,
+            allow_custom_values=True,
         )
 
         self.remove_parameter_element_by_name("seed")

@@ -93,14 +93,6 @@ class AmazonBedrockPrompt(BasePrompt):
 
         # --- Customize Inherited Parameters ---
 
-        # Amazon Bedrock offers a lot of different models, so instead of using
-        # a dropdown, we'll provide just a text field for the user to enter the model name
-        # and set the default to the first model in the list.
-        # TODO: https://github.com/griptape-ai/griptape-nodes/issues/876
-        param = self.get_parameter_by_name("model")
-        if param is not None:
-            param.default_value = MODEL_CHOICES[0]
-
         # Add deprecation notice message element.
         self.add_node_element(
             ParameterMessage(
@@ -118,6 +110,10 @@ class AmazonBedrockPrompt(BasePrompt):
                 hide=True,
             )
         )
+
+        # Amazon Bedrock offers a lot of different models, so the list is only suggestions
+        # and the user can type any other model name.
+        self._install_model_access(model_choices=MODEL_CHOICES, default_model=DEFAULT_MODEL, allow_custom_values=True)
 
         # Remove unused parameters for Amazon Bedrock
         self.remove_parameter_element_by_name("seed")
@@ -174,13 +170,14 @@ class AmazonBedrockPrompt(BasePrompt):
         with a clear message. The config carries the AWS secret names, not their values.
 
         Raises:
-            RuntimeError: If the AWS session cannot be created.
+            RuntimeError: If the license denies the model or the AWS session cannot be created.
         """
+        self._raise_if_model_denied()
         self.start_session()
 
         config = self._build_model_config(
             ModelProvider.BEDROCK,
-            self.get_parameter_value("model"),
+            self._get_selected_model_id(),
             options={
                 "access_key_id_secret": AWS_ACCESS_KEY_ID_ENV_VAR,
                 "secret_access_key_secret": AWS_SECRET_ACCESS_KEY_ENV_VAR,

@@ -26,7 +26,7 @@ An Agent reviews a long shot list and needs room for a detailed answer.
 
 ### model
 
-`claude-sonnet-5-5` is the default. The list also has Claude Fable 5.2 and the other current Claude 5 and Claude 4 models. Workflows saved with older Claude model names load as the nearest current model. Models your license does not permit are flagged, and the run fails if one is selected.
+`claude-sonnet-5-5` is the default. The list also has Claude Fable 5.2 and the other current Claude 5 and Claude 4 models. You can also type any other model id your key can use; if the provider rejects it, the run fails with the provider's error. Workflows saved with older Claude model names load as the nearest current model. Models your license does not permit are flagged, and the run fails if one is selected.
 
 ### temperature
 
