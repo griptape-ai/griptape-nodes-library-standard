@@ -38,7 +38,7 @@ For Video Editing and Video Extension the prompt must say what to do. Editing ne
 | Seedance 2.5 Flash | 480p, 720p | 10 / 5 / 5 | Normal only |
 | Seedance 2.6 | 720p, 1080p, 4k | 30 / 10 / 10 | Normal only |
 
-Seedance 2.5 Flash is faster and cheaper. Seedance 2.6 costs about 10% more per token than Seedance 2.5. Task types, ratios, durations and audio generation are the same for all three models. Switching to a model that does not offer the current `resolution` resets it to 720p, and switching to Flash or 2.6 resets `mode` to Normal if it was Draft or Final. The change is logged.
+Seedance 2.5 Flash is faster and cheaper. Seedance 2.6 costs more than Seedance 2.5. Task types, ratios, durations and audio generation are the same for all three models. Switching to a model that does not offer the current `resolution` resets it to 720p, and switching to Flash or 2.6 resets `mode` to Normal if it was Draft or Final. The change is logged.
 
 If a value that the selected model does not offer arrives over a connection, such as a `4k` resolution sent to Flash, the node uses the first available choice instead and logs a warning saying so.
 
