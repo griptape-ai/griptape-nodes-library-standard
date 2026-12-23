@@ -58,4 +58,4 @@ Sizes are rounded down to an even number.
 
 ### video_output
 
-The upscaled video, saved to the project under `output_file`.
+The upscaled video, saved to the project under `output_file`. The video is an mp4, so keep the .mp4 extension if you change the name.

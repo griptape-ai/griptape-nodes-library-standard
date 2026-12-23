@@ -902,8 +902,8 @@ def test_astra_has_no_ceiling_so_an_oversized_output_raises_no_badge(monkeypatch
 
 
 def test_switching_to_astra_clears_starlights_limit_badge(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The ceiling belongs to the family, so the badge has to follow a model change and
-    # not just a size change.
+    # The ceiling is set per model, so the badge has to follow a model change and not
+    # just a size change.
     node = _precise_node()
     node.set_parameter_value("resize_mode", ResizeMode.WIDTH_HEIGHT)
     _force_values(node, monkeypatch, target_width=3840, target_height=3840)

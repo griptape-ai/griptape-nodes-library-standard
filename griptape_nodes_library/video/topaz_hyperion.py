@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -20,8 +19,6 @@ from griptape_nodes.traits.options import Options
 
 from griptape_nodes_library.proxy import ArtifactKind
 from griptape_nodes_library.video.topaz_video_base import TopazVideoBase
-
-logger = logging.getLogger("griptape_nodes")
 
 __all__ = ["TopazHyperion"]
 

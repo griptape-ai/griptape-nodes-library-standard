@@ -62,6 +62,9 @@ class TopazVideoBase(GriptapeProxyNode, ABC):
     A subclass creates ``_public_video_url_parameter`` over its own `video` input.
     """
 
+    # A ProRes or 4K result can be several gigabytes.
+    STREAMS_HOSTED_OUTPUT = True
+
     _public_video_url_parameter: PublicArtifactUrlParameter
 
     # -- lifecycle ---------------------------------------------------------

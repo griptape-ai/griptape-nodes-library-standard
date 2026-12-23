@@ -18,6 +18,8 @@ from griptape_nodes_library.video.topaz_hyperion import (
     OutputFormat,
     TopazHyperion,
 )
+from griptape_nodes_library.video.topaz_video_base import TopazVideoBase
+from griptape_nodes_library.video.topaz_video_upscale import TopazVideoUpscale
 
 PUBLIC_URL = "https://acct.blob.core.windows.net/bucket/clip.mp4?sig=abc"
 
@@ -220,6 +222,11 @@ async def test_parse_result_saves_the_hosted_video(monkeypatch: pytest.MonkeyPat
     await _node()._parse_result({}, "gen-1")
 
     assert captured == {"generation_id": "gen-1", "output_param": "video_output", "kind": ArtifactKind.VIDEO}
+
+
+@pytest.mark.parametrize("node_class", [TopazHyperion, TopazVideoUpscale])
+def test_topaz_results_are_streamed_to_disk(node_class: type[TopazVideoBase]) -> None:
+    assert node_class.STREAMS_HOSTED_OUTPUT is True
 
 
 @pytest.mark.parametrize(
