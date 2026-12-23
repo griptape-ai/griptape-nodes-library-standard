@@ -1,15 +1,25 @@
 import json
-from typing import Any
+from collections.abc import Sequence
+from typing import Any, ClassVar
 
 import httpx
 import httpx2
 import pytest
 from griptape_nodes.retained_mode.events.agent_events import ProviderConfig
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.function import AgentInfo
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 
 from griptape_nodes_library.llm import models, tools, web
 from griptape_nodes_library.llm.agent_state import AgentState, compact_messages, messages_from_runs
@@ -195,9 +205,165 @@ class TestCloudSamplingSettings:
         assert body["max_tokens"] == 256
         assert "max_completion_tokens" not in body
 
-    def test_openai_gets_max_completion_tokens(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        config = ModelConfig(provider=ModelProvider.OPENAI, model="gpt-4.1", api_key="k", settings={"max_tokens": 256})
-        assert self._sent_body(monkeypatch, "gpt-4.1", config)["max_completion_tokens"] == 256
+
+class TestOpenAIResponses:
+    """OpenAI's own API is called over Responses, which accepts tools on its reasoning models."""
+
+    MESSAGE: ClassVar[dict[str, Any]] = {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": "ok", "annotations": []}],
+    }
+
+    @staticmethod
+    def _sse(model: str, output: list[dict[str, Any]]) -> str:
+        """The event stream OpenAI sends for a response made of `output` items."""
+        response = {
+            "id": "resp_1",
+            "object": "response",
+            "created_at": 0,
+            "model": model,
+            "status": "completed",
+            "output": output,
+            "parallel_tool_calls": True,
+            "tool_choice": "auto",
+            "tools": [],
+        }
+        events: list[dict[str, Any]] = [
+            {"type": "response.created", "response": {**response, "status": "in_progress", "output": []}}
+        ]
+        for index, item in enumerate(output):
+            added = {**item, "content": []} if item["type"] == "message" else item
+            events.append({"type": "response.output_item.added", "output_index": index, "item": added})
+            if item["type"] == "message":
+                events.append(
+                    {
+                        "type": "response.output_text.delta",
+                        "item_id": item["id"],
+                        "output_index": index,
+                        "content_index": 0,
+                        "delta": item["content"][0]["text"],
+                        "logprobs": [],
+                    }
+                )
+            events.append({"type": "response.output_item.done", "output_index": index, "item": item})
+        events.append({"type": "response.completed", "response": response})
+        return "".join(
+            f"event: {event['type']}\ndata: {json.dumps({**event, 'sequence_number': i})}\n\n"
+            for i, event in enumerate(events)
+        )
+
+    def _run(  # noqa: PLR0913
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        model: str,
+        *,
+        max_tokens: int = 256,
+        toolsets: Sequence[AbstractToolset[Any]] = (),
+        history: list[ModelMessage] | None = None,
+        outputs: Sequence[list[dict[str, Any]]] = ([MESSAGE],),
+    ) -> tuple[list[httpx2.Request], Any]:
+        """Run an agent whose nth request is answered with `outputs[n]`; return the requests and its output."""
+        requests: list[httpx2.Request] = []
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            sse = self._sse(model, outputs[len(requests)])
+            requests.append(request)
+            return httpx2.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+        real_client = models.AsyncOpenAI
+        monkeypatch.setattr(
+            models,
+            "AsyncOpenAI",
+            lambda **kwargs: real_client(
+                **kwargs, http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+            ),
+        )
+        config = ModelConfig(
+            provider=ModelProvider.OPENAI,
+            model=model,
+            api_key="k",
+            settings={"temperature": 0.1, "top_p": 0.9, "max_tokens": max_tokens},
+        )
+        result = run_agent(build_agent(config, toolsets=toolsets), "hi", message_history=history)
+        return requests, result.output
+
+    def test_request_shape(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        requests, output = self._run(monkeypatch, "gpt-4.1")
+        body = json.loads(requests[0].content)
+
+        assert requests[0].url.path == "/v1/responses"
+        assert output == "ok"
+        assert body["store"] is False
+        assert (body["max_output_tokens"], body["temperature"], body["top_p"]) == (256, 0.1, 0.9)
+
+    def test_max_tokens_is_raised_to_the_responses_minimum(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        requests, _output = self._run(monkeypatch, "gpt-4.1", max_tokens=5)
+
+        assert json.loads(requests[0].content)["max_output_tokens"] == 16
+
+    @pytest.mark.parametrize("model", ["gpt-5.6-sol", "gpt-6.2-sol"])
+    def test_reasoning_models_run_tools(self, monkeypatch: pytest.MonkeyPatch, model: str) -> None:
+        """OpenAI can't look up reasoning it didn't store, so the follow-up request has to carry it."""
+        calls: list[tuple[int, int]] = []
+
+        def add(a: int, b: int) -> int:
+            calls.append((a, b))
+            return a + b
+
+        reasoning = {"id": "rs_1", "type": "reasoning", "summary": [], "encrypted_content": "sealed"}
+        call = {
+            "id": "fc_1",
+            "type": "function_call",
+            "call_id": "call_1",
+            "name": "add",
+            "arguments": '{"a": 1, "b": 2}',
+            "status": "completed",
+        }
+
+        requests, output = self._run(
+            monkeypatch, model, toolsets=[FunctionToolset([add])], outputs=[[reasoning, call], [self.MESSAGE]]
+        )
+
+        assert output == "ok"
+        assert calls == [(1, 2)]
+        first, second = (json.loads(request.content) for request in requests)
+        assert [tool["name"] for tool in first["tools"]] == ["add"]
+        assert "reasoning.encrypted_content" in first["include"]
+        assert "temperature" not in first
+        assert "top_p" not in first
+
+        assert second["store"] is False
+        assert "previous_response_id" not in second
+        replayed = second["input"][-3:]
+        assert [item["type"] for item in replayed] == ["reasoning", "function_call", "function_call_output"]
+        assert replayed[0]["encrypted_content"] == "sealed"
+        assert (replayed[1]["call_id"], replayed[2]["call_id"]) == ("call_1", "call_1")
+        assert replayed[2]["output"] == "3"
+
+    def test_tool_history_saved_from_chat_completions_replays(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        history: list[ModelMessage] = [
+            ModelRequest(parts=[UserPromptPart("add 1 and 2")]),
+            ModelResponse(
+                parts=[ToolCallPart("add", {"a": 1, "b": 2}, tool_call_id="call_1")],
+                provider_name="openai",
+                provider_response_id="chatcmpl-1",
+            ),
+            ModelRequest(parts=[ToolReturnPart("add", 3, tool_call_id="call_1")]),
+            ModelResponse(parts=[TextPart("3")], provider_name="openai", provider_response_id="chatcmpl-2"),
+        ]
+
+        requests, _output = self._run(monkeypatch, "gpt-5.6-sol", history=history)
+        body = json.loads(requests[0].content)
+
+        calls = [item for item in body["input"] if item.get("type") in {"function_call", "function_call_output"}]
+        assert [(item["type"], item["call_id"]) for item in calls] == [
+            ("function_call", "call_1"),
+            ("function_call_output", "call_1"),
+        ]
+        assert "previous_response_id" not in body
 
 
 class TestAgentState:

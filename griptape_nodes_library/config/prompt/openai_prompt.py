@@ -7,6 +7,12 @@ SERVICE = "OpenAI"
 API_KEY_URL = "https://platform.openai.com/api-keys"
 API_KEY_ENV_VAR = "OPENAI_API_KEY"
 MODEL_CHOICES = [
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6-sol",
+    "gpt-6-luna",
     "gpt-5.6-sol",
     "gpt-5.6-terra",
     "gpt-5.6-luna",
@@ -14,15 +20,19 @@ MODEL_CHOICES = [
     "gpt-5.4",
     "gpt-5.2",
     "gpt-5.1",
-    "gpt-5",
-    "gpt-5-mini",
-    "gpt-5-nano",
     "gpt-4.1",
     "gpt-4.1-mini",
-    "gpt-4.1-nano",
     "gpt-4o",
 ]
-DEFAULT_MODEL = MODEL_CHOICES[0]
+DEFAULT_MODEL = "gpt-6.2-sol"
+
+# Models OpenAI shut down.
+LEGACY_MODEL_VALUES = {
+    "gpt-5": "gpt-6.2-sol",
+    "gpt-5-mini": "gpt-6.1-terra",
+    "gpt-5-nano": "gpt-6-luna",
+    "gpt-4.1-nano": "gpt-5.6-luna",
+}
 
 
 class OpenAiPrompt(BasePrompt):
@@ -31,7 +41,12 @@ class OpenAiPrompt(BasePrompt):
 
         # A saved workflow can name any model the account could see, not only these. Keep it,
         # and fail the run naming it rather than run the default in its place.
-        self._install_model_access(model_choices=MODEL_CHOICES, default_model=DEFAULT_MODEL, keep_unlisted_values=True)
+        self._install_model_access(
+            model_choices=MODEL_CHOICES,
+            default_model=DEFAULT_MODEL,
+            deprecated_values=LEGACY_MODEL_VALUES,
+            keep_unlisted_values=True,
+        )
 
         self.remove_parameter_element_by_name("seed")
 

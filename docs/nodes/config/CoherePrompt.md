@@ -19,7 +19,7 @@ It talks to Cohere directly and needs `COHERE_API_KEY` in Settings under API Key
 
 ### model
 
-`command-r-plus` is the only choice. Workflows saved with the older display name load as `command-r-plus`. If your license does not permit the model, the run fails.
+`command-a-plus-05-2026` is the default. The list also has the other current Command A and Command R models. Cohere has closed `command-r-plus` to new customers, so pick it only if your account already uses it. Models your license does not permit are flagged, and the run fails if one is selected.
 
 ### temperature
 

@@ -9,7 +9,7 @@ from griptape_nodes.traits.options import Options
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.bedrock import BedrockConverseModel
 from pydantic_ai.models.cohere import CohereModel
-from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 
 from griptape_nodes_library.config.prompt.base_prompt import TOP_P_TOOLTIP, BasePrompt
 from griptape_nodes_library.config.prompt.openai_prompt import DEFAULT_MODEL as OPENAI_DEFAULT_MODEL
@@ -63,7 +63,7 @@ def _process(node: BaseNode) -> ModelConfig:
             "OPENAI_API_KEY",
             None,
             {"temperature": 0.1, "top_p": 0.9},
-            OpenAIChatModel,
+            OpenAIResponsesModel,
         ),
         (
             "AnthropicPrompt",
@@ -76,7 +76,7 @@ def _process(node: BaseNode) -> ModelConfig:
         ),
         (
             "CoherePrompt",
-            "command-r-plus",
+            "command-r-plus-08-2024",
             ModelProvider.COHERE,
             "COHERE_API_KEY",
             None,
@@ -85,7 +85,7 @@ def _process(node: BaseNode) -> ModelConfig:
         ),
         (
             "GrokPrompt",
-            "grok-3-mini-beta",
+            "grok-4.3",
             ModelProvider.GROK,
             "GROK_API_KEY",
             None,
@@ -103,7 +103,7 @@ def _process(node: BaseNode) -> ModelConfig:
         ),
         (
             "NimPrompt",
-            "openai/gpt-oss-20b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
             ModelProvider.NIM,
             "NVIDIA_API_KEY",
             "https://integrate.api.nvidia.com/v1",
@@ -214,6 +214,34 @@ def test_openai_prompt_keeps_unlisted_saved_model() -> None:
         node.process()
 
 
+@pytest.mark.parametrize(
+    ("node_type", "retired", "replacement"),
+    [
+        ("OpenAiPrompt", "gpt-5", "gpt-6.2-sol"),
+        ("GrokPrompt", "grok-3-beta", "grok-4.3"),
+        ("GroqPrompt", "gemma2-9b-it", "openai/gpt-oss-20b"),
+        ("GroqPrompt", "meta-llama/llama-4-scout-17b-16e-instruct", "qwen/qwen3.8-27b"),
+        ("GroqPrompt", "meta-llama/llama-4-maverick-17b-128e-instruct", "qwen/qwen3.8-27b"),
+        ("NimPrompt", "deepseek-ai/deepseek-v3.1", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+    ],
+)
+def test_retired_saved_model_loads_as_its_replacement(node_type: str, retired: str, replacement: str) -> None:
+    node = _create_node(node_type)
+
+    node.set_parameter_value("model", retired, initial_setup=True, skip_before_value_set=True)
+
+    assert node.get_parameter_value("model") == replacement
+
+
+@pytest.mark.parametrize("saved", ["command-r-plus", "cohere_command_r_plus"])
+def test_cohere_command_r_plus_is_kept_for_existing_customers(saved: str) -> None:
+    node = _create_node("CoherePrompt")
+
+    node.set_parameter_value("model", saved)
+
+    assert node.get_parameter_value("model") == "command-r-plus"
+
+
 def test_openai_prompt_listed_model_passes_validation() -> None:
     node = _create_node("OpenAiPrompt")
     node.set_parameter_value("model", "gpt-4.1", initial_setup=True)
@@ -281,8 +309,8 @@ class TestAmazonBedrock:
         config = _process(node)
 
         assert config.provider == ModelProvider.BEDROCK
-        assert config.model == "us.anthropic.claude-opus-4-7"
-        assert config.settings == {"temperature": 0.1, "max_tokens": 100}
+        assert config.model == "us.anthropic.claude-opus-5-5"
+        assert config.settings == {"temperature": 0.1, "max_tokens": 8192}
         assert config.options == {
             "access_key_id_secret": "AWS_ACCESS_KEY_ID",
             "secret_access_key_secret": "AWS_SECRET_ACCESS_KEY",

@@ -7,26 +7,33 @@ SERVICE = "Grok"
 API_KEY_URL = "https://console.x.ai"
 API_KEY_ENV_VAR = "GROK_API_KEY"
 MODEL_CHOICES = [
-    "grok-3-beta",
-    "grok-3-fast-beta",
-    "grok-3-mini-beta",
-    "grok-3-mini-fast-beta",
-    "grok-2-vision-1212",
+    "grok-4.7",
+    "grok-4.6",
+    "grok-4.5",
+    "grok-4.3",
+    "grok-4.20-0309-reasoning",
+    "grok-4.20-0309-non-reasoning",
 ]
 DEFAULT_MODEL = MODEL_CHOICES[0]
 
-# Migrates values saved before the dropdown stored the provider's own model id.
+# Migrates saved display labels, catalog keys, and ids of models the provider has shut down.
 LEGACY_MODEL_VALUES = {
-    "Grok 2 Vision": "grok-2-vision-1212",
-    "Grok 3 Beta": "grok-3-beta",
-    "Grok 3 Fast Beta": "grok-3-fast-beta",
-    "Grok 3 Mini Beta": "grok-3-mini-beta",
-    "Grok 3 Mini Fast Beta": "grok-3-mini-fast-beta",
-    "xai_grok_2_vision_1212": "grok-2-vision-1212",
-    "xai_grok_3_beta": "grok-3-beta",
-    "xai_grok_3_fast_beta": "grok-3-fast-beta",
-    "xai_grok_3_mini_beta": "grok-3-mini-beta",
-    "xai_grok_3_mini_fast_beta": "grok-3-mini-fast-beta",
+    "Grok 2 Vision": "grok-4.3",
+    "Grok 3 Beta": "grok-4.3",
+    "Grok 3 Fast Beta": "grok-4.3",
+    "Grok 3 Mini Beta": "grok-4.3",
+    "Grok 3 Mini Fast Beta": "grok-4.3",
+    "xai_grok_2_vision_1212": "grok-4.3",
+    "xai_grok_3_beta": "grok-4.3",
+    "xai_grok_3_fast_beta": "grok-4.3",
+    "xai_grok_3_mini_beta": "grok-4.3",
+    "xai_grok_3_mini_fast_beta": "grok-4.3",
+    # Retired models, mapped to the one xAI redirects Grok 3 to
+    "grok-3-beta": "grok-4.3",
+    "grok-3-fast-beta": "grok-4.3",
+    "grok-3-mini-beta": "grok-4.3",
+    "grok-3-mini-fast-beta": "grok-4.3",
+    "grok-2-vision-1212": "grok-4.3",
 }
 
 

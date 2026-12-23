@@ -140,8 +140,8 @@ class BaseDriver(DataNode):
             default_model: The choice to select by default; must be in `model_choices`.
             param: Name of the parameter to decorate.
             deprecated_values: Legacy value -> canonical `model_choices` entry map,
-                needed only when the parameter used to store something other than
-                the provider's model id (an old display label, a catalog key).
+                for anything a saved workflow can hold that isn't offered now: an old
+                display label, a catalog key, an id the provider has shut down.
             keep_unlisted_values: Store a saved value outside `model_choices` as
                 saved instead of replacing it with the first choice. `_raise_if_model_denied`
                 and `_validate_model_selection` report such a value by name on their own.

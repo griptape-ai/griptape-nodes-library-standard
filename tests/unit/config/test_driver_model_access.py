@@ -46,18 +46,18 @@ type AuthorizationHook = Callable[[AuthorizationCheckpoint], CheckpointDenial | 
 # it gates on. The denied id is deliberately not the node's default everywhere
 # it can be, so the ModelAccessComponent constructor's default-relocation logic
 # (which moves the stored value off a denied default) never fires and can't
-# confuse these assertions. CoherePrompt and GrokImage each declare exactly one
-# model, so their only choice is necessarily also their default.
+# confuse these assertions. GrokImage declares exactly one model, so its only
+# choice is necessarily also its default.
 NODE_MODEL_CASES: list[tuple[str, str, str]] = [
     ("AnthropicPrompt", "gtc_claude_haiku_4_5", "claude-haiku-4-5"),
-    ("CoherePrompt", "cohere_command_r_plus", "command-r-plus"),  # CoherePrompt's only declared model
+    ("CoherePrompt", "cohere_command_r7b_12_2024", "command-r7b-12-2024"),
     # `gtc_claude_sonnet_4_6` is AnthropicPrompt's catalog id, not one this node
     # declares, and `claude-sonnet-4-6` is a legacy value the component migrates to
     # `claude-sonnet-5` on assignment. Deny a model this node actually offers.
     ("GriptapeCloudPrompt", "gtc_claude_haiku_4_5", "claude-haiku-4-5"),
-    ("GrokPrompt", "xai_grok_3_mini_beta", "grok-3-mini-beta"),
+    ("GrokPrompt", "xai_grok_4_3", "grok-4.3"),
     ("GroqPrompt", "groq_llama_3_3_70b_versatile", "llama-3.3-70b-versatile"),
-    ("NimPrompt", "nim_gpt_oss_20b", "openai/gpt-oss-20b"),
+    ("NimPrompt", "nim_nemotron_3_5_lightning_30b_a3b", "nvidia/nemotron-3.5-lightning-30b-a3b"),
     ("GriptapeCloudImage", "gtc_gpt_image_2", "gpt-image-2"),
     ("GrokImage", "xai_grok_2_image_1212", "grok-2-image-1212"),  # GrokImage's only declared model
     ("OpenAiImage", "openai_dall_e_3", "dall-e-3"),
