@@ -5,7 +5,7 @@ when_to_use: Use it when you want to use a human likeness or voice as a Seedance
 
 ## When to use it
 
-You want to use a human likeness or voice, such as an AIGC virtual-portrait image, as a Seedance reference. Seedance treats these as private assets, and plugging the file straight into a reference input does not register it that way. This node packages the media as a private-asset reference of the chosen kind. Connect the `asset_reference` output to the matching reference input on [Seedance 2.0 Video Generation](Seedance20VideoGeneration.md) or [Seedance 2.5 Video Generation](Seedance25VideoGeneration.md).
+You want to use a human likeness or voice, such as an AIGC virtual-portrait image, as a Seedance reference. Seedance treats these as private assets, and plugging the file straight into a reference input does not register it that way. This node packages the media as a private-asset reference of the chosen kind. Connect the `asset_reference` output to the matching reference input on [Seedance 2.0 Video Generation](Seedance20VideoGeneration.md) or [Seedance 2.5 and 2.6 Video Generation](Seedance25VideoGeneration.md).
 
 ## What it needs
 

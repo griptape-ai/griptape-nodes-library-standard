@@ -33,9 +33,12 @@ from griptape_nodes_library.video.seedance_2_5_video_generation import (
     MAX_REFERENCE_AUDIO,
     MAX_REFERENCE_IMAGES,
     MAX_REFERENCE_VIDEOS,
+    MAX_TOTAL_REFERENCE_ASSETS,
     RESOLUTION_CHOICES,
     SEEDANCE_2_5_FLASH_MODEL_ID,
     SEEDANCE_2_5_MODEL_ID,
+    SEEDANCE_2_6_MODEL_ID,
+    SEEDANCE_2_6_RESOLUTION_CHOICES,
     SEEDANCE_MODEL_CAPABILITIES,
     SMART_DURATION,
     TASK_CONSTRAINTS,
@@ -88,6 +91,12 @@ def _flash_node(name: str = "Seedance25") -> Seedance25VideoGeneration:
     return node
 
 
+def _2_6_node(name: str = "Seedance25") -> Seedance25VideoGeneration:
+    node = Seedance25VideoGeneration(name=name)
+    node.set_parameter_value("model_id", SEEDANCE_2_6_MODEL_ID)
+    return node
+
+
 # --- Model id and task selector --------------------------------------------------------------
 
 
@@ -97,10 +106,14 @@ def test_model_defaults_to_seedance_2_5() -> None:
     assert node._get_catalog_model_id() == SEEDANCE_2_5_MODEL_ID
 
 
-def test_model_dropdown_offers_seedance_2_5_and_flash() -> None:
+def test_model_dropdown_offers_every_seedance_model() -> None:
     node = Seedance25VideoGeneration(name="Seedance25")
     assert node._model_access is not None
-    assert node._model_access.model_choices == [SEEDANCE_2_5_MODEL_ID, SEEDANCE_2_5_FLASH_MODEL_ID]
+    assert node._model_access.model_choices == [
+        SEEDANCE_2_5_MODEL_ID,
+        SEEDANCE_2_5_FLASH_MODEL_ID,
+        SEEDANCE_2_6_MODEL_ID,
+    ]
 
 
 def test_flash_selection_reaches_the_api_and_catalog_model_id() -> None:
@@ -1848,3 +1861,92 @@ async def test_a_private_asset_is_labeled_by_its_prompt_number_after_a_skipped_e
 
     assert labels == ["reference image 1"]
     assert payload["content"][1]["image_url"] == {"url": "asset://generated-asset-id"}
+
+
+# --- Seedance 2.6 ------------------------------------------------------------------------------
+
+SEEDANCE_2_6 = SEEDANCE_MODEL_CAPABILITIES[SEEDANCE_2_6_MODEL_ID]
+
+
+def test_2_6_offers_720p_1080p_and_4k_but_not_480p() -> None:
+    node = _2_6_node()
+    assert _option_choices(node, "resolution") == list(SEEDANCE_2_6_RESOLUTION_CHOICES)
+
+
+def test_switching_to_2_6_falls_back_to_720p_from_480p(caplog: pytest.LogCaptureFixture) -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("resolution", "480p")
+
+    with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
+        node.set_parameter_value("model_id", SEEDANCE_2_6_MODEL_ID)
+
+    assert node.get_parameter_value("resolution") == "720p"
+    assert "resolution was reset to '720p'" in caplog.text
+
+
+def test_switching_to_2_6_keeps_a_supported_resolution() -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("resolution", "4k")
+    node.set_parameter_value("model_id", SEEDANCE_2_6_MODEL_ID)
+    assert node.get_parameter_value("resolution") == "4k"
+
+
+def test_switching_back_from_2_6_restores_480p_and_draft() -> None:
+    node = _2_6_node()
+    node.set_parameter_value("model_id", SEEDANCE_2_5_MODEL_ID)
+    assert _option_choices(node, "resolution") == RESOLUTION_CHOICES
+    assert _option_choices(node, "mode") == [mode.value for mode in GenerationMode]
+
+
+def test_2_6_validation_rejects_480p_written_past_the_dropdown() -> None:
+    node = _2_6_node()
+    params = node._get_parameters()
+    params["resolution"] = "480p"
+
+    with pytest.raises(ValueError, match="Seedance 2.6 supports resolution 720p, 1080p, 4k"):
+        node._validate_parameters(params)
+
+
+def test_2_6_offers_only_normal_mode() -> None:
+    node = _2_6_node()
+    assert _option_choices(node, "mode") == [GenerationMode.NORMAL]
+    assert _parameter_by_name(node, "draft_task_id").ui_options.get("hide") is True
+
+
+@pytest.mark.parametrize("mode", [GenerationMode.DRAFT, GenerationMode.FINAL])
+def test_switching_to_2_6_resets_draft_and_final_to_normal(mode: GenerationMode) -> None:
+    node = Seedance25VideoGeneration(name="Seedance25")
+    node.set_parameter_value("mode", mode)
+    node.set_parameter_value("model_id", SEEDANCE_2_6_MODEL_ID)
+    assert node.get_parameter_value("mode") == GenerationMode.NORMAL
+
+
+@pytest.mark.parametrize("mode", [GenerationMode.DRAFT, GenerationMode.FINAL])
+def test_2_6_validation_rejects_draft_and_final_written_past_the_dropdown(mode: GenerationMode) -> None:
+    node = _2_6_node()
+    params = node._get_parameters()
+    params["mode"] = mode
+
+    with pytest.raises(ValueError, match=f"Seedance 2.6 does not support {mode} mode"):
+        node._validate_parameters(params)
+
+
+def test_2_6_reference_caps_match_seedance_2_5() -> None:
+    # Seedance 2.6's reference limits are the same as Seedance 2.5's, unlike Flash's lower caps.
+    assert (SEEDANCE_2_6.max_reference_images, SEEDANCE_2_6.max_reference_videos, SEEDANCE_2_6.max_reference_audio) == (
+        MAX_REFERENCE_IMAGES,
+        MAX_REFERENCE_VIDEOS,
+        MAX_REFERENCE_AUDIO,
+    )
+    assert SEEDANCE_2_6.max_total_references == MAX_TOTAL_REFERENCE_ASSETS
+
+
+@pytest.mark.asyncio
+async def test_2_6_payload_names_the_2_6_model() -> None:
+    node = _2_6_node()
+    node.set_parameter_value("prompt", "A fox")
+    node.set_parameter_value("resolution", "1080p")
+    payload = await node._build_payload()
+    assert payload["model"] == SEEDANCE_2_6_MODEL_ID
+    assert payload["resolution"] == "1080p"
+    assert "draft" not in payload
