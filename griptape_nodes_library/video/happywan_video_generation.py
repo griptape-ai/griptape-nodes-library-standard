@@ -597,9 +597,6 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
 
         has_frames = any(params.get(name) is not None for name in FRAME_PARAMETERS)
         has_references = any(params.get(name) for name in REFERENCE_PARAMETERS)
-        if not prompt.strip() and not has_frames and not has_references:
-            msg = "Provide a 'Prompt' and/or at least one media input (frame or reference)."
-            raise ValueError(msg)
 
         self._validate_reference_counts(params)
 
@@ -644,6 +641,10 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
                     f"'Reference Audio', or switch 'Task Type' to {ReferenceTaskType.REFERENCE}."
                 )
                 raise ValueError(msg)
+
+        if not prompt.strip() and not has_frames and not has_references:
+            msg = "Provide a 'Prompt' and/or at least one media input (frame or reference)."
+            raise ValueError(msg)
 
         resolution = params["resolution"]
         if resolution not in capabilities.resolutions:
