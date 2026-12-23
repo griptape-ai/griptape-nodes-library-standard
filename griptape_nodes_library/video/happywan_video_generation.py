@@ -597,9 +597,6 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
 
         has_frames = any(params.get(name) is not None for name in FRAME_PARAMETERS)
         has_references = any(params.get(name) for name in REFERENCE_PARAMETERS)
-        if not prompt.strip() and not has_frames and not has_references:
-            msg = "Provide a 'Prompt' and/or at least one media input (frame or reference)."
-            raise ValueError(msg)
 
         self._validate_reference_counts(params)
 
@@ -624,16 +621,16 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
                     "frame inputs."
                 )
                 raise ValueError(msg)
-            if not has_references:
-                msg = (
-                    f"The {task_type} task type requires at least one reference image, video, or audio "
-                    f"input. Connect a reference, or switch 'Task Type' to {ReferenceTaskType.AUTO}."
-                )
-                raise ValueError(msg)
             if task_type in REFERENCE_VIDEO_REQUIRED_TASKS and not params.get(REFERENCE_VIDEOS_PARAMETER):
                 msg = (
                     f"The {task_type} task type requires at least one reference video -- the video to "
                     f"{task_type}. Connect a video to 'Reference Videos', or switch 'Task Type'."
+                )
+                raise ValueError(msg)
+            if not has_references:
+                msg = (
+                    f"The {task_type} task type requires at least one reference image, video, or audio "
+                    f"input. Connect a reference, or switch 'Task Type' to {ReferenceTaskType.AUTO}."
                 )
                 raise ValueError(msg)
             if task_type in REFERENCE_VIDEO_REQUIRED_TASKS and (
@@ -644,6 +641,10 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
                     f"'Reference Audio', or switch 'Task Type' to {ReferenceTaskType.REFERENCE}."
                 )
                 raise ValueError(msg)
+
+        if not prompt.strip() and not has_frames and not has_references:
+            msg = "Provide a 'Prompt' and/or at least one media input (frame or reference)."
+            raise ValueError(msg)
 
         resolution = params["resolution"]
         if resolution not in capabilities.resolutions:
