@@ -829,6 +829,24 @@
                 "provider_model_id": "topaz-video-slp-2.6",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               },
+              "gtc_topaz_video_sl_2_7": {
+                "display_name": "Topaz Starlight 2.7",
+                "family": "Topaz",
+                "provider_model_id": "topaz-video-sl-2.7",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_topaz_video_hyp_3": {
+                "display_name": "Topaz Hyperion 3 HDR",
+                "family": "Topaz",
+                "provider_model_id": "topaz-video-hyp-3",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_topaz_video_hbd_1": {
+                "display_name": "Topaz Hyperion 3 Bit-Depth",
+                "family": "Topaz",
+                "provider_model_id": "topaz-video-hbd-1",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
               "gtc_topaz_video_ast_2": {
                 "display_name": "Topaz Astra 2",
                 "family": "Topaz",
@@ -3189,11 +3207,43 @@
       }
     },
     {
+      "class_name": "TopazHyperion",
+      "file_path": "griptape_nodes_library/video/topaz_hyperion.py",
+      "metadata": {
+        "category": "video",
+        "description": "Convert an SDR video to HDR, or raise its bit depth to 10-bit or 12-bit, using Topaz Hyperion 3 via the Griptape model proxy.",
+        "display_name": "Topaz Hyperion",
+        "icon": "Sparkles",
+        "group": "edit",
+        "tags": [
+          "video",
+          "hdr",
+          "sdr to hdr",
+          "bit depth",
+          "10-bit",
+          "prores",
+          "ai",
+          "api",
+          "topaz",
+          "hyperion"
+        ],
+        "declarations": [
+          {
+            "type": "model_usage",
+            "model_ids": [
+              "gtc_topaz_video_hyp_3",
+              "gtc_topaz_video_hbd_1"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "class_name": "TopazVideoUpscale",
       "file_path": "griptape_nodes_library/video/topaz_video_upscale.py",
       "metadata": {
         "category": "video",
-        "description": "Upscale a video using Topaz Starlight Precise or Astra 2 generative upscaling via the Griptape model proxy.",
+        "description": "Upscale a video using Topaz Starlight or Astra 2 generative upscaling via the Griptape model proxy.",
         "display_name": "Topaz Video Upscale",
         "icon": "Sparkles",
         "group": "edit",
@@ -3212,6 +3262,7 @@
           {
             "type": "model_usage",
             "model_ids": [
+              "gtc_topaz_video_sl_2_7",
               "gtc_topaz_video_slp_2_5",
               "gtc_topaz_video_slp_2_6",
               "gtc_topaz_video_ast_2"

@@ -47,6 +47,10 @@ class DirectNode(Flux2ImageGeneration):
         return [(ArtifactKind.VIDEO, result["video"]), (ArtifactKind.IMAGE, result["exr"])]
 
 
+class StreamingNode(Flux2ImageGeneration):
+    STREAMS_HOSTED_OUTPUT = True
+
+
 class _FakeFile:
     location = "project/out.mp4"
     name = "out.mp4"
@@ -269,7 +273,9 @@ class _PolicyDest:
         )
 
 
-def _direct_save_node(monkeypatch: pytest.MonkeyPatch, folder: Path, policy: str) -> Any:
+def _direct_save_node(
+    monkeypatch: pytest.MonkeyPatch, folder: Path, policy: str, cls: type[GriptapeProxyNode] = DirectNode
+) -> Any:
     async def fake_stream(  # noqa: ARG001
         url: str, path: Path, *, headers: dict[str, str] | None = None, follow_redirects: bool = True
     ) -> None:
@@ -284,7 +290,7 @@ def _direct_save_node(monkeypatch: pytest.MonkeyPatch, folder: Path, policy: str
 
     monkeypatch.setattr(GriptapeProxyNode, "_download_url_to_file", staticmethod(fake_stream))
     monkeypatch.setattr(File, "resolve", lambda self: str(folder / self.location.removeprefix("{outputs}/")))
-    node = _node(direct=True)
+    node = _node(cls, direct=True)
     node._fetch_generation_result = AsyncMock(return_value=RESULT_JSON)
     node._set_status_results = lambda **_: None  # type: ignore[method-assign]
 
@@ -424,6 +430,23 @@ async def test_hosted_save_streams_with_the_proxy_credential_and_no_redirects(
     buffered.assert_not_called()
     assert streams == [(HOSTED_URL, {}, False)]
     assert (tmp_path / "out.mp4").read_bytes() == b"hosted"
+
+
+@pytest.mark.asyncio
+async def test_hosted_save_streams_on_a_node_that_opts_in_without_direct_download(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    node = _direct_save_node(monkeypatch, tmp_path, "create_new", StreamingNode)
+    hosted = [HostedArtifact(index=0, kind="video", url=HOSTED_URL)]
+    monkeypatch.setattr(f"{proxy_module.__name__}.fetch_hosted_artifacts", AsyncMock(return_value=hosted))
+    buffered = AsyncMock()
+    monkeypatch.setattr(GriptapeProxyNode, "_download_bytes_from_url", staticmethod(buffered))
+
+    assert await _save(node)
+
+    buffered.assert_not_called()
+    assert (tmp_path / "out.mp4").read_bytes() == b"big"
+    assert node.get_parameter_by_name(DIRECT_DOWNLOAD_PARAMETER) is None
 
 
 @pytest.mark.asyncio

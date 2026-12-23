@@ -203,6 +203,7 @@ _NODE_PROVIDER_CONFIGS = {
     "Seedance20VideoGeneration": SEED,
     "Seedance25VideoGeneration": SEED,
     "SeedreamImageGeneration": SEED,
+    "TopazHyperion": TOPAZ,
     "TopazImageEnhance": TOPAZ,
     "TopazVideoUpscale": TOPAZ,
     "JevAskYesNo": TYPESAFE,

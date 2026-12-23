@@ -206,6 +206,10 @@ class GriptapeProxyNode(SuccessFailureNode, ABC):
     # shows a `direct_download` option and must implement `_direct_download_result_urls`.
     SUPPORTS_DIRECT_DOWNLOAD = False
 
+    # Subclasses whose hosted output can reach gigabytes set this to True, so it is written to disk as
+    # it downloads. The saved file then keeps the extension it was named with, whatever its content.
+    STREAMS_HOSTED_OUTPUT = False
+
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
 
@@ -1643,13 +1647,13 @@ class GriptapeProxyNode(SuccessFailureNode, ABC):
 
         Sets no status and no output parameter, so a node saving several outputs can report the
         combined result itself. Provider-URL artifacts, and every output of a node that supports
-        direct download, are streamed, never buffered.
+        direct download or sets ``STREAMS_HOSTED_OUTPUT``, are streamed, never buffered.
 
         Raises:
             Exception: If the download or the write fails.
         """
-        if artifact.direct or self.SUPPORTS_DIRECT_DOWNLOAD:
-            # Provider URLs, and any output of a node that supports direct download, can be
+        if artifact.direct or self.SUPPORTS_DIRECT_DOWNLOAD or self.STREAMS_HOSTED_OUTPUT:
+            # Provider URLs, and any output of a node that opts in through either flag, can be
             # gigabytes up to the hosting cap: never buffer them.
             return await self._stream_artifact_to_project(artifact, generation_id, output_file=output_file)
         self._log(f"Downloading hosted artifact {artifact.index} ({artifact.kind}) of generation {generation_id}")
