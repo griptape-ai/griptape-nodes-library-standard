@@ -39,7 +39,7 @@
     "author": "Griptape, Inc",
     "description": "Default nodes for Griptape Nodes",
     "library_version": "0.94.0",
-    "engine_version": "0.122.0",
+    "engine_version": "0.121.1",
     "tags": [
       "Griptape",
       "AI"
