@@ -21,7 +21,7 @@ MODEL_CHOICES = [
 ]
 DEFAULT_MODEL = MODEL_CHOICES[0]
 
-# Migrates values saved before the dropdown stored the provider's own model id.
+# Migrates saved display labels, catalog keys, and ids of models the provider has shut down.
 LEGACY_MODEL_VALUES = {
     "DeepSeek V3.1": "nvidia/nemotron-3.5-super-vl-120b-a12b",
     "GPT-OSS 120B": "nvidia/nemotron-3.5-super-vl-120b-a12b",

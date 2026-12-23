@@ -254,7 +254,7 @@ PROMPT_CONFIGS: dict[str, ModelConfig] = {
     ),
     "CoherePrompt": ModelConfig(
         provider=ModelProvider.COHERE,
-        model="command-r-plus-08-2024",
+        model="command-r-plus",
         settings={"temperature": 0.3, "max_tokens": 300, "top_p": 0.8, "top_k": 40},
     ),
     "GrokPrompt": ModelConfig(

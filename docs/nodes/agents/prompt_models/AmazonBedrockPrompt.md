@@ -16,7 +16,7 @@ A text field. It starts at `us.anthropic.claude-opus-5-5`, and you can type any 
 
 ### max_tokens
 
-This node starts with 8192. Claude 5 models think before answering and that counts toward the limit, so raise it if replies are cut off. Lower it for models with a smaller limit, such as Titan Text. Bedrock tends to fail when no limit is set, so avoid zero or less.
+This node starts with 8192. Claude 5 models think before answering and that counts toward the limit, so raise it if replies are cut off. Lower it for models with a smaller limit: the Llama 3 models allow at most 2048, and Titan Text models have low limits too. Bedrock tends to fail when no limit is set, so avoid zero or less.
 
 ### use_native_tools
 

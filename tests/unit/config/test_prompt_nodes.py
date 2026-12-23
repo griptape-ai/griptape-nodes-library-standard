@@ -218,7 +218,6 @@ def test_openai_prompt_keeps_unlisted_saved_model() -> None:
     ("node_type", "retired", "replacement"),
     [
         ("OpenAiPrompt", "gpt-5", "gpt-6.2-sol"),
-        ("CoherePrompt", "command-r-plus", "command-r-plus-08-2024"),
         ("GrokPrompt", "grok-3-beta", "grok-4.3"),
         ("GroqPrompt", "gemma2-9b-it", "openai/gpt-oss-20b"),
         ("GroqPrompt", "meta-llama/llama-4-scout-17b-16e-instruct", "qwen/qwen3.8-27b"),
@@ -232,6 +231,15 @@ def test_retired_saved_model_loads_as_its_replacement(node_type: str, retired: s
     node.set_parameter_value("model", retired, initial_setup=True, skip_before_value_set=True)
 
     assert node.get_parameter_value("model") == replacement
+
+
+@pytest.mark.parametrize("saved", ["command-r-plus", "cohere_command_r_plus"])
+def test_cohere_command_r_plus_is_kept_for_existing_customers(saved: str) -> None:
+    node = _create_node("CoherePrompt")
+
+    node.set_parameter_value("model", saved)
+
+    assert node.get_parameter_value("model") == "command-r-plus"
 
 
 def test_openai_prompt_listed_model_passes_validation() -> None:

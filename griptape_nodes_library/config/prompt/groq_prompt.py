@@ -17,7 +17,7 @@ MODEL_CHOICES = [
 ]
 DEFAULT_MODEL = MODEL_CHOICES[0]
 
-# Migrates values saved before the dropdown stored the provider's own model id.
+# Migrates saved display labels, catalog keys, and ids of models the provider has shut down.
 LEGACY_MODEL_VALUES = {
     "Allam 2 7B": "openai/gpt-oss-20b",
     "DeepSeek R1 Distill Llama 70B": "openai/gpt-oss-120b",
