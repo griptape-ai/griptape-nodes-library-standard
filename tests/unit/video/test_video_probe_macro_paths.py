@@ -18,7 +18,7 @@ from griptape_nodes.retained_mode.events.os_events import FileIOFailureReason
 from griptape_nodes_library.video import ltx_video_retake as retake_module
 from griptape_nodes_library.video import ltx_video_to_video_hdr as hdr_module
 from griptape_nodes_library.video import ltx_video_upscale as upscale_module
-from griptape_nodes_library.video import topaz_video_upscale as topaz_module
+from griptape_nodes_library.video import topaz_video_base as topaz_module
 from griptape_nodes_library.video.ltx_video_retake import LTXVideoRetake
 from griptape_nodes_library.video.ltx_video_to_video_hdr import LTXVideoToVideoHDR
 from griptape_nodes_library.video.ltx_video_upscale import LTXVideoUpscale, VideoProbe

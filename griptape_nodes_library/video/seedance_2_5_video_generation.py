@@ -31,6 +31,7 @@ from griptape_nodes_library.assets import (
     is_provider_asset_reference,
 )
 from griptape_nodes_library.proxy import ArtifactKind, griptape_proxy_node
+from griptape_nodes_library.utils.option_utils import restrict_option_choices
 from griptape_nodes_library.video.seedance_common import (
     AUTO_REGISTER_PARAMETER,
     AUTO_REGISTER_TOOLTIP,
@@ -45,6 +46,7 @@ __all__ = ["Seedance25VideoGeneration"]
 
 SEEDANCE_2_5_MODEL_ID = "dreamina-seedance-2-5-260628"
 SEEDANCE_2_5_FLASH_MODEL_ID = "dreamina-seedance-2-5-flash-261115"
+SEEDANCE_2_6_MODEL_ID = "dreamina-seedance-2-6-261215"
 
 # Reference asset limits per model, per the BytePlus docs. Each kind has its own cap and the combined
 # count across all three kinds is capped separately. The list inputs are sized to the Seedance 2.5
@@ -61,6 +63,10 @@ FLASH_MAX_REFERENCE_AUDIO = 5
 # their sum. If BytePlus publishes a different total, change it here and the sum test will flag it.
 FLASH_MAX_TOTAL_REFERENCE_ASSETS = 20
 FLASH_RESOLUTION_CHOICES = ("480p", "720p")
+
+# Seedance 2.6 has no 480p and no Draft mode; its reference caps are the same as
+# Seedance 2.5's.
+SEEDANCE_2_6_RESOLUTION_CHOICES = ("720p", "1080p", "4k")
 
 MIN_DURATION = 4
 MAX_DURATION = 30
@@ -104,7 +110,7 @@ class GenerationMode(StrEnum):
 
 @dataclass(frozen=True)
 class SeedanceModelCapabilities:
-    """What one Seedance 2.5 series model accepts, per the BytePlus model docs.
+    """What one model this node offers accepts, per the BytePlus model docs.
 
     Args:
         display_name: The model's name in error messages and tooltips.
@@ -146,8 +152,18 @@ SEEDANCE_MODEL_CAPABILITIES: dict[str, SeedanceModelCapabilities] = {
         max_total_references=FLASH_MAX_TOTAL_REFERENCE_ASSETS,
         supports_draft=False,
     ),
+    SEEDANCE_2_6_MODEL_ID: SeedanceModelCapabilities(
+        display_name="Seedance 2.6",
+        resolutions=SEEDANCE_2_6_RESOLUTION_CHOICES,
+        max_reference_images=MAX_REFERENCE_IMAGES,
+        max_reference_videos=MAX_REFERENCE_VIDEOS,
+        max_reference_audio=MAX_REFERENCE_AUDIO,
+        max_total_references=MAX_TOTAL_REFERENCE_ASSETS,
+        supports_draft=False,
+    ),
 }
 FLASH_CAPABILITIES = SEEDANCE_MODEL_CAPABILITIES[SEEDANCE_2_5_FLASH_MODEL_ID]
+SEEDANCE_2_6_CAPABILITIES = SEEDANCE_MODEL_CAPABILITIES[SEEDANCE_2_6_MODEL_ID]
 
 
 def _get_model_capabilities(model_id: str) -> SeedanceModelCapabilities:
@@ -312,11 +328,15 @@ def _get_task_constraints(task: str) -> TaskConstraints:
     return TASK_CONSTRAINTS[SeedanceTask.TEXT_TO_VIDEO]
 
 
+# The class name is not accurate: this node serves every model in SEEDANCE_MODEL_CAPABILITIES, not
+# only Seedance 2.5. Do not rename the class, because saved workflows look the node up by it.
 class Seedance25VideoGeneration(SeedanceProxyNode):
-    """Generate a video using Dreamina Seedance 2.5 or 2.5 Flash via the Griptape Cloud model proxy.
+    """Generate a video using Dreamina Seedance 2.5, 2.5 Flash, or 2.6 via the Griptape Cloud model proxy.
 
-    Flash is the faster, cheaper model. It supports 480p and 720p only, takes fewer references
-    (10 images, 5 videos, 5 audio clips), and has no Draft or Final mode.
+    Seedance 2.6 has no Draft or Final mode and drops 480p, but otherwise matches Seedance 2.5's
+    resolutions, task types, and reference limits; Seedance 2.5 stays the default. Flash is the
+    faster, cheaper model. It supports 480p and 720p only, takes fewer references (10 images, 5
+    videos, 5 audio clips), and has no Draft or Final mode either.
 
     Seedance 2.5 classifies each request into one of five task types from the media roles and the
     prompt's intent, and locks `ratio`/`duration` per task. The `task` parameter makes that choice
@@ -334,12 +354,12 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
     - Video Extension: extend a reference video (ratio locked to adaptive)
 
     Inputs:
-        - model_id (str): Seedance 2.5 or Seedance 2.5 Flash (default: Seedance 2.5)
+        - model_id (str): Seedance 2.5, Seedance 2.5 Flash, or Seedance 2.6 (default: Seedance 2.5)
         - prompt (str): Text prompt for the video
-        - task (str): One of the five Seedance 2.5 task types (default: Text to Video)
-        - mode (str): Normal, Draft, or Final (default: Normal; Normal only for Flash)
+        - task (str): One of the five Seedance task types (default: Text to Video)
+        - mode (str): Normal, Draft, or Final (default: Normal; Normal only for 2.6 and Flash)
         - draft_task_id (str): Completed provider Draft task ID, required in Final mode
-        - resolution (str): Output resolution (default: 720p, options: 480p, 720p, 1080p, 4k; Flash: 480p, 720p)
+        - resolution (str): Output resolution (default: 720p, options: 480p, 720p, 1080p, 4k; Flash: 480p, 720p; 2.6: 720p, 1080p, 4k)
         - final_resolution (str): Final mode output resolution (default: 1080p, options: 1080p, 4k)
         - ratio (str): Output aspect ratio (default: adaptive)
         - duration (int): Video duration in seconds (4-30, or -1 to let the model choose)
@@ -373,13 +393,15 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         # outcome no Final can use. A result that merely failed to save can still be refreshed.
         self._draft_result_lacked_task_id = False
         self.category = "API Nodes"
-        self.description = "Generate video via Seedance 2.5 through Griptape Cloud model proxy"
+        self.description = "Generate video via Seedance 2.5 or 2.6 through Griptape Cloud model proxy"
 
         model_id_param = ParameterString(
             name="model_id",
             default_value=SEEDANCE_2_5_MODEL_ID,
             tooltip=(
-                f"Model to use. {FLASH_CAPABILITIES.display_name} is faster and cheaper, supports "
+                f"Model to use. {SEEDANCE_2_6_CAPABILITIES.display_name} supports "
+                f"{_join_choices(SEEDANCE_2_6_CAPABILITIES.resolutions)} only and has no Draft or Final mode. "
+                f"{FLASH_CAPABILITIES.display_name} is faster and cheaper, supports "
                 f"{_join_choices(FLASH_CAPABILITIES.resolutions)} only, takes fewer references, and has no "
                 "Draft or Final mode."
             ),
@@ -404,7 +426,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                     "Normal generates a video in one step. Draft generates a 480p preview. "
                     "Final generates a 1080p or 4k video from a completed Draft task ID using the same "
                     "organisation and compatible credentials. Each step is billed separately; Draft IDs expire after 14 days. "
-                    f"{FLASH_CAPABILITIES.display_name} supports Normal only."
+                    f"{SEEDANCE_2_6_CAPABILITIES.display_name} and {FLASH_CAPABILITIES.display_name} support Normal only."
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 ui_options={"display_name": "Mode"},
@@ -427,7 +449,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                 name="task",
                 default_value=SeedanceTask.TEXT_TO_VIDEO,
                 tooltip=(
-                    "Which Seedance 2.5 task to run. The provider infers this from the media roles and the "
+                    "Which Seedance task to run. The provider infers this from the media roles and the "
                     "prompt, and locks aspect ratio and duration per task, so choosing it here keeps the "
                     "settings and inputs consistent with what the provider accepts."
                 ),
@@ -530,7 +552,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                 tooltip=(
                     f"Optional reference audio (up to {MAX_REFERENCE_AUDIO} clips, or "
                     f"{FLASH_CAPABILITIES.max_reference_audio} for Flash; "
-                    "2-30s each and no more than 30s combined). URLs, asset:// IDs, or base64/data URIs are supported. Seedance 2.5 accepts "
+                    "2-30s each and no more than 30s combined). URLs, asset:// IDs, or base64/data URIs are supported. Seedance accepts "
                     "audio without any image or video."
                 ),
                 allowed_modes={ParameterMode.INPUT},
@@ -546,7 +568,9 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                 name="resolution",
                 default_value=DEFAULT_RESOLUTION,
                 tooltip=(
-                    f"Output resolution: {_join_choices(tuple(RESOLUTION_CHOICES))}. {FLASH_CAPABILITIES.display_name} "
+                    f"Output resolution: {_join_choices(tuple(RESOLUTION_CHOICES))}. "
+                    f"{SEEDANCE_2_6_CAPABILITIES.display_name} supports "
+                    f"{_join_choices(SEEDANCE_2_6_CAPABILITIES.resolutions)} only; {FLASH_CAPABILITIES.display_name} "
                     f"supports {_join_choices(FLASH_CAPABILITIES.resolutions)} only. {HEVC_TOOLTIP_NOTE}"
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
@@ -785,8 +809,8 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         mode_choices = (
             [mode.value for mode in GenerationMode] if capabilities.supports_draft else [GenerationMode.NORMAL.value]
         )
-        self._update_option_choices_for_task("mode", mode_choices, fallback=GenerationMode.NORMAL)
-        self._update_option_choices_for_task("resolution", list(capabilities.resolutions), fallback=DEFAULT_RESOLUTION)
+        restrict_option_choices(self, "mode", mode_choices, fallback=GenerationMode.NORMAL)
+        restrict_option_choices(self, "resolution", list(capabilities.resolutions), fallback=DEFAULT_RESOLUTION)
 
         mode = self.get_parameter_value("mode") or GenerationMode.NORMAL
         is_final = mode == GenerationMode.FINAL
@@ -821,42 +845,13 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
             self.hide_parameter_by_name(list(REFERENCE_PARAMETERS))
 
         if not is_final:
-            self._update_option_choices_for_task("ratio", list(constraints.ratio_choices), fallback="adaptive")
-            self._update_option_choices_for_task(
-                "duration", list(constraints.duration_choices), fallback=SMART_DURATION
-            )
+            restrict_option_choices(self, "ratio", list(constraints.ratio_choices), fallback="adaptive")
+            restrict_option_choices(self, "duration", list(constraints.duration_choices), fallback=SMART_DURATION)
 
         if self.get_parameter_value("return_last_frame"):
             self.show_parameter_by_name(["last_frame_url", "last_frame_file"])
         else:
             self.hide_parameter_by_name(["last_frame_url", "last_frame_file"])
-
-    def _update_option_choices_for_task(self, parameter_name: str, choices: list[Any], *, fallback: Any) -> None:
-        """Narrow a parameter's Options to the accepted values, coercing an invalid current value."""
-        parameter = self.get_parameter_by_name(parameter_name)
-        if parameter is None:
-            return
-
-        options_traits = parameter.find_elements_by_type(Options)
-        if not options_traits:
-            return
-        options_traits[0].choices = choices
-        # A saved workflow replays ui_options into the parameter's stored dict on load, where
-        # "simple_dropdown" shadows the trait's choices. Writing the key through ui_options keeps
-        # the stored copy in sync (and notifies the UI); updating the trait alone leaves the
-        # dropdown stuck at the save-time choices after a reload.
-        parameter.update_ui_options_key("simple_dropdown", choices)
-
-        current_value = self.get_parameter_value(parameter_name)
-        if current_value not in choices:
-            logger.warning(
-                "%s: %r is not available with the current settings, so %s was reset to %r.",
-                self.name,
-                current_value,
-                parameter_name,
-                fallback,
-            )
-            self.set_parameter_value(parameter_name, fallback)
 
     async def _submit_generation(
         self, payload: dict[str, Any], headers: dict[str, str], api_model_id: str
@@ -1148,7 +1143,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
                 )
             else:
                 msg = (
-                    f"Seedance 2.5 supports duration between {MIN_DURATION}-{MAX_DURATION} seconds "
+                    f"Seedance supports duration between {MIN_DURATION}-{MAX_DURATION} seconds "
                     f"or {SMART_DURATION} to let the model choose, got {duration}."
                 )
             raise ValueError(msg)
@@ -1182,7 +1177,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         return SUPPORTS_PRIVATE_ASSETS
 
     async def _build_payload(self) -> dict[str, Any]:
-        """Build the request payload for the Seedance 2.5 API."""
+        """Build the request payload for the Seedance API."""
         params = self._get_parameters()
         self._validate_parameters(params)
         if params["mode"] == GenerationMode.FINAL:
@@ -1328,7 +1323,7 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         if not coerced_url:
             msg = (
                 f"{label} only supports public URLs, uploaded asset URLs, or asset:// IDs. "
-                "Seedance 2.5 does not accept video base64."
+                "Seedance does not accept video base64."
             )
             raise ValueError(msg)
         return coerced_url

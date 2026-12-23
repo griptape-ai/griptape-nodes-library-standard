@@ -10,7 +10,7 @@ ModelArk account when it runs, and reuses that asset until its media or settings
 node browses what already exists in your own ModelArk account -- including
 assets created in the ModelArk console -- and outputs a reference to one of them, ready to connect
 to [Seedance 2.0 Video Generation](Seedance20VideoGeneration.md) or
-[Seedance 2.5 Video Generation](Seedance25VideoGeneration.md). It never registers a new asset.
+[Seedance 2.5 and 2.6 Video Generation](Seedance25VideoGeneration.md). It never registers a new asset.
 
 ## What it needs
 

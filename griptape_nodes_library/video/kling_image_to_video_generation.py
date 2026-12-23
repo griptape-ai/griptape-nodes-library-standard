@@ -106,6 +106,12 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
     # Model capability definitions
     # modes: [] means no mode selection (model has a single fixed quality tier)
     MODEL_CAPABILITIES: ClassVar[dict[str, Any]] = {
+        kling_4.KLING_4_5: {
+            "modes": [],
+            "durations": kling_4.KLING_4_CAPABILITIES[kling_4.KLING_4_5].durations,
+            "supports_sound": False,
+            "supports_tail_frame": True,
+        },
         kling_4.KLING_4_0: {
             "modes": [],
             "durations": kling_4.KLING_4_CAPABILITIES[kling_4.KLING_4_0].durations,
@@ -157,6 +163,7 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
             node=self,
             parameter=model_name_param,
             model_choices=[
+                kling_4.KLING_4_5,
                 kling_4.KLING_4_0,
                 kling_4.KLING_4_0_FLASH,
                 "kling-v3",
@@ -267,7 +274,7 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
             ParameterImage(
                 name="image_tail",
                 default_value=None,
-                tooltip="End frame image (optional). Requires pro mode. See model capabilities for per-model support.",
+                tooltip="End frame image (optional). Kling v3 and earlier require pro mode. See model capabilities for per-model support.",
                 allowed_modes={ParameterMode.INPUT},
                 hide_property=True,
                 ui_options={"display_name": "End Frame"},
@@ -332,9 +339,18 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
             ParameterString(
                 name="resolution",
                 default_value=kling_4.RESOLUTION_1080P,
-                tooltip="Output resolution (Kling 4.0 models). Kling 4.0 Flash is 720p only.",
+                tooltip="Output resolution (Kling 4.0 and 4.5). Kling 4.0 Flash is 720p only. 480p on Kling 4.5 is a cheaper render.",
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
-                traits={Options(choices=[kling_4.RESOLUTION_720P, kling_4.RESOLUTION_1080P, kling_4.RESOLUTION_4K])},
+                traits={
+                    Options(
+                        choices=[
+                            kling_4.RESOLUTION_480P,
+                            kling_4.RESOLUTION_720P,
+                            kling_4.RESOLUTION_1080P,
+                            kling_4.RESOLUTION_4K,
+                        ]
+                    )
+                },
                 ui_options={"hide": True},
             )
 
@@ -508,7 +524,7 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
             self.hide_parameter_by_name("middle_frames")
 
     def _apply_kling_4_visibility(self, model_id: str) -> None:
-        """Kling 4.0 takes keyframes and a resolution; it has no mode, cfg scale, masks or negative prompt.
+        """Kling 4 models take frames and a resolution; they have no mode, cfg scale, masks or negative prompt.
 
         A keyframe input the selected model can't use stays visible while it holds a
         value, so the validation error that blocks the run points at something the
@@ -518,11 +534,11 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
         self.hide_parameter_by_name(["mode", "cfg_scale", "negative_prompt", "sound", "static_mask", "dynamic_masks"])
         self._hide_multi_shot_inputs()
         self.show_parameter_by_name(["prompt", "duration"])
-        for name, populated in (
-            ("image_tail", bool(self.get_parameter_value("image_tail"))),
-            ("middle_frames", bool(self._middle_frame_inputs())),
+        for name, supported, populated in (
+            ("image_tail", capabilities.supports_end_frame, bool(self.get_parameter_value("image_tail"))),
+            ("middle_frames", capabilities.supports_middle_frames, bool(self._middle_frame_inputs())),
         ):
-            if capabilities.supports_keyframes or populated:
+            if supported or populated:
                 self.show_parameter_by_name(name)
             else:
                 self.hide_parameter_by_name(name)
@@ -770,10 +786,10 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
         """Keyframes in playback order, ids frame_1..frame_n so the prompt can reference them."""
         capabilities = kling_4.KLING_4_CAPABILITIES[model_id]
         frame_inputs: list[tuple[str, str, Any]] = [("first_frame", "Start Frame", self.get_parameter_value("image"))]
-        if capabilities.supports_keyframes:
+        if capabilities.supports_middle_frames:
             frame_inputs += [("middle_frame", "Middle Frames", frame) for frame in self._middle_frame_inputs()]
-            if self.get_parameter_value("image_tail"):
-                frame_inputs.append(("last_frame", "End Frame", self.get_parameter_value("image_tail")))
+        if capabilities.supports_end_frame and self.get_parameter_value("image_tail"):
+            frame_inputs.append(("last_frame", "End Frame", self.get_parameter_value("image_tail")))
 
         contents: list[dict[str, Any]] = [
             {"type": "prompt", "text": (self.get_parameter_value("prompt") or "").strip()}
@@ -987,7 +1003,7 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
     async def _parse_result(self, result_json: dict[str, Any], generation_id: str) -> None:
         """Save the hosted video and record Kling's own id for it.
 
-        Kling 4.0 reports the id in `data[].outputs[]`; v1-v3 in `data.task_result.videos[]`.
+        Kling 4 models report the id in `data[].outputs[]`; v1-v3 in `data.task_result.videos[]`.
         """
         video_id = kling_4.kling_video_id(result_json)
         if video_id:
@@ -1020,15 +1036,21 @@ class KlingImageToVideoGeneration(GriptapeProxyNode):
             exceptions.append(ValueError(f"{model_id} needs a start frame. Connect an image to 'Start Frame'."))
 
         middle_frames = self._middle_frame_inputs()
-        if not capabilities.supports_keyframes and (middle_frames or self.get_parameter_value("image_tail")):
+        if not capabilities.supports_end_frame and (middle_frames or self.get_parameter_value("image_tail")):
             exceptions.append(
                 ValueError(
                     f"{model_id} supports a start frame only. Clear 'End Frame' and 'Middle Frames', "
                     "or select Kling 4.0 to use them."
                 )
             )
+        elif middle_frames and not capabilities.supports_middle_frames:
+            exceptions.append(
+                ValueError(
+                    f"{model_id} does not take middle frames. Clear 'Middle Frames', or select Kling 4.0 to use them."
+                )
+            )
         frame_count = 1 + len(middle_frames) + (1 if self.get_parameter_value("image_tail") else 0)
-        if frame_count > kling_4.MAX_IMAGES:
+        if capabilities.supports_middle_frames and frame_count > kling_4.MAX_IMAGES:
             exceptions.append(
                 ValueError(f"Kling 4.0 accepts up to {kling_4.MAX_IMAGES} keyframes in total (got {frame_count}).")
             )

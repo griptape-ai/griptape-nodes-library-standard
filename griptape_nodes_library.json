@@ -533,6 +533,12 @@
                 "provider_model_id": "dreamina-seedance-2-5-flash-261115",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               },
+              "gtc_seedance_2_6": {
+                "display_name": "Seedance 2.6",
+                "family": "Seedance",
+                "provider_model_id": "dreamina-seedance-2-6-261215",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
               "gtc_omnihuman_1_0": {
                 "display_name": "OmniHuman 1.0",
                 "family": "OmniHuman",
@@ -764,6 +770,18 @@
                 "provider_model_id": "wan2.6-r2v",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               },
+              "gtc_happywan": {
+                "display_name": "HappyWan",
+                "family": "Wan",
+                "provider_model_id": "happywan",
+                "key_support": "REQUIRES_GRIPTAPE_KEY"
+              },
+              "gtc_happywan_prime": {
+                "display_name": "HappyWan Prime",
+                "family": "Wan",
+                "provider_model_id": "happywan-prime",
+                "key_support": "REQUIRES_GRIPTAPE_KEY"
+              },
               "gtc_wan_2_6_t2v": {
                 "display_name": "Wan 2.6 T2V",
                 "family": "Wan",
@@ -865,6 +883,24 @@
                 "provider_model_id": "topaz-video-slp-2.6",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               },
+              "gtc_topaz_video_sl_2_7": {
+                "display_name": "Topaz Starlight 2.7",
+                "family": "Topaz",
+                "provider_model_id": "topaz-video-sl-2.7",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_topaz_video_hyp_3": {
+                "display_name": "Topaz Hyperion 3 HDR",
+                "family": "Topaz",
+                "provider_model_id": "topaz-video-hyp-3",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_topaz_video_hbd_1": {
+                "display_name": "Topaz Hyperion 3 Bit-Depth",
+                "family": "Topaz",
+                "provider_model_id": "topaz-video-hbd-1",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
               "gtc_topaz_video_ast_2": {
                 "display_name": "Topaz Astra 2",
                 "family": "Topaz",
@@ -939,6 +975,12 @@
           "kling": {
             "display_name": "Kling AI",
             "models": {
+              "gtc_kling_4_5": {
+                "display_name": "Kling 4.5 Preview",
+                "family": "Kling",
+                "provider_model_id": "kling-4.5",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
               "gtc_kling_4_0": {
                 "display_name": "Kling 4.0",
                 "family": "Kling",
@@ -1097,6 +1139,24 @@
                 "display_name": "Hailuo 2.3 Fast",
                 "family": "Hailuo",
                 "provider_model_id": "MiniMax-Hailuo-2.3-Fast",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_minimax_h3": {
+                "display_name": "MiniMax H3",
+                "family": "MiniMax H3",
+                "provider_model_id": "MiniMax-H3",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_minimax_h3_highspeed": {
+                "display_name": "MiniMax H3 Highspeed",
+                "family": "MiniMax H3",
+                "provider_model_id": "MiniMax-H3-Highspeed",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_minimax_h3_lite": {
+                "display_name": "MiniMax H3 Lite",
+                "family": "MiniMax H3",
+                "provider_model_id": "MiniMax-H3-Lite",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               }
             }
@@ -2709,7 +2769,7 @@
         "icon": "Sparkles",
         "group": "create",
         "deprecation": {
-          "deprecation_message": "BytePlus no longer serves Seedance 1.0 Pro, 1.0 Pro Fast or 1.5 Pro through Griptape Cloud. Use Seedance 2.0 Video Generation or Seedance 2.5 Video Generation instead."
+          "deprecation_message": "BytePlus no longer serves Seedance 1.0 Pro, 1.0 Pro Fast or 1.5 Pro through Griptape Cloud. Use Seedance 2.0 Video Generation or Seedance 2.5 and 2.6 Video Generation instead."
         },
         "tags": [
           "video",
@@ -2763,8 +2823,8 @@
       "file_path": "griptape_nodes_library/video/seedance_2_5_video_generation.py",
       "metadata": {
         "category": "video",
-        "description": "Generate a video using Seedance 2.5 or 2.5 Flash with multimodal references, editing, and extension via Griptape Cloud model proxy.",
-        "display_name": "Seedance 2.5 Video Generation",
+        "description": "Generate a video using Seedance 2.6, 2.5, or 2.5 Flash with multimodal references, editing, and extension via Griptape Cloud model proxy.",
+        "display_name": "Seedance 2.5 and 2.6 Video Generation",
         "icon": "Sparkles",
         "group": "create",
         "tags": [
@@ -2779,7 +2839,8 @@
             "type": "model_usage",
             "model_ids": [
               "gtc_seedance_2_5",
-              "gtc_seedance_2_5_flash"
+              "gtc_seedance_2_5_flash",
+              "gtc_seedance_2_6"
             ]
           }
         ]
@@ -2990,6 +3051,34 @@
       }
     },
     {
+      "class_name": "MinimaxH3VideoGeneration",
+      "file_path": "griptape_nodes_library/video/minimax_h3_video_generation.py",
+      "metadata": {
+        "category": "video",
+        "description": "Generate a video from text, first and last frames, or references using the MiniMax H3 models via Griptape Cloud model proxy.",
+        "display_name": "MiniMax H3 Video Generation",
+        "icon": "Sparkles",
+        "group": "create",
+        "tags": [
+          "video",
+          "generation",
+          "ai",
+          "api",
+          "minimax"
+        ],
+        "declarations": [
+          {
+            "type": "model_usage",
+            "model_ids": [
+              "gtc_minimax_h3",
+              "gtc_minimax_h3_highspeed",
+              "gtc_minimax_h3_lite"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "class_name": "KlingTextToVideoGeneration",
       "file_path": "griptape_nodes_library/video/kling_text_to_video_generation.py",
       "metadata": {
@@ -3009,6 +3098,7 @@
           {
             "type": "model_usage",
             "model_ids": [
+              "gtc_kling_4_5",
               "gtc_kling_4_0",
               "gtc_kling_4_0_flash",
               "gtc_kling_v3",
@@ -3039,6 +3129,7 @@
           {
             "type": "model_usage",
             "model_ids": [
+              "gtc_kling_4_5",
               "gtc_kling_4_0",
               "gtc_kling_4_0_flash",
               "gtc_kling_v3",
@@ -3222,11 +3313,43 @@
       }
     },
     {
+      "class_name": "TopazHyperion",
+      "file_path": "griptape_nodes_library/video/topaz_hyperion.py",
+      "metadata": {
+        "category": "video",
+        "description": "Convert an SDR video to HDR, or raise its bit depth to 10-bit or 12-bit, using Topaz Hyperion 3 via the Griptape model proxy.",
+        "display_name": "Topaz Hyperion",
+        "icon": "Sparkles",
+        "group": "edit",
+        "tags": [
+          "video",
+          "hdr",
+          "sdr to hdr",
+          "bit depth",
+          "10-bit",
+          "prores",
+          "ai",
+          "api",
+          "topaz",
+          "hyperion"
+        ],
+        "declarations": [
+          {
+            "type": "model_usage",
+            "model_ids": [
+              "gtc_topaz_video_hyp_3",
+              "gtc_topaz_video_hbd_1"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "class_name": "TopazVideoUpscale",
       "file_path": "griptape_nodes_library/video/topaz_video_upscale.py",
       "metadata": {
         "category": "video",
-        "description": "Upscale a video using Topaz Starlight Precise or Astra 2 generative upscaling via the Griptape model proxy.",
+        "description": "Upscale a video using Topaz Starlight or Astra 2 generative upscaling via the Griptape model proxy.",
         "display_name": "Topaz Video Upscale",
         "icon": "Sparkles",
         "group": "edit",
@@ -3245,6 +3368,7 @@
           {
             "type": "model_usage",
             "model_ids": [
+              "gtc_topaz_video_sl_2_7",
               "gtc_topaz_video_slp_2_5",
               "gtc_topaz_video_slp_2_6",
               "gtc_topaz_video_ast_2"
@@ -3672,6 +3796,33 @@
             "type": "model_usage",
             "model_ids": [
               "gtc_wan_2_6_r2v"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "class_name": "HappyWanVideoGeneration",
+      "file_path": "griptape_nodes_library/video/happywan_video_generation.py",
+      "metadata": {
+        "category": "video",
+        "description": "Generate video via HappyWan through Griptape Cloud model proxy",
+        "display_name": "HappyWan Video Generation",
+        "icon": "Sparkles",
+        "group": "create",
+        "tags": [
+          "video",
+          "generation",
+          "ai",
+          "api",
+          "happywan"
+        ],
+        "declarations": [
+          {
+            "type": "model_usage",
+            "model_ids": [
+              "gtc_happywan",
+              "gtc_happywan_prime"
             ]
           }
         ]

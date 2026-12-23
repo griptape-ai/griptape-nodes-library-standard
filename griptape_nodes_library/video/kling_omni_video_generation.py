@@ -604,11 +604,11 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
             self.hide_parameter_by_name([f"shot_{shot_index}_prompt", f"shot_{shot_index}_duration"])
         self.show_parameter_by_name(["prompt", "resolution", "audio"])
         self._update_advanced_reference_visibility(voices_supported=capabilities.supports_voices)
-        for name, populated in (
-            ("end_frame_image", bool(self.get_parameter_value("end_frame_image"))),
-            ("middle_frames", bool(self._middle_frame_inputs())),
+        for name, supported, populated in (
+            ("end_frame_image", capabilities.supports_end_frame, bool(self.get_parameter_value("end_frame_image"))),
+            ("middle_frames", capabilities.supports_middle_frames, bool(self._middle_frame_inputs())),
         ):
-            if capabilities.supports_keyframes or populated:
+            if supported or populated:
                 self.show_parameter_by_name(name)
             else:
                 self.hide_parameter_by_name(name)
@@ -908,12 +908,12 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
             image = await kling_4.prepare_image(reference_image, label="reference images", node_name=self.name)
             contents.append(kling_4.image_item("refer_image", image, f"image_{index}"))
 
-        if capabilities.supports_keyframes:
+        if capabilities.supports_middle_frames:
             for index, middle_frame in enumerate(self._middle_frame_inputs(), start=1):
                 image = await kling_4.prepare_image(middle_frame, label="middle frames", node_name=self.name)
                 contents.append(kling_4.image_item("middle_frame", image, f"middle_frame_{index}"))
 
-        if capabilities.supports_keyframes and self.get_parameter_value("end_frame_image"):
+        if capabilities.supports_end_frame and self.get_parameter_value("end_frame_image"):
             last_frame = await kling_4.prepare_image(
                 self.get_parameter_value("end_frame_image"), label="end frame", node_name=self.name
             )
@@ -970,11 +970,11 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
 
         has_end_frame = bool(self.get_parameter_value("end_frame_image"))
         middle_frame_count = len(self._middle_frame_inputs())
-        if has_end_frame and not capabilities.supports_keyframes:
+        if has_end_frame and not capabilities.supports_end_frame:
             exceptions.append(
                 ValueError(f"{model_id} does not take an end frame. Clear 'end frame', or select Kling 4.0 to use it.")
             )
-        if middle_frame_count and not capabilities.supports_keyframes:
+        if middle_frame_count and not capabilities.supports_middle_frames:
             exceptions.append(
                 ValueError(
                     f"{model_id} does not take middle frames. Clear 'middle frames', or select Kling 4.0 to use them."
@@ -983,7 +983,8 @@ class KlingOmniVideoGeneration(GriptapeProxyNode):
         image_count = (
             len(self._reference_image_inputs())
             + (1 if self.get_parameter_value("first_frame_image") else 0)
-            + ((int(has_end_frame) + middle_frame_count) if capabilities.supports_keyframes else 0)
+            + (int(has_end_frame) if capabilities.supports_end_frame else 0)
+            + (middle_frame_count if capabilities.supports_middle_frames else 0)
         )
         if image_count > kling_4.MAX_IMAGES:
             exceptions.append(ValueError(f"Kling 4.0 accepts up to {kling_4.MAX_IMAGES} images (got {image_count})."))

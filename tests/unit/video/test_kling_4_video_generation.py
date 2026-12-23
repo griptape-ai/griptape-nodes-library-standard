@@ -227,10 +227,10 @@ def test_omni_switching_to_v3_restores_legacy_controls() -> None:
 
 
 def test_prompt_length_follows_mixed_language_rule() -> None:
-    assert kling_4.prompt_length_error("a" * 26_000) is None
-    assert kling_4.prompt_length_error("a" * 26_001) is not None
-    assert kling_4.prompt_length_error("字" * 11_000) is None
-    assert kling_4.prompt_length_error("a" * 13_000 + "字" * 5_501) is not None
+    assert kling_4.prompt_length_error("kling-4.0", "a" * 26_000) is None
+    assert kling_4.prompt_length_error("kling-4.0", "a" * 26_001) is not None
+    assert kling_4.prompt_length_error("kling-4.0", "字" * 11_000) is None
+    assert kling_4.prompt_length_error("kling-4.0", "a" * 13_000 + "字" * 5_501) is not None
 
 
 def test_video_id_is_read_from_both_response_shapes() -> None:

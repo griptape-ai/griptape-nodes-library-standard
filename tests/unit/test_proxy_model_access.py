@@ -82,6 +82,7 @@ NODE_MODEL_CASES: list[tuple[str, str, str, str]] = [
     ("WanImageToVideoGeneration", "gtc_wan_2_5_i2v_preview", "wan2.5-i2v-preview", "model"),
     ("WanAnimateGeneration", "gtc_wan_2_2_animate_move", "wan2.2-animate-move", "model"),
     ("WanReferenceToVideoGeneration", "gtc_wan_2_6_r2v", "wan2.6-r2v", "model"),  # only declared model
+    ("HappyWanVideoGeneration", "gtc_happywan_prime", "happywan-prime", "model"),
     ("FluxImageGeneration", "gtc_flux_kontext_pro", "flux-kontext-pro", "model"),  # only declared model
     ("QwenImageGeneration", "gtc_qwen_image_3_0", "qwen-image-3.0", "model"),  # only declared model
     ("QwenImageEdit", "gtc_qwen_image_3_0", "qwen-image-3.0", "model"),  # only declared model
@@ -100,9 +101,11 @@ NODE_MODEL_CASES: list[tuple[str, str, str, str]] = [
     ("SeedanceVideoGeneration", "gtc_seedance_1_0_pro_fast", "seedance-1-0-pro-fast-251015", "model_id"),
     ("Seedance20VideoGeneration", "gtc_seedance_2_0_fast", "dreamina-seedance-2-0-fast-260128", "model_id"),
     ("Seedance25VideoGeneration", "gtc_seedance_2_5_flash", "dreamina-seedance-2-5-flash-261115", "model_id"),
+    ("Seedance25VideoGeneration", "gtc_seedance_2_6", "dreamina-seedance-2-6-261215", "model_id"),
     ("GrokVideoGeneration", "gtc_grok_imagine_video", "grok-imagine-video", "model"),  # only declared model
     ("GrokVideoEdit", "gtc_grok_imagine_video", "grok-imagine-video", "model"),  # only declared model
     ("MinimaxHailuoVideoGeneration", "gtc_minimax_hailuo_2_3_fast", "MiniMax-Hailuo-2.3-Fast", "model_id"),
+    ("MinimaxH3VideoGeneration", "gtc_minimax_h3_lite", "MiniMax-H3-Lite", "model"),
     ("KlingTextToVideoGeneration", "gtc_kling_v2_6", "kling-v2-6", "model_name"),
     ("KlingImageToVideoGeneration", "gtc_kling_v2_6", "kling-v2-6", "model_name"),
     ("KlingOmniVideoGeneration", "gtc_kling_video_o1_omni", "kling-video-o1", "model_name"),
@@ -113,6 +116,7 @@ NODE_MODEL_CASES: list[tuple[str, str, str, str]] = [
     ("LTXVideoExtend", "gtc_ltx_2_pro", "ltx-2-pro", "model"),
     ("LTXVideoRetake", "gtc_ltx_2_3_pro", "ltx-2-3-pro", "model"),  # only declared model
     ("LTXVideoToVideoHDR", "gtc_ltx_2_3_pro", "ltx-2-3-pro", "model"),
+    ("TopazHyperion", "gtc_topaz_video_hbd_1", "topaz-video-hbd-1", "model"),
 ]
 
 
@@ -288,6 +292,20 @@ def test_legacy_dropdown_value_migrates_and_resolves_denial_at_runtime(
 
     node.set_parameter_value("model", "Seedream 4.5")
     assert node._model_access.selection_denial() is None
+
+
+def test_topaz_hyperion_shows_bit_depth_controls_when_hdr_is_denied(
+    authorization_hook: Callable[[AuthorizationHook], None],
+) -> None:
+    """A denied default moves a new node to Bit-Depth, whose controls must then be visible."""
+    authorization_hook(_deny_hook(CheckpointAction.OFFER_MODEL, "gtc_topaz_video_hyp_3"))
+
+    node = _create_node("TopazHyperion")
+
+    assert node.get_parameter_value("model") == "topaz-video-hbd-1"
+    quant_strength = node.get_parameter_by_name("quant_strength")
+    assert quant_strength is not None
+    assert quant_strength.ui_options.get("hide") is not True
 
 
 def test_topaz_image_enhance_operation_has_no_model_access() -> None:
