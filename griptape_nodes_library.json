@@ -728,6 +728,18 @@
                 "provider_model_id": "wan2.6-r2v",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               },
+              "gtc_happywan": {
+                "display_name": "HappyWan",
+                "family": "Wan",
+                "provider_model_id": "happywan",
+                "key_support": "REQUIRES_GRIPTAPE_KEY"
+              },
+              "gtc_happywan_prime": {
+                "display_name": "HappyWan Prime",
+                "family": "Wan",
+                "provider_model_id": "happywan-prime",
+                "key_support": "REQUIRES_GRIPTAPE_KEY"
+              },
               "gtc_wan_2_6_t2v": {
                 "display_name": "Wan 2.6 T2V",
                 "family": "Wan",
@@ -3736,6 +3748,33 @@
             "type": "model_usage",
             "model_ids": [
               "gtc_wan_2_6_r2v"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "class_name": "HappyWanVideoGeneration",
+      "file_path": "griptape_nodes_library/video/happywan_video_generation.py",
+      "metadata": {
+        "category": "video",
+        "description": "Generate video via HappyWan through Griptape Cloud model proxy",
+        "display_name": "HappyWan Video Generation",
+        "icon": "Sparkles",
+        "group": "create",
+        "tags": [
+          "video",
+          "generation",
+          "ai",
+          "api",
+          "happywan"
+        ],
+        "declarations": [
+          {
+            "type": "model_usage",
+            "model_ids": [
+              "gtc_happywan",
+              "gtc_happywan_prime"
             ]
           }
         ]

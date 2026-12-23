@@ -82,6 +82,7 @@ NODE_MODEL_CASES: list[tuple[str, str, str, str]] = [
     ("WanImageToVideoGeneration", "gtc_wan_2_5_i2v_preview", "wan2.5-i2v-preview", "model"),
     ("WanAnimateGeneration", "gtc_wan_2_2_animate_move", "wan2.2-animate-move", "model"),
     ("WanReferenceToVideoGeneration", "gtc_wan_2_6_r2v", "wan2.6-r2v", "model"),  # only declared model
+    ("HappyWanVideoGeneration", "gtc_happywan_prime", "happywan-prime", "model"),
     ("FluxImageGeneration", "gtc_flux_kontext_pro", "flux-kontext-pro", "model"),  # only declared model
     ("QwenImageGeneration", "gtc_qwen_image_3_0", "qwen-image-3.0", "model"),  # only declared model
     ("QwenImageEdit", "gtc_qwen_image_3_0", "qwen-image-3.0", "model"),  # only declared model
