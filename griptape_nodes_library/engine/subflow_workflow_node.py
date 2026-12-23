@@ -120,6 +120,10 @@ class SubflowWorkflowNode(SuccessFailureNode):
         self.add_parameter(self.workflow_file)
         self.metadata["workflow_node"] = True
 
+        # Must precede the shape parameters: a workflow's shape can include its End Flow's
+        # 'was_successful', which is only dropped as a collision if this node already has its own.
+        self._create_status_parameters()
+
         # Pre-populate dynamic parameters so they exist before connections and
         # set-value commands are applied during deserialization.
         if saved_workflow and saved_workflow in workflow_names:
@@ -127,8 +131,6 @@ class SubflowWorkflowNode(SuccessFailureNode):
             # is a no-op (the node isn't registered yet, so the request would fail).
             self.metadata["workflow_shape_params"] = []
             self._update_workflow_shape_parameters(saved_workflow)
-
-        self._create_status_parameters()
 
     def after_node_deleted(self) -> None:
         # Tear down the transient subflow we imported (if it is still live).
