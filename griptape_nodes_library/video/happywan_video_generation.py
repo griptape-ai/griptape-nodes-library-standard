@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
+from enum import StrEnum
 from functools import partial
 from typing import Any
 
 from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
 from griptape.artifacts.audio_url_artifact import AudioUrlArtifact
+from griptape.artifacts.error_artifact import ErrorArtifact
+from griptape.artifacts.url_artifact import UrlArtifact
 from griptape.artifacts.video_url_artifact import VideoUrlArtifact
 from griptape_nodes.exe_types.core_types import ParameterGroup, ParameterList, ParameterMode
 from griptape_nodes.exe_types.param_components.model_access_component import ModelAccessComponent
@@ -21,7 +23,7 @@ from griptape_nodes.traits.file_format import FileFormat, FileFormatKind
 from griptape_nodes.traits.options import Options
 from griptape_nodes.utils.artifact_normalization import normalize_artifact_input, normalize_artifact_list
 
-from griptape_nodes_library.media import MediaKind, prepare_media_data_uri
+from griptape_nodes_library.media import MediaKind, coerce_media_url_or_data_uri, prepare_media_data_uri
 from griptape_nodes_library.media.public_urls import (
     PublicListItemUrl,
     adelete_uploaded_artifacts,
@@ -29,8 +31,7 @@ from griptape_nodes_library.media.public_urls import (
     public_list_item_helpers,
 )
 from griptape_nodes_library.proxy import ArtifactKind, GriptapeProxyNode
-
-logger = logging.getLogger("griptape_nodes")
+from griptape_nodes_library.utils.option_utils import restrict_option_choices
 
 __all__ = ["HappyWanVideoGeneration"]
 
@@ -76,19 +77,22 @@ REFERENCE_IMAGES_PARAMETER = "reference_images"
 REFERENCE_VIDEOS_PARAMETER = "reference_videos"
 REFERENCE_AUDIO_PARAMETER = "reference_audio"
 REFERENCE_PARAMETERS = (REFERENCE_IMAGES_PARAMETER, REFERENCE_VIDEOS_PARAMETER, REFERENCE_AUDIO_PARAMETER)
+# parameter name -> (media kind, the API's media type), in payload order.
+REFERENCE_MEDIA: dict[str, tuple[MediaKind, str]] = {
+    REFERENCE_IMAGES_PARAMETER: ("image", "reference_image"),
+    REFERENCE_VIDEOS_PARAMETER: ("video", "reference_video"),
+    REFERENCE_AUDIO_PARAMETER: ("audio", "reference_audio"),
+}
 FRAME_PARAMETERS = ("first_frame", "last_frame")
 
-VIDEO_UPLOAD_DISCLAIMER = "The HappyWan service utilizes this URL to access the reference video."
+UPLOAD_DISCLAIMER = "The HappyWan service utilizes this URL to access the reference media."
 
-STATUS_PENDING = "PENDING"
-STATUS_RUNNING = "RUNNING"
-STATUS_SUCCEEDED = "SUCCEEDED"
 STATUS_FAILED = "FAILED"
 STATUS_CANCELED = "CANCELED"
 STATUS_UNKNOWN = "UNKNOWN"
 
 
-class ReferenceTaskType:
+class ReferenceTaskType(StrEnum):
     """The ``reference_task_type`` values the HappyWan API accepts.
 
     ``auto`` infers the task from the media and is the only value the API permits for a text-only
@@ -102,12 +106,7 @@ class ReferenceTaskType:
     EXTEND = "extend"
 
 
-TASK_TYPE_OPTIONS = [
-    ReferenceTaskType.AUTO,
-    ReferenceTaskType.REFERENCE,
-    ReferenceTaskType.EDIT,
-    ReferenceTaskType.EXTEND,
-]
+TASK_TYPE_OPTIONS = [task_type.value for task_type in ReferenceTaskType]
 REFERENCE_VIDEO_REQUIRED_TASKS = (ReferenceTaskType.EDIT, ReferenceTaskType.EXTEND)
 
 
@@ -229,7 +228,7 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
         self.add_parameter(
             ParameterString(
                 name="task_type",
-                default_value=ReferenceTaskType.AUTO,
+                default_value=ReferenceTaskType.AUTO.value,
                 tooltip=(
                     "auto infers the task from the inputs: text only, first/last frame, or references. "
                     "reference requires at least one reference image, video, or audio input; edit and "
@@ -278,33 +277,22 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
                 max_items=MAX_REFERENCE_IMAGES,
             )
         )
-        reference_videos = ParameterList(
-            name=REFERENCE_VIDEOS_PARAMETER,
-            input_types=["VideoUrlArtifact", "str"],
-            type="VideoUrlArtifact",
-            default_value=[],
-            tooltip=(
-                f"Optional reference videos (up to {MAX_REFERENCE_VIDEOS}, 45s combined). Required for "
-                "the edit and extend task types -- the video being edited or extended."
-            ),
-            allowed_modes={ParameterMode.INPUT},
-            ui_options={"display_name": "Reference Videos", "expander": True, "hide_property": True},
-            child_prefix="Reference Video",
-            max_items=MAX_REFERENCE_VIDEOS,
+        self.add_parameter(
+            ParameterList(
+                name=REFERENCE_VIDEOS_PARAMETER,
+                input_types=["VideoUrlArtifact", "str"],
+                type="VideoUrlArtifact",
+                default_value=[],
+                tooltip=(
+                    f"Optional reference videos (up to {MAX_REFERENCE_VIDEOS}, 45s combined). Required for "
+                    "the edit and extend task types -- the video being edited or extended."
+                ),
+                allowed_modes={ParameterMode.INPUT},
+                ui_options={"display_name": "Reference Videos", "expander": True, "hide_property": True},
+                child_prefix="Reference Video",
+                max_items=MAX_REFERENCE_VIDEOS,
+            )
         )
-        self.add_parameter(reference_videos)
-        reference_videos.set_badge(
-            variant="cloud-upload",
-            title="Media Upload",
-            message=(
-                f"The {self.name} node requires public URLs for the parameter: {REFERENCE_VIDEOS_PARAMETER}.\n\n"
-                f"{VIDEO_UPLOAD_DISCLAIMER}\n"
-                "Executing this node will generate short lived, public URLs for the videos, which will be "
-                "cleaned up after execution.\n"
-            ),
-            hide_clear_button=False,
-        )
-        self._reference_video_helpers: list[PublicListItemUrl] = []
         self.add_parameter(
             ParameterList(
                 name=REFERENCE_AUDIO_PARAMETER,
@@ -320,6 +308,22 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
                 max_items=MAX_REFERENCE_AUDIO,
             )
         )
+        for parameter_name in REFERENCE_PARAMETERS:
+            reference_parameter = self.get_parameter_by_name(parameter_name)
+            if reference_parameter is None:
+                continue
+            reference_parameter.set_badge(
+                variant="cloud-upload",
+                title="Media Upload",
+                message=(
+                    f"The {self.name} node requires public URLs for the parameter: {parameter_name}.\n\n"
+                    f"{UPLOAD_DISCLAIMER}\n"
+                    "Executing this node will generate short lived, public URLs for the media, which will be "
+                    "cleaned up after execution.\n"
+                ),
+                hide_clear_button=False,
+            )
+        self._reference_helpers: list[PublicListItemUrl] = []
 
         with ParameterGroup(name="Generation Settings") as settings_group:
             ParameterString(
@@ -343,7 +347,8 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
                 name="ratio",
                 default_value=DEFAULT_RATIO,
                 tooltip=(
-                    "Output aspect ratio. UHD and DCI are available at 4K resolution only. Locked to "
+                    "Output aspect ratio. UHD and DCI are available at 4K resolution only, and not with a first "
+                    "or last frame. Locked to "
                     "adaptive for the edit and extend task types, where the output keeps the input's "
                     "aspect ratio."
                 ),
@@ -471,37 +476,10 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
         self.set_parameter_value("output_file", updated_value)
         self.publish_update_to_parameter("output_file", updated_value)
 
-    def _restrict_option_choices(self, parameter_name: str, choices: list[Any], *, fallback: Any) -> None:
-        """Narrow a parameter's Options to the accepted values, coercing an invalid current value."""
-        parameter = self.get_parameter_by_name(parameter_name)
-        if parameter is None:
-            return
-
-        options_traits = parameter.find_elements_by_type(Options)
-        if not options_traits:
-            return
-        options_traits[0].choices = choices
-        # A saved workflow replays ui_options into the parameter's stored dict on load, where
-        # "simple_dropdown" shadows the trait's choices. Writing the key through ui_options keeps
-        # the stored copy in sync (and notifies the UI); updating the trait alone leaves the
-        # dropdown stuck at the save-time choices after a reload.
-        parameter.update_ui_options_key("simple_dropdown", choices)
-
-        current_value = self.get_parameter_value(parameter_name)
-        if current_value not in choices:
-            logger.warning(
-                "%s: %r is not available with the current settings, so %s was reset to %r.",
-                self.name,
-                current_value,
-                parameter_name,
-                fallback,
-            )
-            self.set_parameter_value(parameter_name, fallback)
-
     def _update_parameter_visibility(self) -> None:
         """Show the inputs the selected model and task type use, and lock the settings they constrain."""
         capabilities = _get_model_capabilities(self._get_api_model_id())
-        self._restrict_option_choices("resolution", list(capabilities.resolutions), fallback=DEFAULT_RESOLUTION)
+        restrict_option_choices(self, "resolution", list(capabilities.resolutions), fallback=DEFAULT_RESOLUTION)
 
         resolution = self.get_parameter_value("resolution") or DEFAULT_RESOLUTION
         is_4k = resolution == RESOLUTION_4K
@@ -514,22 +492,22 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
                 self.set_parameter_value("dynamic_range", DEFAULT_DYNAMIC_RANGE)
 
         if is_4k:
-            self._restrict_option_choices("output_format", [DEFAULT_OUTPUT_FORMAT], fallback=DEFAULT_OUTPUT_FORMAT)
+            restrict_option_choices(self, "output_format", [DEFAULT_OUTPUT_FORMAT], fallback=DEFAULT_OUTPUT_FORMAT)
         else:
-            self._restrict_option_choices("output_format", list(OUTPUT_FORMAT_CHOICES), fallback=DEFAULT_OUTPUT_FORMAT)
+            restrict_option_choices(self, "output_format", list(OUTPUT_FORMAT_CHOICES), fallback=DEFAULT_OUTPUT_FORMAT)
 
         task_type = self.get_parameter_value("task_type") or ReferenceTaskType.AUTO
         locks_adaptive_ratio = task_type in REFERENCE_VIDEO_REQUIRED_TASKS
         if locks_adaptive_ratio:
-            self._restrict_option_choices("ratio", list(ADAPTIVE_ONLY_RATIO_CHOICES), fallback=DEFAULT_RATIO)
+            restrict_option_choices(self, "ratio", list(ADAPTIVE_ONLY_RATIO_CHOICES), fallback=DEFAULT_RATIO)
         else:
             ratio_choices = [*ALL_RATIO_CHOICES, *RATIO_CHOICES_4K_ONLY] if is_4k else list(ALL_RATIO_CHOICES)
-            self._restrict_option_choices("ratio", ratio_choices, fallback=DEFAULT_RATIO)
+            restrict_option_choices(self, "ratio", ratio_choices, fallback=DEFAULT_RATIO)
 
         if task_type == ReferenceTaskType.EDIT:
-            self._restrict_option_choices("duration", list(SMART_ONLY_DURATION_CHOICES), fallback=SMART_DURATION)
+            restrict_option_choices(self, "duration", list(SMART_ONLY_DURATION_CHOICES), fallback=SMART_DURATION)
         else:
-            self._restrict_option_choices("duration", list(ALL_DURATION_CHOICES), fallback=SMART_DURATION)
+            restrict_option_choices(self, "duration", list(ALL_DURATION_CHOICES), fallback=SMART_DURATION)
 
         if self.get_parameter_value("return_last_frame"):
             self.show_parameter_by_name(["last_frame_url", "last_frame_file"])
@@ -593,11 +571,11 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
             "watermark": self.get_parameter_value("watermark"),
             "first_frame": first_frame,
             "last_frame": last_frame,
-            REFERENCE_IMAGES_PARAMETER: normalized_reference_images,
+            REFERENCE_IMAGES_PARAMETER: [value for value in normalized_reference_images if value],
             REFERENCE_VIDEOS_PARAMETER: [
                 value for value in self.get_parameter_value(REFERENCE_VIDEOS_PARAMETER) or [] if value
             ],
-            REFERENCE_AUDIO_PARAMETER: normalized_reference_audio,
+            REFERENCE_AUDIO_PARAMETER: [value for value in normalized_reference_audio if value],
         }
 
     def _validate_parameters(self, params: dict[str, Any]) -> None:
@@ -718,6 +696,13 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
                 accepted = ", ".join(accepted_ratios)
                 msg = f"'Ratio' must be one of {accepted}, got {ratio!r}."
                 raise ValueError(msg)
+            has_frames = any(params.get(name) is not None for name in FRAME_PARAMETERS)
+            if ratio in RATIO_CHOICES_4K_ONLY and has_frames:
+                msg = (
+                    f"'Ratio' {ratio} can't be used with 'First Frame'/'Last Frame': HappyWan doesn't support "
+                    "it for image to video. Choose another ratio, or clear the frame inputs."
+                )
+                raise ValueError(msg)
 
         duration = params.get("duration")
         if duration is None:
@@ -740,8 +725,8 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
         try:
             await super().aprocess()
         finally:
-            helpers = self._reference_video_helpers
-            self._reference_video_helpers = []
+            helpers = self._reference_helpers
+            self._reference_helpers = []
             await adelete_uploaded_artifacts(helpers, node_name=self.name)
 
     async def _build_payload(self) -> dict[str, Any]:
@@ -750,32 +735,9 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
         self._validate_parameters(params)
 
         media: list[dict[str, str]] = []
-        await self._append_media(
-            media, params["first_frame"], kind="image", media_type="first_frame", label="'First Frame'"
-        )
-        await self._append_media(
-            media, params["last_frame"], kind="image", media_type="last_frame", label="'Last Frame'"
-        )
-        for i, reference_image in enumerate(params[REFERENCE_IMAGES_PARAMETER], start=1):
-            await self._append_media(
-                media, reference_image, kind="image", media_type="reference_image", label=f"'Reference Images' item {i}"
-            )
-        # The API takes images and audio as base64, but a reference video only as a URL. Kept on the
-        # node so aprocess deletes these uploads, including after a failed run.
-        self._reference_video_helpers = public_list_item_helpers(
-            self,
-            params[REFERENCE_VIDEOS_PARAMETER],
-            name=REFERENCE_VIDEOS_PARAMETER,
-            disclaimer_message=VIDEO_UPLOAD_DISCLAIMER,
-        )
-        video_urls = await gather_limited(
-            [helper.aget_public_url_for_parameter() for helper in self._reference_video_helpers]
-        )
-        media.extend({"type": "reference_video", "url": video_url} for video_url in video_urls)
-        for i, reference_audio in enumerate(params[REFERENCE_AUDIO_PARAMETER], start=1):
-            await self._append_media(
-                media, reference_audio, kind="audio", media_type="reference_audio", label=f"'Reference Audio' item {i}"
-            )
+        await self._append_frame(media, params["first_frame"], media_type="first_frame", label="'First Frame'")
+        await self._append_frame(media, params["last_frame"], media_type="last_frame", label="'Last Frame'")
+        media += await self._upload_reference_media(params)
 
         input_dict: dict[str, Any] = {}
         if params["prompt"].strip():
@@ -802,16 +764,43 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
             "parameters": parameters,
         }
 
-    async def _append_media(
-        self, media: list[dict[str, str]], value: Any, *, kind: MediaKind, media_type: str, label: str
-    ) -> None:
+    async def _append_frame(self, media: list[dict[str, str]], value: Any, *, media_type: str, label: str) -> None:
         if not value:
             return
-        url = await prepare_media_data_uri(value, kind=kind, node_name=self.name)
+        url = await prepare_media_data_uri(value, kind="image", node_name=self.name)
         if not url:
-            msg = f"{label} could not be loaded. Check that the file exists and is a supported {kind}."
+            msg = f"{label} could not be loaded. Check that the file exists and is a supported image."
             raise ValueError(msg)
         media.append({"type": media_type, "url": url})
+
+    async def _upload_reference_media(self, params: dict[str, Any]) -> list[dict[str, str]]:
+        """Return the payload entries for every reference input, each as a public URL.
+
+        The API takes reference videos only as URLs. Images and audio go the same way because inlined
+        as base64 they pass Griptape Cloud's 100 MB request limit well before the API's own item limits.
+        """
+        media_types: list[str] = []
+        helpers: list[PublicListItemUrl] = []
+        for parameter_name, (kind, media_type) in REFERENCE_MEDIA.items():
+            values = [self._publishable_value(value, kind=kind) for value in params[parameter_name]]
+            helpers += public_list_item_helpers(self, values, name=parameter_name, disclaimer_message=UPLOAD_DISCLAIMER)
+            media_types += [media_type] * len(values)
+
+        # Kept on the node so aprocess deletes these uploads, including after a failed run.
+        self._reference_helpers = helpers
+        urls = await gather_limited([helper.aget_public_url_for_parameter() for helper in helpers])
+        return [{"type": media_type, "url": url} for media_type, url in zip(media_types, urls, strict=True)]
+
+    @staticmethod
+    def _publishable_value(value: Any, *, kind: MediaKind) -> Any:
+        """The value in a form the upload helper reads: it takes URL artifacts and strings, not raw media."""
+        if isinstance(value, UrlArtifact | ErrorArtifact):
+            return value
+        location = coerce_media_url_or_data_uri(value, kind=kind)
+        if not location:
+            msg = f"A reference {kind} could not be read. Check that every reference {kind} input is a supported file."
+            raise ValueError(msg)
+        return location
 
     async def _parse_result(self, result_json: dict[str, Any], generation_id: str) -> None:
         status = self._extract_status(result_json) or STATUS_UNKNOWN
@@ -837,13 +826,22 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
             # read the same way as the video rather than dug out of the provider's own payload. A
             # last frame that can't be retrieved fails the run: Return Last Frame was asked for and
             # not delivered, the same as a video that can't be retrieved.
-            await self._save_generated_media(
+            if not await self._save_generated_media(
                 generation_id,
                 "last_frame_url",
                 lambda v, n: ImageUrlArtifact(value=v, name=n),
                 kind=ArtifactKind.IMAGE,
                 media_kind="last frame",
                 output_file=self._last_frame_file,
+            ):
+                return
+            video = self.parameter_output_values["video"]
+            last_frame = self.parameter_output_values["last_frame_url"]
+            self._set_status_results(
+                was_successful=True,
+                result_details=(
+                    f"Video generated successfully and saved as {video.name}. Last frame saved as {last_frame.name}."
+                ),
             )
 
     def _extract_error_message(self, response_json: dict[str, Any] | None) -> str:

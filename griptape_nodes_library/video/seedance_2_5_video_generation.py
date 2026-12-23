@@ -31,6 +31,7 @@ from griptape_nodes_library.assets import (
     is_provider_asset_reference,
 )
 from griptape_nodes_library.proxy import ArtifactKind, griptape_proxy_node
+from griptape_nodes_library.utils.option_utils import restrict_option_choices
 from griptape_nodes_library.video.seedance_common import (
     AUTO_REGISTER_PARAMETER,
     AUTO_REGISTER_TOOLTIP,
@@ -785,8 +786,8 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
         mode_choices = (
             [mode.value for mode in GenerationMode] if capabilities.supports_draft else [GenerationMode.NORMAL.value]
         )
-        self._update_option_choices_for_task("mode", mode_choices, fallback=GenerationMode.NORMAL)
-        self._update_option_choices_for_task("resolution", list(capabilities.resolutions), fallback=DEFAULT_RESOLUTION)
+        restrict_option_choices(self, "mode", mode_choices, fallback=GenerationMode.NORMAL)
+        restrict_option_choices(self, "resolution", list(capabilities.resolutions), fallback=DEFAULT_RESOLUTION)
 
         mode = self.get_parameter_value("mode") or GenerationMode.NORMAL
         is_final = mode == GenerationMode.FINAL
@@ -821,42 +822,13 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
             self.hide_parameter_by_name(list(REFERENCE_PARAMETERS))
 
         if not is_final:
-            self._update_option_choices_for_task("ratio", list(constraints.ratio_choices), fallback="adaptive")
-            self._update_option_choices_for_task(
-                "duration", list(constraints.duration_choices), fallback=SMART_DURATION
-            )
+            restrict_option_choices(self, "ratio", list(constraints.ratio_choices), fallback="adaptive")
+            restrict_option_choices(self, "duration", list(constraints.duration_choices), fallback=SMART_DURATION)
 
         if self.get_parameter_value("return_last_frame"):
             self.show_parameter_by_name(["last_frame_url", "last_frame_file"])
         else:
             self.hide_parameter_by_name(["last_frame_url", "last_frame_file"])
-
-    def _update_option_choices_for_task(self, parameter_name: str, choices: list[Any], *, fallback: Any) -> None:
-        """Narrow a parameter's Options to the accepted values, coercing an invalid current value."""
-        parameter = self.get_parameter_by_name(parameter_name)
-        if parameter is None:
-            return
-
-        options_traits = parameter.find_elements_by_type(Options)
-        if not options_traits:
-            return
-        options_traits[0].choices = choices
-        # A saved workflow replays ui_options into the parameter's stored dict on load, where
-        # "simple_dropdown" shadows the trait's choices. Writing the key through ui_options keeps
-        # the stored copy in sync (and notifies the UI); updating the trait alone leaves the
-        # dropdown stuck at the save-time choices after a reload.
-        parameter.update_ui_options_key("simple_dropdown", choices)
-
-        current_value = self.get_parameter_value(parameter_name)
-        if current_value not in choices:
-            logger.warning(
-                "%s: %r is not available with the current settings, so %s was reset to %r.",
-                self.name,
-                current_value,
-                parameter_name,
-                fallback,
-            )
-            self.set_parameter_value(parameter_name, fallback)
 
     async def _submit_generation(
         self, payload: dict[str, Any], headers: dict[str, str], api_model_id: str

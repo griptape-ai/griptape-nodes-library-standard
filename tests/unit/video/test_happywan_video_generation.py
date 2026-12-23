@@ -3,7 +3,7 @@ from __future__ import annotations
 from unittest import mock
 
 import pytest
-from griptape.artifacts import ImageUrlArtifact
+from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
 from griptape.artifacts.audio_url_artifact import AudioUrlArtifact
 from griptape.artifacts.video_url_artifact import VideoUrlArtifact
 from griptape_nodes.exe_types.core_types import ParameterList
@@ -74,7 +74,6 @@ def _prime_node(name: str = "HappyWanPrime") -> HappyWanVideoGeneration:
 def _mock_prepare_media(monkeypatch: pytest.MonkeyPatch, url_by_kind: dict[str, str] | None = None) -> mock.AsyncMock:
     default_urls = {
         "image": "data:image/png;base64,aGk=",
-        "audio": "data:audio/mpeg;base64,aGk=",
     }
     urls = {**default_urls, **(url_by_kind or {})}
 
@@ -257,7 +256,7 @@ async def test_auto_accepts_reference_media(monkeypatch: pytest.MonkeyPatch) -> 
     _set_parameter_list_values(node, "reference_images", [ImageUrlArtifact("https://example.com/a.png")])
     payload = await node._build_payload()
     assert payload["parameters"]["reference_task_type"] == ReferenceTaskType.AUTO
-    assert payload["input"]["media"] == [{"type": "reference_image", "url": "data:image/png;base64,aGk="}]
+    assert payload["input"]["media"] == [{"type": "reference_image", "url": "https://example.com/a.png"}]
 
 
 @pytest.mark.asyncio
@@ -394,6 +393,20 @@ def test_ratio_outside_choices_is_rejected() -> None:
         node._validate_parameters(params)
 
 
+@pytest.mark.parametrize("frame", ["first_frame", "last_frame"])
+@pytest.mark.parametrize("ratio", RATIO_CHOICES_4K_ONLY)
+def test_uhd_and_dci_are_rejected_with_a_frame(ratio: str, frame: str) -> None:
+    node = _prime_node()
+    node.set_parameter_value("prompt", "a cat")
+    node.set_parameter_value("resolution", "4K")
+    node.set_parameter_value("ratio", ratio)
+    node._validate_parameters(node._get_parameters())
+
+    node.set_parameter_value(frame, ImageUrlArtifact("https://example.com/a.png"))
+    with pytest.raises(ValueError, match="image to video"):
+        node._validate_parameters(node._get_parameters())
+
+
 @pytest.mark.asyncio
 async def test_duration_outside_range_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     _mock_prepare_media(monkeypatch)
@@ -431,14 +444,7 @@ async def test_payload_includes_first_and_last_frame(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.asyncio
-async def test_payload_includes_reference_media_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
-    _mock_prepare_media(
-        monkeypatch,
-        {
-            "image": "data:image/png;base64,aW1n",
-            "audio": "data:audio/mpeg;base64,YXVk",
-        },
-    )
+async def test_payload_includes_reference_media_in_order() -> None:
     node = HappyWanVideoGeneration(name="HappyWan")
     node.set_parameter_value("prompt", "reference them")
     node.set_parameter_value("task_type", ReferenceTaskType.REFERENCE)
@@ -449,9 +455,9 @@ async def test_payload_includes_reference_media_in_order(monkeypatch: pytest.Mon
     payload = await node._build_payload()
 
     assert payload["input"]["media"] == [
-        {"type": "reference_image", "url": "data:image/png;base64,aW1n"},
+        {"type": "reference_image", "url": "https://example.com/a.png"},
         {"type": "reference_video", "url": "https://example.com/a.mp4"},
-        {"type": "reference_audio", "url": "data:audio/mpeg;base64,YXVk"},
+        {"type": "reference_audio", "url": "https://example.com/a.mp3"},
     ]
     assert payload["parameters"]["reference_task_type"] == ReferenceTaskType.REFERENCE
 
@@ -471,11 +477,11 @@ async def test_edit_payload_locks_ratio_and_duration(monkeypatch: pytest.MonkeyP
 
 @pytest.mark.parametrize("run_fails", [False, True])
 @pytest.mark.asyncio
-async def test_reference_videos_are_uploaded_and_deleted_after_the_run(
+async def test_reference_media_is_uploaded_and_deleted_after_the_run(
     monkeypatch: pytest.MonkeyPatch, *, run_fails: bool
 ) -> None:
     async def fake_upload(self: PublicListItemUrl) -> str:
-        return f"https://storage.example/{self._value.value}"
+        return f"https://storage.example/{self._get_url_to_publish()}"
 
     delete = mock.AsyncMock()
     monkeypatch.setattr(PublicListItemUrl, "aget_public_url_for_parameter", fake_upload)
@@ -483,7 +489,9 @@ async def test_reference_videos_are_uploaded_and_deleted_after_the_run(
     node = HappyWanVideoGeneration(name="HappyWan")
     node.set_parameter_value("prompt", "reference them")
     node.set_parameter_value("task_type", ReferenceTaskType.REFERENCE)
+    _set_parameter_list_values(node, "reference_images", [ImageUrlArtifact("a.png")])
     _set_parameter_list_values(node, "reference_videos", [VideoUrlArtifact("a.mp4"), VideoUrlArtifact("b.mp4")])
+    _set_parameter_list_values(node, "reference_audio", [AudioUrlArtifact("a.mp3")])
     payloads = []
 
     async def build_then_run() -> None:
@@ -501,10 +509,33 @@ async def test_reference_videos_are_uploaded_and_deleted_after_the_run(
         await node.aprocess()
 
     assert payloads[0]["input"]["media"] == [
+        {"type": "reference_image", "url": "https://storage.example/a.png"},
         {"type": "reference_video", "url": "https://storage.example/a.mp4"},
         {"type": "reference_video", "url": "https://storage.example/b.mp4"},
+        {"type": "reference_audio", "url": "https://storage.example/a.mp3"},
     ]
-    assert delete.await_count == 2
+    assert delete.await_count == 4
+
+
+@pytest.mark.asyncio
+async def test_raw_image_and_audio_artifacts_are_uploaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    published: list[str] = []
+
+    async def fake_upload(self: PublicListItemUrl) -> str:
+        published.append(self._get_url_to_publish())
+        return "https://storage.example/upload"
+
+    monkeypatch.setattr(PublicListItemUrl, "aget_public_url_for_parameter", fake_upload)
+    node = HappyWanVideoGeneration(name="HappyWan")
+    node.set_parameter_value("prompt", "reference them")
+    _set_parameter_list_values(
+        node, "reference_images", [ImageArtifact(value=b"image", format="png", width=1, height=1)]
+    )
+    _set_parameter_list_values(node, "reference_audio", [AudioArtifact(value=b"audio", format="wav")])
+
+    await node._build_payload()
+
+    assert published == ["data:image/png;base64,aW1hZ2U=", "data:audio/wav;base64,YXVkaW8="]
 
 
 @pytest.mark.asyncio
@@ -554,7 +585,8 @@ async def test_last_frame_is_read_as_a_second_hosted_artifact_when_requested() -
 
     async def fake_save(generation_id, output_param, factory, *, kind=None, media_kind="video", output_file=None, **kw):  # noqa: ARG001
         calls.append((output_param, kind))
-        node.parameter_output_values[output_param] = factory("https://hosted.example/x", "x")
+        name = "video.mp4" if output_param == "video" else "last_frame.jpg"
+        node.parameter_output_values[output_param] = factory(f"https://hosted.example/{name}", name)
         node._set_status_results(was_successful=True, result_details="ok")
         return True
 
@@ -562,6 +594,9 @@ async def test_last_frame_is_read_as_a_second_hosted_artifact_when_requested() -
         await node._parse_result({"task_status": "SUCCEEDED"}, "gen1")
 
     assert calls == [("video", ArtifactKind.VIDEO), ("last_frame_url", ArtifactKind.IMAGE)]
+    assert node.get_parameter_value("was_successful") is True
+    assert "saved as video.mp4" in node.get_parameter_value("result_details")
+    assert "saved as last_frame.jpg" in node.get_parameter_value("result_details")
 
 
 @pytest.mark.asyncio
