@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from enum import StrEnum
 from functools import partial
 from typing import Any
 
@@ -37,11 +38,6 @@ H3_MODEL_ID = "MiniMax-H3"
 H3_HIGHSPEED_MODEL_ID = "MiniMax-H3-Highspeed"
 H3_LITE_MODEL_ID = "MiniMax-H3-Lite"
 
-MODE_TEXT = "Text to Video"
-MODE_FRAMES = "First/Last Frame"
-MODE_REFERENCES = "References"
-MODE_OPTIONS = [MODE_TEXT, MODE_FRAMES, MODE_REFERENCES]
-
 PROMPT_MAX_LENGTH = 7_000
 
 MAX_REFERENCE_IMAGES = 9
@@ -70,6 +66,14 @@ REFERENCE_AUDIO_PARAMETER = "reference_audio"
 REFERENCE_PARAMETERS = (REFERENCE_IMAGES_PARAMETER, REFERENCE_VIDEOS_PARAMETER, REFERENCE_AUDIO_PARAMETER)
 
 VIDEO_UPLOAD_DISCLAIMER = "The MiniMax service utilizes this URL to access the reference video."
+
+
+class GenerationMode(StrEnum):
+    """Which of the node's inputs a run uses."""
+
+    TEXT = "Text to Video"
+    FRAMES = "First/Last Frame"
+    REFERENCES = "References"
 
 
 @dataclass(frozen=True)
@@ -102,7 +106,7 @@ MODEL_CAPABILITIES: dict[str, H3ModelCapabilities] = {
 
 def _ratio_choices(mode: str, capabilities: H3ModelCapabilities) -> list[str]:
     """The ratios ``mode`` accepts. First/Last Frame has none: the output follows the frame."""
-    if mode == MODE_REFERENCES and capabilities.supports_adaptive_ratio:
+    if mode == GenerationMode.REFERENCES and capabilities.supports_adaptive_ratio:
         return [RATIO_ADAPTIVE, *RATIO_CHOICES]
     return list(RATIO_CHOICES)
 
@@ -167,14 +171,14 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
         self.add_parameter(
             ParameterString(
                 name="mode",
-                default_value=MODE_TEXT,
+                default_value=GenerationMode.TEXT.value,
                 tooltip=(
                     "Text to Video uses only the prompt. First/Last Frame animates from or to an image. "
                     "References guides the video with images, videos and audio."
                 ),
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
                 ui_options={"display_name": "Mode"},
-                traits={Options(choices=list(MODE_OPTIONS), keep_unlisted=True)},
+                traits={Options(choices=[mode.value for mode in GenerationMode], keep_unlisted=True)},
             )
         )
 
@@ -382,9 +386,9 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
         self._restrict_option_choices("ratio", _ratio_choices(mode, capabilities), fallback=DEFAULT_RATIO)
 
         for names, shown in (
-            (FRAME_PARAMETERS, mode == MODE_FRAMES),
-            (REFERENCE_PARAMETERS, mode == MODE_REFERENCES),
-            (("ratio",), mode != MODE_FRAMES),
+            (FRAME_PARAMETERS, mode == GenerationMode.FRAMES),
+            (REFERENCE_PARAMETERS, mode == GenerationMode.REFERENCES),
+            (("ratio",), mode != GenerationMode.FRAMES),
         ):
             if shown:
                 self.show_parameter_by_name(list(names))
@@ -451,8 +455,8 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
             raise ValueError(msg)
 
         mode = params["mode"]
-        if mode not in MODE_OPTIONS:
-            msg = f"Unknown mode {mode!r}. Supported modes: {', '.join(MODE_OPTIONS)}."
+        if mode not in list(GenerationMode):
+            msg = f"Unknown mode {mode!r}. Supported modes: {', '.join(GenerationMode)}."
             raise ValueError(msg)
 
         prompt = params["prompt"]
@@ -463,10 +467,10 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
             msg = f"'Prompt' is {len(prompt):,} characters, which is over the {PROMPT_MAX_LENGTH:,} character limit."
             raise ValueError(msg)
 
-        if mode == MODE_FRAMES and not any(params[name] for name in FRAME_PARAMETERS):
-            msg = f"{MODE_FRAMES} mode needs an image. Connect 'First Frame', 'Last Frame' or both."
+        if mode == GenerationMode.FRAMES and not any(params[name] for name in FRAME_PARAMETERS):
+            msg = f"{GenerationMode.FRAMES} mode needs an image. Connect 'First Frame', 'Last Frame' or both."
             raise ValueError(msg)
-        if mode == MODE_REFERENCES:
+        if mode == GenerationMode.REFERENCES:
             self._validate_references(params)
 
         if params["resolution"] not in capabilities.resolutions:
@@ -475,7 +479,7 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
             raise ValueError(msg)
 
         ratios = _ratio_choices(mode, capabilities)
-        if mode != MODE_FRAMES and params["ratio"] not in ratios:
+        if mode != GenerationMode.FRAMES and params["ratio"] not in ratios:
             msg = (
                 f"{capabilities.display_name} supports ratio {', '.join(ratios)} in {mode} mode, "
                 f"got {params['ratio']!r}."
@@ -494,7 +498,7 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
         }
         total = sum(count for count, _ in counts.values())
         if not total:
-            msg = f"{MODE_REFERENCES} mode needs at least one reference image, video or audio clip."
+            msg = f"{GenerationMode.REFERENCES} mode needs at least one reference image, video or audio clip."
             raise ValueError(msg)
         for label, (count, limit) in counts.items():
             if count > limit:
@@ -517,27 +521,38 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
         params = self._get_parameters()
         self._validate_parameters(params)
 
-        content: list[dict[str, Any]] = [{"type": "text", "text": params["prompt"]}]
         mode = params["mode"]
-        if mode == MODE_FRAMES:
-            for role, label in (("first_frame", "'First Frame'"), ("last_frame", "'Last Frame'")):
-                if params[role]:
-                    content.append(await self._inline_item(params[role], kind="image", role=role, label=label))
-            self._validate_inline_size(content[1:])
-        elif mode == MODE_REFERENCES:
-            content.extend(await self._reference_items(params))
+        match mode:
+            case GenerationMode.TEXT:
+                media = []
+            case GenerationMode.FRAMES:
+                media = await self._frame_items(params)
+            case GenerationMode.REFERENCES:
+                media = await self._reference_items(params)
+            case _:
+                msg = f"Unknown mode {mode!r}."
+                raise ValueError(msg)
 
         payload: dict[str, Any] = {
             "model": params["model"],
-            "content": content,
+            "content": [{"type": "text", "text": params["prompt"]}, *media],
             "resolution": params["resolution"],
             "duration": int(params["duration"]),
             "generate_audio": bool(params["generate_audio"]),
         }
         # With a frame the output always follows the image, and MiniMax ignores a ratio.
-        if mode != MODE_FRAMES:
+        if mode != GenerationMode.FRAMES:
             payload["ratio"] = params["ratio"]
         return payload
+
+    async def _frame_items(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        items = [
+            await self._inline_item(params[role], kind="image", role=role, label=label)
+            for role, label in (("first_frame", "'First Frame'"), ("last_frame", "'Last Frame'"))
+            if params[role]
+        ]
+        self._validate_inline_size(items)
+        return items
 
     async def _reference_items(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         items = [

@@ -16,9 +16,8 @@ from griptape_nodes_library.video.minimax_h3_video_generation import (
     H3_HIGHSPEED_MODEL_ID,
     H3_LITE_MODEL_ID,
     H3_MODEL_ID,
-    MODE_FRAMES,
-    MODE_REFERENCES,
     PROMPT_MAX_LENGTH,
+    GenerationMode,
     MinimaxH3VideoGeneration,
 )
 
@@ -57,7 +56,7 @@ def _node(**values: object) -> MinimaxH3VideoGeneration:
 
 
 def _references_node(*, images: int = 0, videos: int = 0, audio: int = 0, **values: object) -> MinimaxH3VideoGeneration:
-    node = _node(mode=MODE_REFERENCES, **values)
+    node = _node(mode=GenerationMode.REFERENCES, **values)
     for name, artifact, count in (
         ("reference_images", IMAGE, images),
         ("reference_videos", VIDEO, videos),
@@ -106,7 +105,7 @@ def test_switching_model_resets_a_resolution_it_does_not_offer() -> None:
 def test_adaptive_ratio_is_only_offered_for_references_and_not_on_lite() -> None:
     node = _node()
     assert "adaptive" not in _choices(node, "ratio")
-    node.set_parameter_value("mode", MODE_REFERENCES)
+    node.set_parameter_value("mode", GenerationMode.REFERENCES)
     assert "adaptive" in _choices(node, "ratio")
     node.set_parameter_value("ratio", "adaptive")
     node.set_parameter_value("model", H3_LITE_MODEL_ID)
@@ -122,9 +121,9 @@ def test_only_the_modes_own_inputs_are_shown() -> None:
         return [name for name in names if not _is_hidden(node, name)]
 
     assert shown() == ["ratio"]
-    node.set_parameter_value("mode", MODE_FRAMES)
+    node.set_parameter_value("mode", GenerationMode.FRAMES)
     assert shown() == ["first_frame", "last_frame"]
-    node.set_parameter_value("mode", MODE_REFERENCES)
+    node.set_parameter_value("mode", GenerationMode.REFERENCES)
     assert shown() == ["reference_images", "reference_videos", "reference_audio", "ratio"]
 
 
@@ -147,7 +146,7 @@ async def test_text_payload() -> None:
 
 @pytest.mark.asyncio
 async def test_frames_payload_leaves_out_the_ratio() -> None:
-    payload = await _node(mode=MODE_FRAMES, first_frame=IMAGE, last_frame=IMAGE)._build_payload()
+    payload = await _node(mode=GenerationMode.FRAMES, first_frame=IMAGE, last_frame=IMAGE)._build_payload()
 
     assert payload["content"][1:] == [
         {"type": "image_url", "image_url": {"url": IMAGE_URI}, "role": "first_frame"},
@@ -158,7 +157,7 @@ async def test_frames_payload_leaves_out_the_ratio() -> None:
 
 @pytest.mark.asyncio
 async def test_a_last_frame_alone_is_accepted() -> None:
-    payload = await _node(mode=MODE_FRAMES, last_frame=IMAGE)._build_payload()
+    payload = await _node(mode=GenerationMode.FRAMES, last_frame=IMAGE)._build_payload()
 
     assert [item.get("role") for item in payload["content"]] == [None, "last_frame"]
 
@@ -190,18 +189,18 @@ async def test_media_that_cannot_be_loaded_stops_the_run(prepare_media: mock.Asy
     prepare_media.return_value = None
 
     with pytest.raises(ValueError, match="'First Frame' could not be loaded"):
-        await _node(mode=MODE_FRAMES, first_frame=IMAGE)._build_payload()
+        await _node(mode=GenerationMode.FRAMES, first_frame=IMAGE)._build_payload()
 
 
 @pytest.mark.asyncio
 async def test_inline_media_over_the_request_limit_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(minimax_h3_video_generation, "MAX_INLINE_MEDIA_BYTES", len(IMAGE_URI))
 
-    await _node(mode=MODE_FRAMES, first_frame=IMAGE)._build_payload()
+    await _node(mode=GenerationMode.FRAMES, first_frame=IMAGE)._build_payload()
     with pytest.raises(ValueError, match="request limit"):
         await _references_node(images=2)._build_payload()
     with pytest.raises(ValueError, match="request limit"):
-        await _node(mode=MODE_FRAMES, first_frame=IMAGE, last_frame=IMAGE)._build_payload()
+        await _node(mode=GenerationMode.FRAMES, first_frame=IMAGE, last_frame=IMAGE)._build_payload()
 
 
 # --- Validation -----------------------------------------------------------------------------
@@ -212,8 +211,8 @@ async def test_inline_media_over_the_request_limit_stops_the_run(monkeypatch: py
     [
         ({"prompt": "  "}, "'Prompt' is empty"),
         ({"prompt": "x" * (PROMPT_MAX_LENGTH + 1)}, "character limit"),
-        ({"mode": MODE_FRAMES}, "needs an image"),
-        ({"mode": MODE_REFERENCES}, "at least one reference"),
+        ({"mode": GenerationMode.FRAMES}, "needs an image"),
+        ({"mode": GenerationMode.REFERENCES}, "at least one reference"),
     ],
 )
 def test_missing_or_oversized_inputs_are_refused_before_the_run(values: dict, message: str) -> None:
