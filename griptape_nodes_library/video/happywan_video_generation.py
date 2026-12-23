@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import partial
@@ -32,6 +33,8 @@ from griptape_nodes_library.media.public_urls import (
 )
 from griptape_nodes_library.proxy import ArtifactKind, GriptapeProxyNode
 from griptape_nodes_library.utils.option_utils import restrict_option_choices
+
+logger = logging.getLogger("griptape_nodes")
 
 __all__ = ["HappyWanVideoGeneration"]
 
@@ -822,27 +825,29 @@ class HappyWanVideoGeneration(GriptapeProxyNode):
             return
 
         if self.get_parameter_value("return_last_frame"):
-            # The proxy hosts the last frame as its own IMAGE artifact alongside the video, so it is
-            # read the same way as the video rather than dug out of the provider's own payload. A
-            # last frame that can't be retrieved fails the run: Return Last Frame was asked for and
-            # not delivered, the same as a video that can't be retrieved.
-            if not await self._save_generated_media(
-                generation_id,
-                "last_frame_url",
-                lambda v, n: ImageUrlArtifact(value=v, name=n),
-                kind=ArtifactKind.IMAGE,
-                media_kind="last frame",
-                output_file=self._last_frame_file,
-            ):
-                return
             video = self.parameter_output_values["video"]
-            last_frame = self.parameter_output_values["last_frame_url"]
+            last_frame_note = await self._save_last_frame(generation_id)
             self._set_status_results(
                 was_successful=True,
-                result_details=(
-                    f"Video generated successfully and saved as {video.name}. Last frame saved as {last_frame.name}."
-                ),
+                result_details=f"Video generated successfully and saved as {video.name}. {last_frame_note}",
             )
+
+    async def _save_last_frame(self, generation_id: str) -> str:
+        """Save the hosted last frame and return a sentence describing the outcome.
+
+        The video has already been saved at this point, so a missing or unretrievable last frame
+        leaves ``last_frame_url`` unset rather than failing the whole node.
+        """
+        try:
+            artifact = await self._hosted_artifact(generation_id, kind=ArtifactKind.IMAGE)
+            saved = await self._save_artifact_to_project(artifact, generation_id, output_file=self._last_frame_file)
+        except Exception as e:
+            logger.warning("%s could not retrieve the last frame: %s", self.name, e)
+            self.parameter_output_values["last_frame_url"] = None
+            return f"The last frame could not be retrieved: {e}"
+
+        self.parameter_output_values["last_frame_url"] = ImageUrlArtifact(value=saved.location, name=saved.name)
+        return f"Last frame saved as {saved.name}."
 
     def _extract_error_message(self, response_json: dict[str, Any] | None) -> str:
         """Extract the provider's reason from a failed generation response."""

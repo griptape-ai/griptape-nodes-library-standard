@@ -577,47 +577,53 @@ async def test_successful_result_saves_video_via_hosted_artifact() -> None:
     assert node.get_parameter_value("was_successful") is True
 
 
-@pytest.mark.asyncio
-async def test_last_frame_is_read_as_a_second_hosted_artifact_when_requested() -> None:
+def _node_with_saved_video(monkeypatch: pytest.MonkeyPatch) -> HappyWanVideoGeneration:
+    """A node that asked for the last frame and whose video saves as video.mp4."""
     node = HappyWanVideoGeneration(name="HappyWan")
     node.set_parameter_value("return_last_frame", True)
-    calls: list[tuple[str, str | None]] = []
 
-    async def fake_save(generation_id, output_param, factory, *, kind=None, media_kind="video", output_file=None, **kw):  # noqa: ARG001
-        calls.append((output_param, kind))
-        name = "video.mp4" if output_param == "video" else "last_frame.jpg"
-        node.parameter_output_values[output_param] = factory(f"https://hosted.example/{name}", name)
-        node._set_status_results(was_successful=True, result_details="ok")
+    async def fake_save(generation_id, output_param, factory, **kwargs) -> bool:  # noqa: ARG001
+        node.parameter_output_values[output_param] = factory("https://hosted.example/video.mp4", "video.mp4")
+        node._set_status_results(was_successful=True, result_details="video ok")
         return True
 
-    with mock.patch.object(node, "_save_generated_media", side_effect=fake_save):
-        await node._parse_result({"task_status": "SUCCEEDED"}, "gen1")
-
-    assert calls == [("video", ArtifactKind.VIDEO), ("last_frame_url", ArtifactKind.IMAGE)]
-    assert node.get_parameter_value("was_successful") is True
-    assert "saved as video.mp4" in node.get_parameter_value("result_details")
-    assert "saved as last_frame.jpg" in node.get_parameter_value("result_details")
+    monkeypatch.setattr(node, "_save_generated_media", fake_save)
+    return node
 
 
 @pytest.mark.asyncio
-async def test_last_frame_retrieval_failure_fails_the_run() -> None:
-    node = HappyWanVideoGeneration(name="HappyWan")
-    node.set_parameter_value("return_last_frame", True)
+async def test_last_frame_is_saved_from_the_hosted_image_when_requested(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node_with_saved_video(monkeypatch)
+    hosted = mock.AsyncMock()
+    saved = mock.Mock(location="{outputs}/last_frame.jpg")
+    saved.name = "last_frame.jpg"
+    save = mock.AsyncMock(return_value=saved)
+    monkeypatch.setattr(node, "_hosted_artifact", hosted)
+    monkeypatch.setattr(node, "_save_artifact_to_project", save)
 
-    async def fake_save(generation_id, output_param, factory, *, kind=None, media_kind="video", output_file=None, **kw):  # noqa: ARG001
-        if output_param == "video":
-            node.parameter_output_values["video"] = factory("https://hosted.example/video.mp4", "video.mp4")
-            node._set_status_results(was_successful=True, result_details="video ok")
-            return True
-        node.parameter_output_values[output_param] = None
-        node._set_status_results(was_successful=False, result_details="the last frame could not be retrieved")
-        return False
+    await node._parse_result({"task_status": "SUCCEEDED"}, "gen1")
 
-    with mock.patch.object(node, "_save_generated_media", side_effect=fake_save):
-        await node._parse_result({"task_status": "SUCCEEDED"}, "gen1")
+    hosted.assert_awaited_once_with("gen1", kind=ArtifactKind.IMAGE)
+    save.assert_awaited_once_with(hosted.return_value, "gen1", output_file=node._last_frame_file)
+    assert node.parameter_output_values["last_frame_url"].value == "{outputs}/last_frame.jpg"
+    assert node.get_parameter_value("was_successful") is True
+    assert "saved as video.mp4" in node.get_parameter_value("result_details")
+    assert "Last frame saved as last_frame.jpg" in node.get_parameter_value("result_details")
 
-    assert node._execution_succeeded is False
-    assert node.get_parameter_value("was_successful") is False
+
+@pytest.mark.asyncio
+async def test_an_unretrievable_last_frame_keeps_the_run_successful(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _node_with_saved_video(monkeypatch)
+    monkeypatch.setattr(node, "_hosted_artifact", mock.AsyncMock(side_effect=RuntimeError("no image artifact")))
+
+    await node._parse_result({"task_status": "SUCCEEDED"}, "gen1")
+
+    assert node._execution_succeeded is True
+    assert node.get_parameter_value("was_successful") is True
+    assert node.parameter_output_values["video"].name == "video.mp4"
+    assert node.parameter_output_values["last_frame_url"] is None
+    assert "saved as video.mp4" in node.get_parameter_value("result_details")
+    assert "last frame could not be retrieved: no image artifact" in node.get_parameter_value("result_details")
 
 
 def test_extract_status_reads_task_status() -> None:
