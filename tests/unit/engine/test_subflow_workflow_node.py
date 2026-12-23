@@ -308,6 +308,18 @@ class TestDiscardSubflow:
         assert "subflow_name" not in node.metadata
 
 
+class TestInitWithoutCallableWorkflows:
+    """The node can be added before any workflow it could run exists."""
+
+    def test_node_is_created_with_nothing_selected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        result = ListCallableWorkflowsResultSuccess(workflow_names=[], result_details="stubbed")
+        monkeypatch.setattr(GriptapeNodes, "handle_request", lambda _request: result)
+
+        node = SubflowWorkflowNode(name="Workflow Node")
+
+        assert node.get_parameter_value("workflow_file") == ""
+
+
 class TestAprocessReDerivesShapeFromSubflow:
     """aprocess routes using the shape extracted from the live subflow, not the stale saved shape
     whose node names may have been renamed on import.

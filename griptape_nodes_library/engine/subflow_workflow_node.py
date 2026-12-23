@@ -91,7 +91,7 @@ class SubflowWorkflowNode(SuccessFailureNode):
         result = GriptapeNodes.handle_request(ListCallableWorkflowsRequest())
         if isinstance(result, ListCallableWorkflowsResultSuccess):
             workflow_names = result.workflow_names
-            choices = workflow_names
+            choices = workflow_names or [""]
         else:
             workflow_names = []
             choices = [""]

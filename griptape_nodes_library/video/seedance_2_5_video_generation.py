@@ -1017,6 +1017,10 @@ class Seedance25VideoGeneration(SeedanceProxyNode):
             self._validate_resolution(params, capabilities)
         self._validate_ratio_and_duration(params, task, constraints)
 
+        if task == SeedanceTask.TEXT_TO_VIDEO and not params["prompt"].strip():
+            msg = f"The {task} task needs a prompt. Describe the video in 'prompt'."
+            raise ValueError(msg)
+
         # Account match and LivenessFace-needs-BYOK, before the per-kind check.
         self._validate_private_asset_account(params)
         self._validate_auto_register(params)
