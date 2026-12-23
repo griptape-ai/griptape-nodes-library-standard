@@ -22,7 +22,7 @@ from unittest.mock import Mock
 
 import pytest
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
-from griptape_nodes.node_library.workflow_registry import WorkflowRegistry, WorkflowShape
+from griptape_nodes.node_library.workflow_registry import WorkflowMetadata, WorkflowRegistry, WorkflowShape
 from griptape_nodes.retained_mode.events.execution_events import StartLocalSubflowResultSuccess
 from griptape_nodes.retained_mode.events.flow_events import (
     DeleteFlowRequest,
@@ -331,6 +331,7 @@ class TestAprocessReDerivesShapeFromSubflow:
         )
 
         # The node carries the input value to forward and an output slot to receive.
+        node.metadata["workflow_shape_params"] = ["text_in", "text_out"]
         node.add_parameter(
             Parameter(
                 name="text_in",
@@ -376,6 +377,32 @@ class TestAprocessReDerivesShapeFromSubflow:
         ), f"input was not routed to the renamed start node; requests={set_requests}"
         # ...and output collected from the renamed end node.
         assert node.parameter_output_values["text_out"] == "world"
+
+    def test_input_colliding_with_a_built_in_is_not_forwarded(
+        self, node: SubflowWorkflowNode, monkeypatch: pytest.MonkeyPatch, shape_param: dict[str, Any]
+    ) -> None:
+        # 'Status' names this node's status group and 'workflow_file' its own dropdown, so neither input is
+        # exposed on the node. Forwarding them would overwrite the values saved in the child workflow.
+        shape = WorkflowShape(
+            inputs={"Start Flow": {"text_in": shape_param, "Status": shape_param, "workflow_file": shape_param}}
+        )
+        node.add_parameter(Parameter(name="text_in", type="str", default_value="hello"))
+        node.metadata["workflow_shape_params"] = ["text_in"]
+        requests: list[Any] = []
+
+        def _handle(request: Any) -> Any:
+            requests.append(request)
+            if isinstance(request, ListNodesInFlowRequest):
+                return ListNodesInFlowResultSuccess(node_names=["Start Flow"], result_details="stubbed")
+            return None
+
+        monkeypatch.setattr(GriptapeNodes, "handle_request", _handle)
+
+        node._set_workflow_inputs("sub", shape)
+
+        assert [(r.parameter_name, r.value) for r in requests if isinstance(r, SetParameterValueRequest)] == [
+            ("text_in", "hello")
+        ]
 
     @pytest.mark.usefixtures("aprocess_env")
     @pytest.mark.asyncio
@@ -733,3 +760,41 @@ class TestInitExtractsLegacyMetadata:
     def test_native_new_scheme_node_has_no_legacy_state(self, node: SubflowWorkflowNode) -> None:
         assert node._legacy_workflow is None
         assert node._legacy_flow_name is None
+
+
+class TestInitRestoresSavedWorkflowShape:
+    """``__init__`` re-creates the selected workflow's parameters when a saved node is loaded."""
+
+    def test_status_elements_are_not_duplicated_by_the_workflow_shape(
+        self, monkeypatch: pytest.MonkeyPatch, shape_param: dict[str, Any]
+    ) -> None:
+        # An End Flow's status parameters are part of its workflow's shape, under the names this node uses.
+        # A Start Flow input can also share a name with this node's status group.
+        metadata = WorkflowMetadata(
+            name="child",
+            schema_version="0.16.0",
+            engine_version_created_with="0.116.0",
+            node_libraries_referenced=[],
+            workflow_shape=WorkflowShape(
+                inputs={"Start Flow": {"text_in": shape_param, "Status": shape_param}},
+                outputs={
+                    "End Flow": {
+                        "text_out": shape_param,
+                        "was_successful": {"type": "bool", "output_type": "bool", "default_value": False},
+                        "result_details": shape_param,
+                    }
+                },
+            ),
+        )
+        monkeypatch.setattr(WorkflowRegistry, "has_workflow_with_name", lambda _name: True)
+        monkeypatch.setattr(WorkflowRegistry, "get_workflow_by_name", lambda _name: Mock(metadata=metadata))
+
+        node = _make_node_with_metadata(monkeypatch, {"_workflow_file_value": "child"})
+
+        # Counted rather than looked up, since a lookup by name returns the first of a duplicate pair.
+        names = [parameter.name for parameter in node.parameters]
+        assert names.count("was_successful") == 1
+        assert names.count("result_details") == 1
+        assert "Status" not in names
+        assert set(node.metadata["workflow_shape_params"]) == {"text_in", "text_out"}
+        assert {"text_in", "text_out"} <= set(names)

@@ -120,6 +120,10 @@ class SubflowWorkflowNode(SuccessFailureNode):
         self.add_parameter(self.workflow_file)
         self.metadata["workflow_node"] = True
 
+        # Must precede the shape parameters: a workflow's shape can include its End Flow's
+        # 'was_successful', which is only dropped as a collision if this node already has its own.
+        self._create_status_parameters()
+
         # Pre-populate dynamic parameters so they exist before connections and
         # set-value commands are applied during deserialization.
         if saved_workflow and saved_workflow in workflow_names:
@@ -127,8 +131,6 @@ class SubflowWorkflowNode(SuccessFailureNode):
             # is a no-op (the node isn't registered yet, so the request would fail).
             self.metadata["workflow_shape_params"] = []
             self._update_workflow_shape_parameters(saved_workflow)
-
-        self._create_status_parameters()
 
     def after_node_deleted(self) -> None:
         # Tear down the transient subflow we imported (if it is still live).
@@ -422,10 +424,10 @@ class SubflowWorkflowNode(SuccessFailureNode):
 
         current_names = set(self.metadata.get("workflow_shape_params", []))
 
-        # Drop any desired param that collides with an existing built-in parameter
-        # (one that isn't a previously-added shape param), e.g. 'was_successful'.
+        # Drop any desired param that collides with an existing built-in parameter or group
+        # (one that isn't a previously-added shape param), e.g. 'was_successful' or 'Status'.
         for name in list(desired.keys()):
-            if name not in current_names and self.get_parameter_by_name(name) is not None:
+            if name not in current_names and self.get_element_by_name_and_type(name) is not None:
                 desired.pop(name)
 
         desired_names = set(desired.keys())
@@ -535,11 +537,16 @@ class SubflowWorkflowNode(SuccessFailureNode):
 
     def _set_workflow_inputs(self, flow_name: str, workflow_shape: Any) -> None:
         node_names = self._node_names_in_flow(flow_name)
+        exposed_names = set(self.metadata.get("workflow_shape_params", []))
         for start_node_name, params in workflow_shape.inputs.items():
             if start_node_name not in node_names:
                 continue
             for param_name, param_dict in params.items():
                 if param_dict.get("type") == ParameterTypeBuiltin.CONTROL_TYPE:
+                    continue
+                # An input dropped for colliding with a built-in has no value here to forward,
+                # so the workflow keeps its own saved value.
+                if param_name not in exposed_names:
                     continue
                 value = self.get_parameter_value(param_name)
                 GriptapeNodes.handle_request(
