@@ -328,7 +328,6 @@ def test_specific_historical_values_migrate(node_type: str) -> None:
     [
         ("AnthropicPrompt", "claude-haiku-4-5-20251001"),
         ("AnthropicPrompt", "claude-opus-4-6"),
-        ("CoherePrompt", "command-r-plus"),
     ],
 )
 def test_unlisted_model_the_provider_still_serves_is_kept(node_type: str, saved_model: str) -> None:

@@ -16,7 +16,7 @@ MODEL_CHOICES = [
 ]
 DEFAULT_MODEL = MODEL_CHOICES[0]
 
-# Migrates values saved before the dropdown stored the provider's own model id.
+# Migrates saved display labels, catalog keys, and ids of models the provider has shut down.
 LEGACY_MODEL_VALUES = {
     "Grok 2 Vision": "grok-4.3",
     "Grok 3 Beta": "grok-4.3",

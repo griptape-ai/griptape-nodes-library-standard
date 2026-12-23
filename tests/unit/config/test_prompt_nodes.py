@@ -290,6 +290,15 @@ def test_retired_saved_model_loads_as_its_replacement(node_type: str, retired: s
     assert node.get_parameter_value("model") == replacement
 
 
+@pytest.mark.parametrize("saved", ["command-r-plus", "cohere_command_r_plus"])
+def test_cohere_command_r_plus_is_kept_for_existing_customers(saved: str) -> None:
+    node = _create_node("CoherePrompt")
+
+    node.set_parameter_value("model", saved)
+
+    assert node.get_parameter_value("model") == "command-r-plus"
+
+
 def test_openai_prompt_listed_model_passes_validation() -> None:
     node = _create_node("OpenAiPrompt")
     node.set_parameter_value("model", "gpt-4.1", initial_setup=True)

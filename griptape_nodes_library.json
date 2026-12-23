@@ -1169,6 +1169,12 @@
                 "provider_model_id": "command-r-plus-08-2024",
                 "key_support": "REQUIRES_CUSTOMER_KEY"
               },
+              "cohere_command_r_plus": {
+                "display_name": "Command R+",
+                "family": "Command R",
+                "provider_model_id": "command-r-plus",
+                "key_support": "REQUIRES_CUSTOMER_KEY"
+              },
               "cohere_command_r_08_2024": {
                 "display_name": "Command R 08-2024",
                 "family": "Command R",
@@ -4820,6 +4826,7 @@
               "cohere_command_a_reasoning_08_2025",
               "cohere_command_a_vision_07_2025",
               "cohere_command_r_plus_08_2024",
+              "cohere_command_r_plus",
               "cohere_command_r_08_2024",
               "cohere_command_r7b_12_2024"
             ]

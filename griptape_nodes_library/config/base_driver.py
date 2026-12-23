@@ -147,8 +147,8 @@ class BaseDriver(DataNode):
             default_model: The choice to select by default; must be in `model_choices`.
             param: Name of the parameter to decorate.
             deprecated_values: Legacy value -> canonical `model_choices` entry map,
-                needed only when the parameter used to store something other than
-                the provider's model id (an old display label, a catalog key).
+                for an old display label, a catalog key, or an id the provider has
+                shut down.
             allow_custom_values: Offer `model_choices` as suggestions and accept any
                 other model id the user types, checked against the license too.
                 `deprecated_values` still replaces its keys, so map only ids the
