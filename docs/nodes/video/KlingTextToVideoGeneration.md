@@ -21,7 +21,7 @@ The default is `kling-v3`. The controls shown depend on the model.
 | Model | Duration | Notes |
 | --- | --- | --- |
 | `kling-4.5` | 3 to 45 s | In preview at Kling. `resolution` 480p or 1080p. Same controls as `kling-4.0`, without HDR. |
-| `kling-4.0` | 3 to 30 s | `resolution` 720p or 1080p. No `mode`, `cfg_scale`, `negative_prompt` or `sound`. |
+| `kling-4.0` | 3 to 30 s | `resolution` 720p, 1080p or 4k. No `mode`, `cfg_scale`, `negative_prompt` or `sound`. |
 | `kling-4.0-flash` | 3 to 20 s | 720p only. Same controls as `kling-4.0`. |
 | `kling-v3` | 3 to 15 s | `mode` `std`, `pro` or `4k`. Multi-shot. |
 | `kling-v2-6` | 5 or 10 s | `mode` `std` or `pro`. Optional `sound`. |
