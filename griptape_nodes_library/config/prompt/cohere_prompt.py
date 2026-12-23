@@ -6,7 +6,17 @@ from griptape_nodes_library.llm.model_config import ModelProvider
 SERVICE = "Cohere"
 API_KEY_URL = "https://dashboard.cohere.com/api-keys"
 API_KEY_ENV_VAR = "COHERE_API_KEY"
-MODEL_CHOICES = ["command-r-plus"]
+MODEL_CHOICES = [
+    "command-a-plus-05-2026",
+    "command-a-03-2025",
+    "command-a-reasoning-08-2025",
+    "command-a-vision-07-2025",
+    "command-r-plus-08-2024",
+    # Cohere serves this one to existing customers only.
+    "command-r-plus",
+    "command-r-08-2024",
+    "command-r7b-12-2024",
+]
 DEFAULT_MODEL = MODEL_CHOICES[0]
 
 # Migrates values saved before the dropdown stored the provider's own model id.

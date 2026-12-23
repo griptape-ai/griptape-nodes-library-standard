@@ -24,10 +24,13 @@ AWS_ACCESS_KEY_ID_ENV_VAR = "AWS_ACCESS_KEY_ID"
 AWS_DEFAULT_REGION_ENV_VAR = "AWS_DEFAULT_REGION"
 AWS_SECRET_ACCESS_KEY_ENV_VAR = "AWS_SECRET_ACCESS_KEY"  # noqa: S105
 
-# Claude 4.x on Bedrock is only available via cross-region inference profiles
+# Claude 4.x and later on Bedrock is only available via cross-region inference profiles
 # (us.-prefixed IDs). DeepSeek R1 likewise. DeepSeek V3.2 ships as a standard
 # foundation model and needs no prefix. Titan models are a legacy fallback.
 MODEL_CHOICES = [
+    "us.anthropic.claude-opus-5-5",
+    "us.anthropic.claude-sonnet-5-5",
+    "us.anthropic.claude-haiku-5-5",
     "us.anthropic.claude-opus-4-7",
     "us.anthropic.claude-sonnet-4-6",
     "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
@@ -55,7 +58,10 @@ DEPRECATED_MODELS = {
     "anthropic.claude-3-7-sonnet-20250219-v1:0": "us.anthropic.claude-sonnet-4-6",
     "us.anthropic.claude-3-7-sonnet-20250219-v1:0": "us.anthropic.claude-sonnet-4-6",
     "anthropic.claude-sonnet-4-20250514-v1:0": "us.anthropic.claude-sonnet-4-6",
-    # Bare Claude 4.x IDs (require inference profile prefix)
+    # Bare Claude IDs (require inference profile prefix)
+    "anthropic.claude-opus-5-5": "us.anthropic.claude-opus-5-5",
+    "anthropic.claude-sonnet-5-5": "us.anthropic.claude-sonnet-5-5",
+    "anthropic.claude-haiku-5-5": "us.anthropic.claude-haiku-5-5",
     "anthropic.claude-opus-4-7": "us.anthropic.claude-opus-4-7",
     "anthropic.claude-sonnet-4-6": "us.anthropic.claude-sonnet-4-6",
     "anthropic.claude-haiku-4-5-20251001-v1:0": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
@@ -118,8 +124,9 @@ class AmazonBedrockPrompt(BasePrompt):
         self.remove_parameter_element_by_name("min_p")
         self.remove_parameter_element_by_name("top_k")
 
-        # Amazon Bedrock tends to fail if max_tokens isn't set
-        self.set_parameter_value("max_tokens", 100)
+        # Amazon Bedrock tends to fail if max_tokens isn't set. Claude 5 models think by default,
+        # and thinking counts toward this limit.
+        self.set_parameter_value("max_tokens", 8192)
 
     def before_value_set(
         self,

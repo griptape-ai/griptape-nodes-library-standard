@@ -259,7 +259,7 @@ PROMPT_CONFIGS: dict[str, ModelConfig] = {
     ),
     "GrokPrompt": ModelConfig(
         provider=ModelProvider.GROK,
-        model="grok-3-mini-beta",
+        model="grok-4.3",
         settings={"temperature": 0.3, "max_tokens": 300, "top_p": 0.8},
     ),
     "GroqPrompt": ModelConfig(
@@ -270,7 +270,7 @@ PROMPT_CONFIGS: dict[str, ModelConfig] = {
     ),
     "NimPrompt": ModelConfig(
         provider=ModelProvider.NIM,
-        model="meta/llama3-8b-instruct",
+        model="nvidia/nemotron-3.5-lightning-30b-a3b",
         base_url=DEFAULT_BASE_URLS[ModelProvider.NIM],
         settings={"temperature": 0.3, "max_tokens": 300, "top_p": 0.8},
     ),
