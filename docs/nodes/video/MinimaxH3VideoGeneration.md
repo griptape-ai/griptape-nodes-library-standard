@@ -11,7 +11,7 @@ You want a clip of 4 to 15 seconds from a prompt, from a still image, or guided 
 
 - A Griptape Nodes license or a Griptape Cloud API key (`GT_CLOUD_API_KEY`). To use your own MiniMax key (`MINIMAX_API_KEY`) instead, set **API Key Provider** to **Customer**.
 - The node waits for the result. `timeout` sets how long, 1800 seconds by default, or 0 for no limit. If a run times out, the **Refresh** button on the node fetches the result later.
-- Images and audio are sent inside the request, which MiniMax limits to 64 MB. Local reference videos are uploaded to Griptape Cloud storage as a short-lived public link, which is deleted after the run.
+- MiniMax reads images, videos and audio from links. Local files are uploaded to Griptape Cloud storage as short-lived public links, which are deleted after the run. Media that already has a public URL is not uploaded.
 
 MiniMax rejects media outside these limits. The node checks the counts, but not each file.
 

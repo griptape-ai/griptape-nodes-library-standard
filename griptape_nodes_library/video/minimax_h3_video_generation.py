@@ -8,6 +8,7 @@ from typing import Any
 
 from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
 from griptape.artifacts.audio_url_artifact import AudioUrlArtifact
+from griptape.artifacts.error_artifact import ErrorArtifact
 from griptape.artifacts.video_url_artifact import VideoUrlArtifact
 from griptape_nodes.exe_types.core_types import ParameterGroup, ParameterList, ParameterMode
 from griptape_nodes.exe_types.param_components.model_access_component import ModelAccessComponent
@@ -21,7 +22,7 @@ from griptape_nodes.exe_types.param_types.parameter_video import ParameterVideo
 from griptape_nodes.traits.options import Options
 from griptape_nodes.utils.artifact_normalization import normalize_artifact_input, normalize_artifact_list
 
-from griptape_nodes_library.media import MediaKind, prepare_media_data_uri
+from griptape_nodes_library.media import MediaKind, coerce_media_url_or_data_uri
 from griptape_nodes_library.media.public_urls import (
     PublicListItemUrl,
     adelete_uploaded_artifacts,
@@ -56,16 +57,13 @@ MAX_DURATION = 15
 DURATION_CHOICES = tuple(range(MIN_DURATION, MAX_DURATION + 1))
 DEFAULT_DURATION = 5
 
-# MiniMax refuses a larger request body, and images and audio are sent inside it.
-MAX_INLINE_MEDIA_BYTES = 64 * 1024 * 1024
-
 FRAME_PARAMETERS = ("first_frame", "last_frame")
 REFERENCE_IMAGES_PARAMETER = "reference_images"
 REFERENCE_VIDEOS_PARAMETER = "reference_videos"
 REFERENCE_AUDIO_PARAMETER = "reference_audio"
 REFERENCE_PARAMETERS = (REFERENCE_IMAGES_PARAMETER, REFERENCE_VIDEOS_PARAMETER, REFERENCE_AUDIO_PARAMETER)
 
-VIDEO_UPLOAD_DISCLAIMER = "The MiniMax service utilizes this URL to access the reference video."
+UPLOAD_DISCLAIMER = "The MiniMax service utilizes this URL to access the media."
 
 
 class GenerationMode(StrEnum):
@@ -230,30 +228,19 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
                 max_items=MAX_REFERENCE_IMAGES,
             )
         )
-        reference_videos = ParameterList(
-            name=REFERENCE_VIDEOS_PARAMETER,
-            input_types=["VideoUrlArtifact", "str"],
-            type="VideoUrlArtifact",
-            default_value=[],
-            tooltip=f"Reference videos (up to {MAX_REFERENCE_VIDEOS}, 2-15s each and 15s combined).",
-            allowed_modes={ParameterMode.INPUT},
-            ui_options={"display_name": "Reference Videos", "expander": True, "hide_property": True},
-            child_prefix="Reference Video",
-            max_items=MAX_REFERENCE_VIDEOS,
+        self.add_parameter(
+            ParameterList(
+                name=REFERENCE_VIDEOS_PARAMETER,
+                input_types=["VideoUrlArtifact", "str"],
+                type="VideoUrlArtifact",
+                default_value=[],
+                tooltip=f"Reference videos (up to {MAX_REFERENCE_VIDEOS}, 2-15s each and 15s combined).",
+                allowed_modes={ParameterMode.INPUT},
+                ui_options={"display_name": "Reference Videos", "expander": True, "hide_property": True},
+                child_prefix="Reference Video",
+                max_items=MAX_REFERENCE_VIDEOS,
+            )
         )
-        self.add_parameter(reference_videos)
-        reference_videos.set_badge(
-            variant="cloud-upload",
-            title="Media Upload",
-            message=(
-                f"The {self.name} node requires public URLs for the parameter: {REFERENCE_VIDEOS_PARAMETER}.\n\n"
-                f"{VIDEO_UPLOAD_DISCLAIMER}\n"
-                "Executing this node will generate short lived, public URLs for the videos, which will be "
-                "cleaned up after execution.\n"
-            ),
-            hide_clear_button=False,
-        )
-        self._reference_video_helpers: list[PublicListItemUrl] = []
         self.add_parameter(
             ParameterList(
                 name=REFERENCE_AUDIO_PARAMETER,
@@ -269,6 +256,10 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
                 max_items=MAX_REFERENCE_AUDIO,
             )
         )
+
+        for name in (*FRAME_PARAMETERS, *REFERENCE_PARAMETERS):
+            self._add_upload_badge(name)
+        self._upload_helpers: list[PublicListItemUrl] = []
 
         with ParameterGroup(name="Generation Settings") as settings_group:
             ParameterString(
@@ -343,6 +334,22 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
         )
 
         self._update_parameter_visibility()
+
+    def _add_upload_badge(self, parameter_name: str) -> None:
+        parameter = self.get_parameter_by_name(parameter_name)
+        if parameter is None:
+            return
+        parameter.set_badge(
+            variant="cloud-upload",
+            title="Media Upload",
+            message=(
+                f"The {self.name} node requires public URLs for the parameter: {parameter_name}.\n\n"
+                f"{UPLOAD_DISCLAIMER}\n"
+                "Executing this node will generate short lived, public URLs for local files, which will be "
+                "cleaned up after execution.\n"
+            ),
+            hide_clear_button=False,
+        )
 
     def _restrict_option_choices(self, parameter_name: str, choices: list[Any], *, fallback: Any) -> None:
         """Narrow a parameter's Options to the accepted values, resetting an invalid current value.
@@ -512,8 +519,8 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
         try:
             await super().aprocess()
         finally:
-            helpers = self._reference_video_helpers
-            self._reference_video_helpers = []
+            helpers = self._upload_helpers
+            self._upload_helpers = []
             await adelete_uploaded_artifacts(helpers, node_name=self.name)
 
     async def _build_payload(self) -> dict[str, Any]:
@@ -522,16 +529,22 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
         self._validate_parameters(params)
 
         mode = params["mode"]
+        inputs: list[tuple[str, MediaKind, list[Any]]]
         match mode:
             case GenerationMode.TEXT:
-                media = []
+                inputs = []
             case GenerationMode.FRAMES:
-                media = await self._frame_items(params)
+                inputs = [(role, "image", [params[role]]) for role in FRAME_PARAMETERS if params[role]]
             case GenerationMode.REFERENCES:
-                media = await self._reference_items(params)
+                inputs = [
+                    ("reference_image", "image", params[REFERENCE_IMAGES_PARAMETER]),
+                    ("reference_video", "video", params[REFERENCE_VIDEOS_PARAMETER]),
+                    ("reference_audio", "audio", params[REFERENCE_AUDIO_PARAMETER]),
+                ]
             case _:
                 msg = f"Unknown mode {mode!r}."
                 raise ValueError(msg)
+        media = await self._media_items(inputs)
 
         payload: dict[str, Any] = {
             "model": params["model"],
@@ -545,61 +558,37 @@ class MinimaxH3VideoGeneration(GriptapeProxyNode):
             payload["ratio"] = params["ratio"]
         return payload
 
-    async def _frame_items(self, params: dict[str, Any]) -> list[dict[str, Any]]:
-        items = [
-            await self._inline_item(params[role], kind="image", role=role, label=label)
-            for role, label in (("first_frame", "'First Frame'"), ("last_frame", "'Last Frame'"))
-            if params[role]
+    async def _media_items(self, inputs: list[tuple[str, MediaKind, list[Any]]]) -> list[dict[str, Any]]:
+        """Content items for each (role, kind, values), every value as a public URL."""
+        items = [(role, f"{kind}_url") for role, kind, values in inputs for _ in values]
+        # Kept on the node so aprocess deletes these uploads, including after a failed run.
+        self._upload_helpers = [
+            helper
+            for role, kind, values in inputs
+            for helper in public_list_item_helpers(
+                self,
+                [self._uploadable(value, kind=kind, role=role) for value in values],
+                name=role,
+                disclaimer_message=UPLOAD_DISCLAIMER,
+            )
         ]
-        self._validate_inline_size(items)
-        return items
-
-    async def _reference_items(self, params: dict[str, Any]) -> list[dict[str, Any]]:
-        items = [
-            await self._inline_item(value, kind="image", role="reference_image", label=f"'Reference Images' item {i}")
-            for i, value in enumerate(params[REFERENCE_IMAGES_PARAMETER], start=1)
+        urls = await gather_limited([helper.aget_public_url_for_parameter() for helper in self._upload_helpers])
+        return [
+            {"type": item_type, item_type: {"url": url}, "role": role}
+            for (role, item_type), url in zip(items, urls, strict=True)
         ]
-        audio_items = [
-            await self._inline_item(value, kind="audio", role="reference_audio", label=f"'Reference Audio' item {i}")
-            for i, value in enumerate(params[REFERENCE_AUDIO_PARAMETER], start=1)
-        ]
-        self._validate_inline_size([*items, *audio_items])
-
-        # Uploaded rather than sent inline, since a video can be too large for the request. Kept on
-        # the node so aprocess deletes these uploads, including after a failed run.
-        self._reference_video_helpers = public_list_item_helpers(
-            self,
-            params[REFERENCE_VIDEOS_PARAMETER],
-            name=REFERENCE_VIDEOS_PARAMETER,
-            disclaimer_message=VIDEO_UPLOAD_DISCLAIMER,
-        )
-        video_urls = await gather_limited(
-            [helper.aget_public_url_for_parameter() for helper in self._reference_video_helpers]
-        )
-        items.extend(
-            {"type": "video_url", "video_url": {"url": video_url}, "role": "reference_video"}
-            for video_url in video_urls
-        )
-        return [*items, *audio_items]
 
     @staticmethod
-    def _validate_inline_size(items: list[dict[str, Any]]) -> None:
-        inline_bytes = sum(len(item[item["type"]]["url"]) for item in items)
-        if inline_bytes > MAX_INLINE_MEDIA_BYTES:
-            msg = (
-                f"The images and audio come to {inline_bytes / 1024 / 1024:.0f} MB once encoded, over MiniMax's "
-                f"{MAX_INLINE_MEDIA_BYTES // 1024 // 1024} MB request limit. Use fewer or smaller files."
-            )
+    def _uploadable(value: Any, *, kind: MediaKind, role: str) -> Any:
+        """``value`` as a URL, path or data URI: the upload helper can't read an artifact holding raw bytes."""
+        # The helper reports an upstream error with the error's own message.
+        if isinstance(value, ErrorArtifact):
+            return value
+        location = coerce_media_url_or_data_uri(value, kind=kind)
+        if not location:
+            msg = f"A {role.replace('_', ' ')} could not be read. Connect a supported {kind} file or URL."
             raise ValueError(msg)
-
-    async def _inline_item(self, value: Any, *, kind: MediaKind, role: str, label: str) -> dict[str, Any]:
-        """A content item carrying ``value`` as a data URI."""
-        url = await prepare_media_data_uri(value, kind=kind, node_name=self.name)
-        if not url:
-            msg = f"{label} could not be loaded. Check that the file exists and is a supported {kind}."
-            raise ValueError(msg)
-        item_type = f"{kind}_url"
-        return {"type": item_type, item_type: {"url": url}, "role": role}
+        return location
 
     async def _parse_result(self, result_json: dict[str, Any], generation_id: str) -> None:  # noqa: ARG002
         await self._save_generated_media(

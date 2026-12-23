@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 from unittest import mock
 
 import pytest
-from griptape.artifacts import ImageUrlArtifact
+from griptape.artifacts import AudioArtifact, ImageArtifact, ImageUrlArtifact
 from griptape.artifacts.audio_url_artifact import AudioUrlArtifact
+from griptape.artifacts.error_artifact import ErrorArtifact
 from griptape.artifacts.video_url_artifact import VideoUrlArtifact
 from griptape_nodes.exe_types.core_types import ParameterList
 from griptape_nodes.traits.options import Options
@@ -21,31 +23,26 @@ from griptape_nodes_library.video.minimax_h3_video_generation import (
     MinimaxH3VideoGeneration,
 )
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
 pytestmark = pytest.mark.usefixtures("open_workflow")
 
-IMAGE_URI = "data:image/png;base64,aGk="
-AUDIO_URI = "data:audio/mpeg;base64,aGk="
 IMAGE = ImageUrlArtifact("https://example.com/a.png")
 VIDEO = VideoUrlArtifact("https://example.com/a.mp4")
 AUDIO = AudioUrlArtifact("https://example.com/a.mp3")
 
 
 @pytest.fixture(autouse=True)
-def prepare_media(monkeypatch: pytest.MonkeyPatch) -> mock.AsyncMock:
-    async def fake(value, *, kind, node_name=None, fallback_mime=None):  # noqa: ARG001
-        return {"image": IMAGE_URI, "audio": AUDIO_URI}[kind]
+def cloud(monkeypatch: pytest.MonkeyPatch) -> mock.Mock:
+    """Fake Griptape Cloud storage beneath the engine's real upload helper.
 
-    mocked = mock.AsyncMock(side_effect=fake)
-    monkeypatch.setattr(minimax_h3_video_generation, "prepare_media_data_uri", mocked)
-    return mocked
-
-
-@pytest.fixture(autouse=True)
-def public_video_url(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake(self: PublicListItemUrl) -> str:
-        return f"https://public.example/{self._value.value.rsplit('/', 1)[-1]}"
-
-    monkeypatch.setattr(PublicListItemUrl, "aget_public_url_for_parameter", fake)
+    Patches the sync accessor: the unit conftest routes async uploads through the sync methods.
+    """
+    driver = mock.Mock()
+    driver.upload_file.side_effect = lambda path, file_content: f"https://uploads.example/{path.name}"  # noqa: ARG005
+    monkeypatch.setattr(PublicListItemUrl, "_get_storage_driver", lambda self: driver)  # noqa: ARG005
+    return driver
 
 
 def _node(**values: object) -> MinimaxH3VideoGeneration:
@@ -149,8 +146,8 @@ async def test_frames_payload_leaves_out_the_ratio() -> None:
     payload = await _node(mode=GenerationMode.FRAMES, first_frame=IMAGE, last_frame=IMAGE)._build_payload()
 
     assert payload["content"][1:] == [
-        {"type": "image_url", "image_url": {"url": IMAGE_URI}, "role": "first_frame"},
-        {"type": "image_url", "image_url": {"url": IMAGE_URI}, "role": "last_frame"},
+        {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}, "role": "first_frame"},
+        {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}, "role": "last_frame"},
     ]
     assert "ratio" not in payload
 
@@ -163,15 +160,16 @@ async def test_a_last_frame_alone_is_accepted() -> None:
 
 
 @pytest.mark.asyncio
-async def test_references_payload() -> None:
+async def test_references_payload_passes_public_urls_through(cloud: mock.Mock) -> None:
     payload = await _references_node(images=1, videos=1, audio=1, ratio="adaptive")._build_payload()
 
     assert payload["content"][1:] == [
-        {"type": "image_url", "image_url": {"url": IMAGE_URI}, "role": "reference_image"},
-        {"type": "video_url", "video_url": {"url": "https://public.example/a.mp4"}, "role": "reference_video"},
-        {"type": "audio_url", "audio_url": {"url": AUDIO_URI}, "role": "reference_audio"},
+        {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}, "role": "reference_image"},
+        {"type": "video_url", "video_url": {"url": "https://example.com/a.mp4"}, "role": "reference_video"},
+        {"type": "audio_url", "audio_url": {"url": "https://example.com/a.mp3"}, "role": "reference_audio"},
     ]
     assert payload["ratio"] == "adaptive"
+    cloud.upload_file.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -184,23 +182,44 @@ async def test_inputs_of_another_mode_are_not_sent() -> None:
 
 
 @pytest.mark.asyncio
-async def test_media_that_cannot_be_loaded_stops_the_run(prepare_media: mock.AsyncMock) -> None:
-    prepare_media.side_effect = None
-    prepare_media.return_value = None
+async def test_local_files_are_uploaded(cloud: mock.Mock, tmp_path: Path) -> None:
+    image = tmp_path / "still.png"
+    image.write_bytes(b"image bytes")
 
-    with pytest.raises(ValueError, match="'First Frame' could not be loaded"):
-        await _node(mode=GenerationMode.FRAMES, first_frame=IMAGE)._build_payload()
+    payload = await _node(mode=GenerationMode.FRAMES, first_frame=ImageUrlArtifact(str(image)))._build_payload()
+
+    assert payload["content"][1]["image_url"] == {"url": "https://uploads.example/still.png"}
+    assert cloud.upload_file.call_args.kwargs["file_content"] == b"image bytes"
 
 
 @pytest.mark.asyncio
-async def test_inline_media_over_the_request_limit_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(minimax_h3_video_generation, "MAX_INLINE_MEDIA_BYTES", len(IMAGE_URI))
+async def test_artifacts_holding_raw_bytes_are_uploaded(cloud: mock.Mock) -> None:
+    node = _references_node(images=1, audio=1)
+    params = node._get_parameters()
+    params["reference_images"] = [ImageArtifact(b"image bytes", format="png", width=1, height=1)]
+    params["reference_audio"] = [AudioArtifact(b"audio bytes", format="wav")]
 
-    await _node(mode=GenerationMode.FRAMES, first_frame=IMAGE)._build_payload()
-    with pytest.raises(ValueError, match="request limit"):
-        await _references_node(images=2)._build_payload()
-    with pytest.raises(ValueError, match="request limit"):
-        await _node(mode=GenerationMode.FRAMES, first_frame=IMAGE, last_frame=IMAGE)._build_payload()
+    with mock.patch.object(node, "_get_parameters", return_value=params):
+        payload = await node._build_payload()
+
+    urls = [item[item["type"]]["url"] for item in payload["content"][1:]]
+    assert all(url.startswith("https://uploads.example/") for url in urls)
+    assert [call.kwargs["file_content"] for call in cloud.upload_file.call_args_list] == [
+        b"image bytes",
+        b"audio bytes",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_upstream_error_is_reported_as_itself() -> None:
+    node = _node(mode=GenerationMode.FRAMES, first_frame=IMAGE)
+    params = {**node._get_parameters(), "first_frame": ErrorArtifact("upstream broke")}
+
+    with (
+        mock.patch.object(node, "_get_parameters", return_value=params),
+        pytest.raises(RuntimeError, match="upstream broke"),
+    ):
+        await node._build_payload()
 
 
 # --- Validation -----------------------------------------------------------------------------
@@ -280,8 +299,8 @@ async def test_the_hosted_video_is_saved() -> None:
 
 
 @pytest.mark.asyncio
-async def test_uploaded_reference_videos_are_deleted_after_a_failed_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    node = _references_node(videos=2)
+async def test_uploads_are_deleted_after_a_failed_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    node = _references_node(images=1, videos=1, audio=1)
     delete = mock.AsyncMock()
     monkeypatch.setattr(minimax_h3_video_generation, "adelete_uploaded_artifacts", delete)
 
@@ -295,5 +314,5 @@ async def test_uploaded_reference_videos_are_deleted_after_a_failed_run(monkeypa
         await node.aprocess()
 
     assert delete.await_args is not None
-    assert len(delete.await_args.args[0]) == 2
-    assert node._reference_video_helpers == []
+    assert len(delete.await_args.args[0]) == 3
+    assert node._upload_helpers == []
