@@ -104,6 +104,7 @@ NODE_MODEL_CASES: list[tuple[str, str, str, str]] = [
     ("GrokVideoGeneration", "gtc_grok_imagine_video", "grok-imagine-video", "model"),  # only declared model
     ("GrokVideoEdit", "gtc_grok_imagine_video", "grok-imagine-video", "model"),  # only declared model
     ("MinimaxHailuoVideoGeneration", "gtc_minimax_hailuo_2_3_fast", "MiniMax-Hailuo-2.3-Fast", "model_id"),
+    ("MinimaxH3VideoGeneration", "gtc_minimax_h3_lite", "MiniMax-H3-Lite", "model"),
     ("KlingTextToVideoGeneration", "gtc_kling_v2_6", "kling-v2-6", "model_name"),
     ("KlingImageToVideoGeneration", "gtc_kling_v2_6", "kling-v2-6", "model_name"),
     ("KlingOmniVideoGeneration", "gtc_kling_video_o1_omni", "kling-video-o1", "model_name"),

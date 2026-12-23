@@ -191,6 +191,7 @@ _NODE_PROVIDER_CONFIGS = {
     "LTXVideoShotEdit": LTX,
     "LTXVideoToVideoHDR": LTX,
     "LTXVideoUpscale": LTX,
+    "MinimaxH3VideoGeneration": MINIMAX,
     "MinimaxHailuoVideoGeneration": MINIMAX,
     "OmnihumanSubjectDetection": SEED,
     "OmnihumanSubjectRecognition": SEED,

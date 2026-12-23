@@ -1086,6 +1086,24 @@
                 "family": "Hailuo",
                 "provider_model_id": "MiniMax-Hailuo-2.3-Fast",
                 "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_minimax_h3": {
+                "display_name": "MiniMax H3",
+                "family": "MiniMax H3",
+                "provider_model_id": "MiniMax-H3",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_minimax_h3_highspeed": {
+                "display_name": "MiniMax H3 Highspeed",
+                "family": "MiniMax H3",
+                "provider_model_id": "MiniMax-H3-Highspeed",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
+              },
+              "gtc_minimax_h3_lite": {
+                "display_name": "MiniMax H3 Lite",
+                "family": "MiniMax H3",
+                "provider_model_id": "MiniMax-H3-Lite",
+                "key_support": "SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY"
               }
             }
           },
@@ -2967,6 +2985,34 @@
               "gtc_minimax_hailuo_2_3",
               "gtc_minimax_hailuo_02",
               "gtc_minimax_hailuo_2_3_fast"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "class_name": "MinimaxH3VideoGeneration",
+      "file_path": "griptape_nodes_library/video/minimax_h3_video_generation.py",
+      "metadata": {
+        "category": "video",
+        "description": "Generate a video from text, first and last frames, or references using the MiniMax H3 models via Griptape Cloud model proxy.",
+        "display_name": "MiniMax H3 Video Generation",
+        "icon": "Sparkles",
+        "group": "create",
+        "tags": [
+          "video",
+          "generation",
+          "ai",
+          "api",
+          "minimax"
+        ],
+        "declarations": [
+          {
+            "type": "model_usage",
+            "model_ids": [
+              "gtc_minimax_h3",
+              "gtc_minimax_h3_highspeed",
+              "gtc_minimax_h3_lite"
             ]
           }
         ]
