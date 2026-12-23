@@ -10,6 +10,105 @@ the `library_version` in `griptape_nodes_library.json`.
 
 <!-- Entries go in changelog.d/, one file each. See changelog.d/README.md. -->
 
+## [0.95.0] - 2026-12-23
+
+### Added
+
+- `HappyWan Video Generation` generates video with Alibaba's HappyWan models through the Griptape
+  model proxy. One node covers text to video, first and last frame, and reference to video from
+  up to 50 images, 10 videos and 10 audio clips, plus editing and extending a video (**Task Type**
+  `edit` or `extend`). Videos run 2 to 45 seconds, or -1 to let the model choose the length,
+  at 480P, 720P or 1080P. The `happywan-prime` model is faster and also renders 4K, in SDR or HDR. `return_last_frame` adds
+  the video's final frame as an image output.
+- `Kling Text to Video Generation` and `Kling Image to Video Generation` have a **Model** option for
+  Kling 4.5, which Kling offers as a preview. It makes clips of 3 to 45 seconds at 480p or 1080p, and
+  image to video takes a start frame and an optional end frame. Kling v3 stays the default.
+  [#1205](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1205)
+- `MiniMax H3 Video Generation` generates video with MiniMax H3, H3 Highspeed and H3 Lite through the
+  Griptape model proxy. One node covers text to video, first and last frame, and references of up to
+  9 images, 3 videos and 3 audio clips. Videos run 4 to 15 seconds with generated audio, at up to 2K
+  with MiniMax H3 and up to 768P with Highspeed and Lite.
+  [#1196](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1196)
+- `Google Nano Banana Image Generation` offers Nano Banana 3 (`gemini-nano-banana-3`) as a
+  `model`, with sizes up to 8K, a `transparent_background` toggle and a `thinking_level`. Its
+  `task` splits an input image into layers or returns each of its objects as a separate image,
+  in `all_images` on a transparent background.
+  [#1198](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1198)
+- `Replace Audio` puts a new soundtrack on a video. Add one or more items to `Audio (or Video)`:
+  each is an audio file, or a video whose audio track is used. Several items are layered, and each
+  starts at its own `Start Frame`. The picture is unchanged and the result keeps the video's
+  length: audio that runs past the end is trimmed and audio that stops short is followed by
+  silence. The `stretch_audio` option in the advanced group time-stretches each item to fit from
+  its start frame to the end of the video instead, keeping its pitch.
+  [#1193](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1193)
+- `Seedance 2.5 and 2.6 Video Generation` has a **Model** option for Seedance 2.5 Flash, a faster,
+  cheaper model. With Flash selected, resolution is 480p or 720p, references are capped at 10
+  images, 5 videos and 5 audio clips, and only Normal mode is offered. Seedance 2.5 stays the
+  default.
+  [#1143](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1143)
+- `Seedance 2.5 and 2.6 Video Generation` has a new **Model** option for Seedance 2.6. Seedance 2.5
+  stays the default. Seedance 2.6 costs about 10% more per token than Seedance 2.5 at every
+  resolution, supports 720p, 1080p, and 4k (no 480p), and, like Flash, has no Draft or Final mode.
+  [#1220](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1220)
+- `Topaz Hyperion` converts an SDR video to HDR with Hyperion 3 HDR, or raises an 8-bit video to
+  10-bit or 12-bit with Hyperion 3 Bit-Depth. `output_format` saves H.265, ProRes 422 HQ or
+  ProRes 4444 XQ.
+  [#1202](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1202)
+- `Topaz Video Upscale` offers Starlight 2.7, with output up to 4096 pixels on each side and its
+  own `sharpness_level` from 1 to 5. New nodes use it by default. Saved workflows keep their model.
+  [#1202](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1202)
+- `Tripo Text to 3D`, `Tripo Image to 3D` and `Tripo Multiview to 3D` have a new `extreme` choice
+  for `texture_quality`, which asks Tripo for 8K textures. It costs more credits than `detailed`.
+  H3.5 does not take it, so the choice is hidden there and a node switched to H3.5 goes back to
+  `standard`.
+  [#1225](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1225)
+- `Tripo Text to 3D`, `Tripo Image to 3D` and `Tripo Multiview to 3D` have new options. `delight`
+  removes baked-in lighting from the texture, `smart_low_poly` builds clean low-poly topology,
+  `generate_parts` splits the model into separate parts, `auto_size` scales it to real-world
+  meters, and `model_seed` and `texture_seed` make a result repeatable. The image and multiview
+  nodes also have `orientation`. Each option shows only on the model versions that support it,
+  and `generate_parts` needs `texture` and `pbr` turned off.
+  [#1160](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1160)
+
+### Changed
+
+- The Amazon Bedrock, Anthropic, Cohere, Grok, Groq, NVIDIA NIM and OpenAI Prompt nodes offer their
+  providers' current models, and new nodes start on one. A workflow saved with a model the provider
+  has shut down loads with a replacement. New Amazon Bedrock Prompt nodes allow 8192 output tokens
+  instead of 100.
+  [#1223](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1223)
+- `Seedance 2.5 Video Generation` is now labeled `Seedance 2.5 and 2.6 Video Generation`, since the
+  node also offers Seedance 2.6. Saved workflows are unaffected; only the editor label changed.
+  [#1220](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1220)
+- `Tripo Text to 3D`, `Tripo Image to 3D` and `Tripo Multiview to 3D` put their options in a
+  `Texture` group and a `Geometry` group. While `texture` is off, `pbr`, `texture_quality`,
+  `texture_alignment` and the other texture options are hidden. With `texture` off the node now
+  sends `pbr` off too. It used to send `pbr` on, which Tripo's docs say turns `texture` back on.
+
+### Fixed
+
+- **Agent**: an Anthropic provider picked in the `provider` dropdown runs through Anthropic's
+  native API. Every run with one failed with `Error code: 404`, since the request went to an
+  OpenAI-style path Anthropic doesn't serve.
+  [#1221](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1221)
+- Agents and other LLM nodes using an OpenAI Prompt node can now use tools and an output schema with
+  GPT-5.6 and GPT-6 models. OpenAI doesn't store these requests, and a Max Tokens below 16 is raised
+  to 16.
+- `Seedance 2.5 and 2.6 Video Generation` asks for a prompt before a Text to Video run is submitted.
+  An empty prompt was sent to the provider.
+- **Workflow Node**: a saved workflow that runs another workflow through this node loads again on
+  engine 0.121.0. The node was replaced by an error placeholder and the workflow could not run. An
+  input of the inner workflow that shares a name with one of the node's own parameters or groups,
+  such as `Status`, is not shown on the node and keeps the value saved in the inner workflow.
+- **Workflow Node** can be added when there are no workflows it could run yet. It was replaced by an
+  error placeholder.
+
+### Security
+
+- **ScrapeWeb** and the **WebScraper** tool only fetch public HTTP(S) addresses. A URL, or a
+  redirect, that points at a private, loopback, or link-local address (such as a cloud metadata
+  endpoint) now fails with "can't access URL".
+
 ## [0.94.0] - 2026-12-15
 
 ### Added
@@ -716,7 +815,8 @@ the `library_version` in `griptape_nodes_library.json`.
   old look.
   [#888](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/888)
 
-[Unreleased]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.94.0...HEAD
+[Unreleased]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.95.0...HEAD
+[0.95.0]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.94.0...v0.95.0
 [0.94.0]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.93.0...v0.94.0
 [0.93.0]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.92.1...v0.93.0
 [0.92.1]: https://github.com/griptape-ai/griptape-nodes-library-standard/compare/v0.92.0...v0.92.1
